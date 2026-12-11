@@ -16,7 +16,7 @@ def write_config(tmp_path) -> str:
     cfg = tmp_path / "edream.toml"
     cfg.write_text(
         '[llm]\nprovider = "mock"\n\n'
-        f'[memory]\nenabled = false\ndb_path = "{tmp_path / "state.db"}"\n\n'
+        f'[memory]\nenabled = false\ndb_path = "{(tmp_path / "state.db").as_posix()}"\n\n'
         "[webui]\nenabled = false\n\n"
         "[feed]\ninterval_minutes = 60\n",
         encoding="utf-8",
