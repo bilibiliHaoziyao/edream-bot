@@ -4,8 +4,17 @@ import argparse
 import asyncio
 import os
 import signal
+import sys
+
+import pytest
 
 from edream.cli.start import run_start
+
+# Windows 无 Unix 信号语义：os.kill(os.getpid(), SIGTERM) 会 TerminateProcess 直接
+# 杀掉 pytest 自身，导致无测试汇总、进程 exit 1。优雅退出仅 POSIX 有意义。
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="SIGINT/SIGTERM 优雅退出仅 POSIX 支持"
+)
 
 
 def make_args(config_path: str) -> argparse.Namespace:
