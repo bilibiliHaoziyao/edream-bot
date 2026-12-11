@@ -1,0 +1,153 @@
+"""决策引擎：兼容 M0-M2 的 decide，新增按会话分组的 decide_batch。"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Callable, Literal, Sequence
+
+from edream.core.conversation import LEGACY_KEY, SessionKey
+from edream.core.events import AttentionQueue, MessageEvent
+from edream.emotion.engine import EmotionEngine, EmotionState, directive_for
+from edream.llm import LLMProvider, Message
+from edream.memory.store import MemoryHit
+
+logger = logging.getLogger("edream.core")
+
+DecisionAction = Literal["reply", "defer", "silence", "proactive"]
+
+_MEMORY_HEADER = (
+    "以下是与当前话题相关的长期记忆，可自然引用。注意区分你正在对话的人与其他人；"
+    "引用他人经历时必须如实说明是谁，不得冒充，也不得向外暴露来源标识："
+)
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: DecisionAction
+    reply: str | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class SessionDecisionInput:
+    session_key: SessionKey
+    events: tuple[MessageEvent, ...]
+    history: tuple[Message, ...]
+    memory_hits: tuple[MemoryHit, ...] | None
+    relation_directive: str
+
+
+class DecisionEngine:
+    """每次决策只做 system 组装 + 一次 LLM 调用，不跨会话取数。"""
+
+    def __init__(
+        self,
+        llm: LLMProvider,
+        system_prompt: str,
+        emotion_engine: EmotionEngine | None = None,
+        emotion_sink: Callable[[EmotionState], None] | None = None,
+    ) -> None:
+        self._llm = llm
+        self._system_prompt = system_prompt
+        self._emotion_engine = emotion_engine
+        self.emotion_sink = emotion_sink
+
+    def set_system_prompt(self, prompt: str) -> None:
+        self._system_prompt = prompt
+
+    @property
+    def emotion_engine(self) -> EmotionEngine | None:
+        return self._emotion_engine
+
+    def set_emotion_engine(self, engine: EmotionEngine | None) -> None:
+        """运行时替换情绪引擎（配置热更时按 enabled 开关装配或卸下）。"""
+        self._emotion_engine = engine
+
+    async def decide(
+        self,
+        queue: AttentionQueue,
+        history: list[Message],
+        batch_size: int,
+        memory_context: list[str] | None = None,
+    ) -> tuple[Decision, list[MessageEvent]]:
+        """兼容入口：内部 drain 一次后委托 decide_batch；返回二元组不变。"""
+        events = queue.drain(limit=batch_size)
+        if not events:
+            return Decision(action="silence", reason="队列为空"), []
+        inp = SessionDecisionInput(
+            session_key=LEGACY_KEY,
+            events=tuple(events),
+            history=tuple(history),
+            memory_hits=None,
+            relation_directive="",
+        )
+        decision = await self._assemble_and_call(inp, memory_context or None)
+        return decision, events
+
+    async def decide_batch(self, inp: SessionDecisionInput) -> Decision:
+        """分组路径专用；不碰队列，memory_hits 由调用方按会话召回。"""
+        return await self._assemble_and_call(inp, None)
+
+    @staticmethod
+    def format_memory_context(
+        hits: Sequence[MemoryHit],
+        recipient_user_id: str,
+    ) -> list[str]:
+        """他人命中加来源标注；本人命中不加标记。"""
+        lines: list[str] = []
+        for hit in hits:
+            if hit.user_id == recipient_user_id:
+                lines.append(f"- {hit.text}")
+            else:
+                lines.append(f"- [来源：{hit.sender_name or hit.user_id}({hit.user_id})] {hit.text}")
+        return lines
+
+    async def _assemble_and_call(
+        self,
+        inp: SessionDecisionInput,
+        legacy_memory_context: list[str] | None,
+    ) -> Decision:
+        sections: list[str] = []
+        if legacy_memory_context is not None:
+            # 旧测试断言的记忆文本原样进 system 段，不走来源格式化
+            sections.append(
+                "以下是与当前话题相关的长期记忆，可自然引用：\n"
+                + "\n".join(f"- {chunk}" for chunk in legacy_memory_context)
+            )
+        elif inp.memory_hits:
+            lines = self.format_memory_context(inp.memory_hits, inp.events[0].user_id)
+            if lines:
+                sections.append(_MEMORY_HEADER + "\n" + "\n".join(lines))
+        if inp.relation_directive:
+            sections.append(inp.relation_directive)
+        if self._emotion_engine is not None:
+            joined = "\n".join(event.content for event in inp.events)
+            try:
+                state = await self._emotion_engine.analyze(joined)
+                sections.append(directive_for(state))
+                if self.emotion_sink is not None:
+                    self.emotion_sink(state)
+            except Exception:  # noqa: BLE001 — 异常文本不进 system prompt
+                logger.exception("情绪分析失败，本轮省略情绪指引段")
+
+        system_content = self._system_prompt
+        if sections:
+            system_content += "\n" + "\n".join(sections)
+        messages: list[Message] = [{"role": "system", "content": system_content}]
+        history = list(inp.history)
+        messages.extend(history[-self._history_window(history):])
+        user_lines = "\n".join(event.describe() for event in inp.events)
+        messages.append({"role": "user", "content": f"（新消息）{user_lines}"})
+
+        try:
+            reply = await self._llm.chat(messages)
+        except Exception as exc:  # noqa: BLE001 — 决策失败静默降级，心跳不中断
+            return Decision(action="silence", reason=f"LLM 调用失败: {exc}")
+        if not reply.strip():
+            return Decision(action="silence", reason="模型返回空回复")
+        return Decision(action="reply", reply=reply, reason=f"响应 {len(inp.events)} 条新消息")
+
+    @staticmethod
+    def _history_window(history: list[Message], limit: int = 20) -> int:
+        return min(len(history), limit)

@@ -1,0 +1,105 @@
+"""向量嵌入抽象：本地哈希嵌入（离线默认）与 OpenAI 兼容 /embeddings 可插拔。"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from abc import ABC, abstractmethod
+
+import httpx
+import numpy as np
+
+from edream.config import LLMConfig, MemoryConfig
+
+
+class Embedder(ABC):
+    """所有嵌入器的统一接口：文本 -> L2 归一化向量。"""
+
+    name: str = "base"
+    dim: int = 0
+
+    @abstractmethod
+    async def embed(self, text: str) -> np.ndarray:
+        raise NotImplementedError
+
+    async def close(self) -> None:
+        """释放底层资源，子类按需覆写。"""
+
+
+class HashingEmbedder(Embedder):
+    """确定性本地嵌入：字符 n-gram 哈希到固定维度并归一化。
+
+    - 离线可用、跨进程确定性（同一文本永远得到同一向量），测试友好。
+    - 语义能力弱于真实嵌入模型，MVP 阶段作为零依赖兜底。
+    """
+
+    name = "hashing"
+
+    def __init__(self, dim: int = 256) -> None:
+        if dim <= 0:
+            raise ValueError("dim 必须大于 0")
+        self.dim = dim
+
+    def _index(self, token: str) -> int:
+        digest = hashlib.md5(token.encode("utf-8")).digest()
+        return int.from_bytes(digest[:8], "little") % self.dim
+
+    def embed_sync(self, text: str) -> np.ndarray:
+        vec = np.zeros(self.dim, dtype=np.float32)
+        normalized = text.strip().lower()
+        if not normalized:
+            return vec
+        # 字符 2/3-gram 覆盖中文无分词场景，空格分词覆盖英文单词
+        grams = {normalized[i : i + 2] for i in range(len(normalized) - 1)}
+        grams |= {normalized[i : i + 3] for i in range(len(normalized) - 2)}
+        grams |= set(normalized.split())
+        for token in grams:
+            vec[self._index(token)] += 1.0
+        norm = float(np.linalg.norm(vec))
+        if norm > 0:
+            vec /= norm
+        return vec
+
+    async def embed(self, text: str) -> np.ndarray:
+        return self.embed_sync(text)
+
+
+class OpenAIEmbedder(Embedder):
+    """调用 OpenAI 兼容 /embeddings 端点，复用 httpx。"""
+
+    name = "openai"
+
+    def __init__(self, llm_config: LLMConfig, memory_config: MemoryConfig) -> None:
+        self._model = memory_config.embedding_model
+        self._client = httpx.AsyncClient(
+            base_url=llm_config.base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {llm_config.api_key}"} if llm_config.api_key else {},
+            timeout=llm_config.timeout,
+        )
+
+    async def embed(self, text: str) -> np.ndarray:
+        resp = await self._client.post(
+            "/embeddings",
+            json={"model": self._model, "input": text},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        vectors = data.get("data") or []
+        if not vectors:
+            raise RuntimeError(f"embeddings 响应缺少 data: {data}")
+        vec = np.asarray(vectors[0]["embedding"], dtype=np.float32)
+        norm = float(np.linalg.norm(vec))
+        if norm > 0:
+            vec = vec / norm
+        return vec
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+
+def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """余弦相似度；零向量返回 0，避免除零。"""
+    denom = float(np.linalg.norm(a)) * float(np.linalg.norm(b))
+    if denom == 0.0 or math.isnan(denom):
+        return 0.0
+    return float(np.dot(a, b) / denom)

@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: 运行测试
+        run: pytest -v
+
+  # 上一次失败的 workflow run 在本次成功时自动删除
+  cleanup-failed-runs:
+    needs: [test]
+    if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: 删除本工作流的历史失败记录
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const perPage = 100;
+            let page = 1, deleted = 0;
+            for (;;) {
+              const { data } = await github.rest.actions.listWorkflowRunsForRepo({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                status: 'failure',
+                per_page: perPage,
+                page,
+              });
+              const targets = data.workflow_runs.filter(r => r.name === context.workflow);
+              for (const run of targets) {
+                await github.rest.actions.deleteWorkflowRun({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: run.id,
+                });
+                deleted++;
+              }
+              if (data.workflow_runs.length < perPage) break;
+              page++;
+            }
+            core.info(`已清理 ${deleted} 条失败工作流记录`);
+
+  release:
+    needs: [test]
+    if: success() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 构建发行包
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - name: 创建 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

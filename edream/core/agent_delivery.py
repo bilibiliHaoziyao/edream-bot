@@ -1,0 +1,131 @@
+"""AgentCore 的出站与记忆写入副职责（mixin），保持主文件单一职责与行数边界。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+from edream.core.conversation import SessionKey
+from edream.core.events import MessageEvent
+from edream.core.proactive import ProactiveSession
+from edream.core.relation import ScoreTurn
+from edream.emotion.engine import rules_analyze
+from edream.llm.base import Message
+from edream.memory.store import build_memory_metadata
+
+logger = logging.getLogger("edream.core")
+
+
+class AgentDeliveryMixin:
+    """主动单收口、来源 metadata 归一、异步打分任务登记。"""
+
+    def _discard_extra_targets(self, events: list[MessageEvent], anchor: MessageEvent) -> None:
+        handler = self._reply_handlers.get(anchor.platform)  # type: ignore[attr-defined]
+        adapter = getattr(handler, "__self__", None)
+        discard = getattr(adapter, "discard_targets", None)
+        if callable(discard):
+            discard([event.event_id for event in events if event is not anchor])
+
+    async def deliver_proactive(
+        self,
+        platform: str,
+        user_id: str,
+        content: str,
+        *,
+        chat_type: str = "private",
+        group_id: str = "",
+        sender_name: str = "",
+        session_key: SessionKey | None = None,
+    ) -> bool:
+        """所有主动消息的唯一出站收口；失败不刷新静默时间戳。"""
+        if not content.strip():
+            return False
+        event = MessageEvent(
+            platform=platform, user_id=user_id, content="",
+            chat_type=chat_type, group_id=group_id if chat_type == "group" else "",
+            sender_name=sender_name,
+        )
+        key = session_key or self._key_for(event)  # type: ignore[attr-defined]
+        if (
+            chat_type == "group"
+            and platform == "qq_official"
+            and not self._config.proactive.allow_official_group_push  # type: ignore[attr-defined]
+        ):
+            logger.warning("官方 Bot 群主动推送未开放: reason=not_allowed")
+            return False
+        proactive = self.proactive  # type: ignore[attr-defined]
+        if proactive is not None:
+            proactive.register_session(
+                ProactiveSession(key, platform, chat_type, event.group_id, user_id)
+            )
+            if not proactive.mark_attempt(key, time.time()):
+                return False
+        try:
+            delivered = await self._dispatch_reply(event, content)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — 平台出站失败只记类型，不重试
+            logger.warning("主动投递失败: reason=%s", "dispatch_error")
+            delivered = False
+        if not delivered:
+            return False
+        self.conversation_store.append(  # type: ignore[attr-defined]
+            key, {"role": "assistant", "content": content}
+        )
+        await self._remember_long_term(event, content, memory_type="proactive")
+        if proactive is not None:
+            proactive.note_delivery(key, time.time())
+        return True
+
+    def _bump_profile(self, event: MessageEvent) -> None:
+        profiles = self.profiles  # type: ignore[attr-defined]
+        if profiles is None:
+            return
+        try:
+            profiles.increment_interaction(event.user_id)
+        except Exception:  # noqa: BLE001 — 只记原因，不记用户身份
+            logger.warning("用户画像互动计数更新失败: reason=profile_write_error")
+
+    async def _remember_long_term(
+        self,
+        event: MessageEvent,
+        reply: str,
+        memory_type: str = "assistant_reply",
+    ) -> None:
+        """来源 metadata 统一由 build_memory_metadata 生成；失败不阻塞心跳。"""
+        memory = self.memory  # type: ignore[attr-defined]
+        if memory is None:
+            return
+        try:
+            user_meta = build_memory_metadata(event, "user_message")
+            await memory.add(event.content, user_id=event.user_id, metadata=user_meta)
+            reply_meta = build_memory_metadata(event, memory_type)
+            await memory.add(reply, user_id=event.user_id, metadata=reply_meta)
+        except Exception:  # noqa: BLE001 — 只记计数与原因，不记记忆正文或身份
+            logger.warning("长期记忆写入失败: reason=memory_write_error")
+
+    def _schedule_scoring(
+        self, events: list[MessageEvent], reply: str, history: list[Message]
+    ) -> None:
+        scorer = self.relation_scorer  # type: ignore[attr-defined]
+        engine = self.relation_engine  # type: ignore[attr-defined]
+        if scorer is None or engine is None:
+            return
+        event = events[-1]
+        profiles = self.profiles  # type: ignore[attr-defined]
+        interactions = profiles.get(event.user_id)["interactions"] if profiles else 0
+        turn = ScoreTurn(
+            user_id=event.user_id,
+            user_text=event.content,
+            reply_text=reply,
+            emotion_label=rules_analyze(event.content).label,
+            interaction_count=int(interactions),
+            history_turn_count=len(history) // 2,
+        )
+
+        async def score_task() -> None:
+            delta = await scorer.score(turn)
+            engine.apply(event.user_id, delta, time.time())
+
+        task = asyncio.create_task(score_task())
+        self._bg_tasks.add(task)  # type: ignore[attr-defined]
+        task.add_done_callback(self._bg_tasks.discard)  # type: ignore[attr-defined]

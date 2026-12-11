@@ -1,0 +1,135 @@
+"""CLI 入口：edream chat / edream version。"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+
+from edream import __version__
+from edream.cli.feed import run_feed
+from edream.cli.start import run_start
+from edream.config import AppConfig
+from edream.core import AgentCore, MessageEvent
+from edream.llm import create_provider
+
+CONSOLE_PLATFORM = "console"
+CONSOLE_USER = "me"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="edream",
+        description="慕寒忆梦 — 主动式跨平台 AI 陪伴伙伴",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    chat = sub.add_parser("chat", help="终端对话模式（M0）")
+    chat.add_argument("--config", "-c", default=None, help="配置文件路径（TOML），默认探测 ./edream.toml 或 ~/.edream/edream.toml")
+    chat.add_argument("--provider", default=None, help="覆盖配置中的 LLM provider（mock / openai_compat）")
+    chat.add_argument("--model", default=None, help="覆盖配置中的模型名")
+    chat.add_argument("--base-url", default=None, help="覆盖 OpenAI 兼容 API 的 base_url")
+    chat.add_argument("--api-key", default=None, help="覆盖 API Key（也可用环境变量）")
+
+    start = sub.add_parser("start", help="启动服务：全部启用的 adapter + 大脑心跳（M1）")
+    start.add_argument("--config", "-c", default=None, help="配置文件路径（TOML），默认探测 ./edream.toml 或 ~/.edream/edream.toml")
+
+    feed = sub.add_parser("feed", help="手动触发一次视频投喂（M2）")
+    feed.add_argument("--user", "-u", required=True, help="目标用户 id")
+    feed.add_argument("--config", "-c", default=None, help="配置文件路径（TOML），默认探测 ./edream.toml 或 ~/.edream/edream.toml")
+
+    sub.add_parser("version", help="显示版本")
+    return parser
+
+
+def apply_overrides(config: AppConfig, args: argparse.Namespace) -> None:
+    if args.provider:
+        config.llm.provider = args.provider
+    if args.model:
+        config.llm.model = args.model
+    if args.base_url:
+        config.llm.base_url = args.base_url
+    if args.api_key:
+        config.llm.api_key = args.api_key
+    config.validate()
+
+
+async def run_chat(args: argparse.Namespace) -> int:
+    config = AppConfig.load(args.config)
+    apply_overrides(config, args)
+    provider = create_provider(config.llm)
+    agent = AgentCore(config=config, llm=provider)
+
+    def print_reply(event: MessageEvent, reply: str) -> None:
+        print(f"\n{config.persona.name}: {reply}")
+
+    loop = asyncio.get_running_loop()
+    agent.register_reply_handler(
+        CONSOLE_PLATFORM,
+        lambda event, reply: loop.run_in_executor(None, print_reply, event, reply),
+    )
+    await agent.start()
+
+    print(f"忆梦 v{__version__} | provider={config.llm.provider} model={config.llm.model}")
+    print("开始聊天吧（输入 /quit 退出，/reset 清空记忆）：")
+    try:
+        while True:
+            try:
+                line = await asyncio.to_thread(input, "> ")
+            except EOFError:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            if line == "/quit":
+                break
+            if line == "/reset":
+                agent.reset_memory()
+                print("（记忆已清空）")
+                continue
+            agent.submit(
+                MessageEvent(
+                    platform=CONSOLE_PLATFORM,
+                    user_id=CONSOLE_USER,
+                    content=line,
+                )
+            )
+            await agent.run_once()
+    except KeyboardInterrupt:
+        print("\n（下次见）")
+    finally:
+        await agent.stop()
+        await provider.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "version" or args.command is None:
+        print(f"edream v{__version__}")
+        return 0
+    if args.command == "chat":
+        try:
+            return asyncio.run(run_chat(args))
+        except ValueError as exc:
+            print(f"配置错误: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "start":
+        try:
+            return asyncio.run(run_start(args))
+        except ValueError as exc:
+            print(f"配置错误: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "feed":
+        try:
+            return asyncio.run(run_feed(args))
+        except ValueError as exc:
+            print(f"配置错误: {exc}", file=sys.stderr)
+            return 2
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

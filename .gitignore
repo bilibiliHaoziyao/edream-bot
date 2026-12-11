@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# 运行时数据（记忆库等）
+*.db
+data/
+
+# IDE
+.idea/
+.vscode/
+
+# 系统
+.DS_Store

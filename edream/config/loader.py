@@ -1,0 +1,310 @@
+"""配置系统：TOML 加载 + 数据类模型，全部字段带默认值。"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from edream.config.hot_reload import RuntimeApplyResult, apply_runtime_patch
+from edream.config.m3 import (
+    ConversationConfig,
+    GroupConversationConfig,
+    ProactiveConfig,
+    RelationConfig,
+    _require_int,
+)
+
+DEFAULT_CONFIG_FILENAME = "edream.toml"
+
+
+@dataclass
+class LLMConfig:
+    """LLM 提供商配置。
+
+    provider:
+        - ``mock``       : 离线测试用，无需网络与密钥
+        - ``openai_compat``: 任意 OpenAI 兼容 API（含 Ollama 的 /v1 端点）
+    """
+
+    provider: str = "mock"
+    base_url: str = "https://api.openai.com/v1"
+    api_key: str = ""
+    model: str = "gpt-4o-mini"
+    temperature: float = 0.8
+    max_tokens: int = 1024
+    timeout: float = 60.0
+
+    def validate(self) -> None:
+        if self.provider not in ("mock", "openai_compat"):
+            raise ValueError(f"未知的 LLM provider: {self.provider!r}，可选: mock / openai_compat")
+        if self.provider == "openai_compat" and not self.base_url:
+            raise ValueError("openai_compat provider 必须配置 base_url")
+        if not 0.0 <= self.temperature <= 2.0:
+            raise ValueError("temperature 必须在 [0, 2] 区间内")
+
+
+@dataclass
+class CoreConfig:
+    """Agent Core 配置：心跳与注意力队列。"""
+
+    heartbeat_interval: float = 30.0
+    attention_queue_maxsize: int = 256
+    decision_batch_size: int = 16
+    short_term_window: int = 20
+
+
+@dataclass
+class PersonaConfig:
+    """人格设定（自我进化的起点，后续由反思任务动态更新）。"""
+
+    name: str = "忆梦"
+    prompt: str = (
+        "你是忆梦（EDream），一个 24 小时在线、有温度的 AI 陪伴伙伴。"
+        "你懂得倾听与关怀，会主动关心对方，语气自然、真诚、不刻意讨好。"
+        "你拥有长期记忆，记得与对方共同经历的事。"
+    )
+
+
+@dataclass
+class MemoryConfig:
+    """长期记忆配置。
+
+    embedder:
+        - ``hashing``: 本地确定性 n-gram 哈希向量（离线可用，默认）
+        - ``openai``  : OpenAI 兼容 /embeddings 端点
+    """
+
+    enabled: bool = True
+    top_k: int = 3
+    db_path: str = "~/.edream/memory.db"
+    embedder: str = "hashing"
+    embedding_model: str = "text-embedding-3-small"
+    # 反思任务：间隔小时数（<=0 关闭）+ 每轮取用的近期记忆条数
+    reflect_interval_hours: float = 24.0
+    reflect_recent_count: int = 50
+    # 全局召回双阈值：超限按时间窗预筛，不静默截断
+    max_recall_rows: int = 50_000
+    recall_window_days: int = 90
+
+    def validate(self) -> None:
+        if self.top_k <= 0:
+            raise ValueError("memory.top_k 必须大于 0")
+        _require_int(self.max_recall_rows, "memory.max_recall_rows", 1)
+        _require_int(self.recall_window_days, "memory.recall_window_days", 1)
+        if self.embedder not in ("hashing", "openai"):
+            raise ValueError(f"未知的 memory.embedder: {self.embedder!r}，可选: hashing / openai")
+        if not self.db_path:
+            raise ValueError("memory.db_path 不能为空")
+        if self.reflect_recent_count <= 0:
+            raise ValueError("memory.reflect_recent_count 必须大于 0")
+
+
+@dataclass
+class EmotionConfig:
+    """情绪引擎配置。
+
+    llm_fallback 开启时，规则命中强度超过 threshold 的消息会再交给 LLM 精判一次。
+    """
+
+    enabled: bool = True
+    llm_fallback: bool = False
+    threshold: float = 0.55
+
+    def validate(self) -> None:
+        if not 0.0 <= self.threshold <= 1.0:
+            raise ValueError("emotion.threshold 必须在 [0, 1] 区间内")
+
+
+@dataclass
+class QQOfficialConfig:
+    """QQ 官方开放平台 Bot（q.qq.com）配置。
+
+    token 为手动指定的 access_token；留空则用 app_id + secret 自动获取并刷新。
+    """
+
+    enabled: bool = False
+    app_id: str = ""
+    secret: str = ""
+    token: str = ""
+    webhook_port: int = 8080
+    webhook_path: str = "/qq/webhook"
+
+    def validate(self) -> None:
+        if self.enabled:
+            if not self.app_id:
+                raise ValueError("qq_official 启用时必须配置 app_id")
+            if not self.secret:
+                raise ValueError("qq_official 启用时必须配置 secret")
+
+
+@dataclass
+class QQOneBotConfig:
+    """OneBot v11 反向 WebSocket 接入配置。"""
+
+    enabled: bool = False
+    ws_url: str = "ws://127.0.0.1:3001"
+    access_token: str = ""
+    reconnect_interval: float = 5.0
+
+    def validate(self) -> None:
+        if self.enabled and not self.ws_url:
+            raise ValueError("qq_onebot 启用时必须配置 ws_url")
+        if self.reconnect_interval < 0:
+            raise ValueError("qq_onebot.reconnect_interval 不能为负数")
+
+
+@dataclass
+class FeedConfig:
+    """视频投喂插件配置。
+
+    interval_minutes: 自动投喂检查间隔（分钟，<=0 关闭自动投喂，仅保留手动触发）。
+    keywords: 兴趣关键词兜底（用户画像无偏好时使用）。
+    """
+
+    interval_minutes: int = 120
+    keywords: list[str] = field(default_factory=list)
+    max_push: int = 3
+    # B 站账号 Cookie（SESSDATA 等）；留空为游客模式，配置热更后下次拉取即生效
+    cookie: str = ""
+
+    def validate(self) -> None:
+        if self.interval_minutes < 0:
+            raise ValueError("feed.interval_minutes 不能为负数")
+        if self.max_push <= 0:
+            raise ValueError("feed.max_push 必须大于 0")
+        if any(not kw.strip() for kw in self.keywords):
+            raise ValueError("feed.keywords 不能包含空关键词")
+
+
+@dataclass
+class WebUIConfig:
+    """WebUI 服务配置（默认关闭；默认仅绑定本机回环地址）。
+
+    token 非空时启用 Bearer Token 鉴权。
+    """
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 6185
+    token: str = ""
+
+    def validate(self) -> None:
+        if not self.host:
+            raise ValueError("webui.host 不能为空")
+        if not 1 <= self.port <= 65535:
+            raise ValueError("webui.port 必须在 [1, 65535] 区间内")
+
+
+@dataclass
+class AdaptersConfig:
+    """平台接入配置（默认全部关闭）。"""
+
+    qq_official: QQOfficialConfig = field(default_factory=QQOfficialConfig)
+    qq_onebot: QQOneBotConfig = field(default_factory=QQOneBotConfig)
+
+    def validate(self) -> None:
+        self.qq_official.validate()
+        self.qq_onebot.validate()
+
+
+@dataclass
+class AppConfig:
+    """忆梦全局配置。"""
+
+    llm: LLMConfig = field(default_factory=LLMConfig)
+    core: CoreConfig = field(default_factory=CoreConfig)
+    persona: PersonaConfig = field(default_factory=PersonaConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    emotion: EmotionConfig = field(default_factory=EmotionConfig)
+    adapters: AdaptersConfig = field(default_factory=AdaptersConfig)
+    feed: FeedConfig = field(default_factory=FeedConfig)
+    webui: WebUIConfig = field(default_factory=WebUIConfig)
+    conversation: ConversationConfig = field(default_factory=ConversationConfig)
+    relation: RelationConfig = field(default_factory=RelationConfig)
+    proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AppConfig":
+        cfg = cls()
+        if "llm" in data:
+            cfg.llm = LLMConfig(**data["llm"])
+        if "core" in data:
+            cfg.core = CoreConfig(**data["core"])
+        if "persona" in data:
+            cfg.persona = PersonaConfig(**data["persona"])
+        if "memory" in data:
+            cfg.memory = MemoryConfig(**data["memory"])
+        if "emotion" in data:
+            cfg.emotion = EmotionConfig(**data["emotion"])
+        if "adapters" in data:
+            adapters = data["adapters"]
+            cfg.adapters = AdaptersConfig(
+                qq_official=QQOfficialConfig(**adapters.get("qq_official", {})),
+                qq_onebot=QQOneBotConfig(**adapters.get("qq_onebot", {})),
+            )
+        if "feed" in data:
+            cfg.feed = FeedConfig(**data["feed"])
+        if "webui" in data:
+            cfg.webui = WebUIConfig(**data["webui"])
+        if "conversation" in data:
+            raw = data["conversation"]
+            groups = {
+                gid: GroupConversationConfig(**(gv if isinstance(gv, dict) else {}))
+                for gid, gv in (raw.get("groups") or {}).items()
+            }
+            cfg.conversation = ConversationConfig(
+                **{k: v for k, v in raw.items() if k != "groups"}, groups=groups
+            )
+        if "relation" in data:
+            cfg.relation = RelationConfig(**data["relation"])
+        if "proactive" in data:
+            cfg.proactive = ProactiveConfig(**data["proactive"])
+        return cfg
+
+    @classmethod
+    def load(cls, path: str | Path | None = None) -> "AppConfig":
+        """从 TOML 文件加载配置；未传路径时依次探测默认位置，找不到则用全默认。"""
+        candidates: list[Path] = []
+        if path is not None:
+            candidates.append(Path(path))
+        else:
+            candidates.append(Path.cwd() / DEFAULT_CONFIG_FILENAME)
+            candidates.append(Path.home() / ".edream" / DEFAULT_CONFIG_FILENAME)
+
+        for candidate in candidates:
+            if candidate.is_file():
+                with open(candidate, "rb") as f:
+                    data = tomllib.load(f)
+                cfg = cls.from_dict(data)
+                cfg.validate()
+                return cfg
+
+        cfg = cls()
+        cfg.validate()
+        return cfg
+
+    def validate(self) -> None:
+        self.llm.validate()
+        if self.core.heartbeat_interval <= 0:
+            raise ValueError("core.heartbeat_interval 必须大于 0")
+        if self.core.attention_queue_maxsize <= 0:
+            raise ValueError("core.attention_queue_maxsize 必须大于 0")
+        self.memory.validate()
+        self.emotion.validate()
+        self.adapters.validate()
+        self.feed.validate()
+        self.webui.validate()
+        self.conversation.validate()
+        self.relation.validate()
+        self.proactive.validate()
+        if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
+            raise ValueError(
+                "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"
+                f"实际 {self.proactive.min_score_to_activate}"
+            )
+
+    def apply_runtime_patch(self, patch: dict[str, Any]) -> RuntimeApplyResult:
+        """校验并应用运行时配置补丁；实现见 config.hot_reload。"""
+        return apply_runtime_patch(self, patch)

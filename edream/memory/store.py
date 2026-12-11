@@ -1,0 +1,324 @@
+"""长期记忆：SQLite 落盘 + 向量检索。
+
+search 保持按 user_id 过滤的 M2 语义；search_global 走全局批式召回并带来源身份。
+新字段进 metadata JSON，memories 表不加列（无破坏性迁移）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from edream.memory.embedder import Embedder, HashingEmbedder
+
+if TYPE_CHECKING:  # 避免 core -> memory -> core 的运行时循环导入
+    from edream.core.events import MessageEvent
+
+logger = logging.getLogger("edream.memory")
+
+MAX_GLOBAL_SCAN_ROWS: int = 50_000
+WARN_GLOBAL_SCAN_ROWS: int = 20_000
+DEFAULT_RECALL_WINDOW_DAYS: int = 90
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS memories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    TEXT    NOT NULL,
+    text       TEXT    NOT NULL,
+    metadata   TEXT    NOT NULL DEFAULT '{}',
+    vector     BLOB    NOT NULL,
+    created_at REAL    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id);
+CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at);
+"""
+
+_METADATA_FIELDS = ("sender_name", "chat_type", "group_id")
+
+
+@dataclass(frozen=True)
+class MemoryHit:
+    """一条检索命中的长期记忆（两条召回路径都填 user_id / sender_name）。"""
+
+    text: str
+    score: float
+    metadata: dict = field(default_factory=dict)
+    created_at: float = 0.0
+    user_id: str = ""
+    sender_name: str = ""
+
+
+def build_memory_metadata(event: MessageEvent, memory_type: str = "user_message") -> dict:
+    """从事件生成完整来源 metadata；memory_type 只能是三种既定类型。"""
+    if memory_type not in ("user_message", "assistant_reply", "proactive"):
+        raise ValueError(f"非法的记忆类型: {memory_type!r}")
+    return {
+        "user_id": event.user_id,
+        "sender_name": event.sender_name,
+        "chat_type": event.chat_type or "private",
+        "group_id": event.group_id,
+        "type": memory_type,
+    }
+
+
+def _prepare_metadata(metadata: dict | None, user_id: str) -> dict:
+    """入站边界校验：metadata=None 归一为 legacy 版本；否则四个字段必须齐全。"""
+    if metadata is None:
+        return {
+            "sender_name": "",
+            "chat_type": "private",
+            "group_id": "",
+            "schema_version": 0,
+        }
+    if "schema_version" in metadata:
+        raise ValueError("memory.metadata.schema_version 由 store 写入，调用方不得传")
+    # B4 兼容：M2 只有 type/platform/event_id 的旧 metadata 按 legacy 版本归一；
+    # 一旦出现任一新版身份字段，则四个字段必须齐全。
+    new_style = any(name in metadata for name in ("user_id", *_METADATA_FIELDS))
+    if not new_style:
+        legacy = dict(metadata)
+        legacy.update(
+            {"sender_name": "", "chat_type": "private", "group_id": "", "schema_version": 0}
+        )
+        return legacy
+    for name in ("user_id", *_METADATA_FIELDS):
+        if name not in metadata:
+            raise ValueError(f"memory.metadata 缺少: {name}")
+        if not isinstance(metadata[name], str):
+            raise ValueError(f"memory.metadata.{name} 必须是 str")
+    if metadata["user_id"] != user_id:
+        raise ValueError("memory.metadata.user_id 与归属 user_id 不一致")
+    if metadata["chat_type"] not in ("private", "group"):
+        raise ValueError("memory.metadata.chat_type 只能是 private / group")
+    prepared = dict(metadata)
+    prepared["schema_version"] = 1
+    return prepared
+
+
+def _read_metadata(raw: str) -> dict:
+    """SQLite 读取边界：坏 JSON 归一为空字典，不把解析异常带进决策链。"""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("记忆 metadata 解析失败，按空字典处理")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    normalized = dict(data)
+    for name, default in (
+        ("sender_name", ""), ("chat_type", "private"), ("group_id", ""), ("schema_version", 0)
+    ):
+        normalized.setdefault(name, default)
+    return normalized
+
+
+class LongTermMemory:
+    """可插拔嵌入向量的长期记忆库；两条检索路径共用一次批式余弦。"""
+
+    def __init__(self, db_path: str | Path, embedder: Embedder | None = None) -> None:
+        self._path = Path(db_path).expanduser()
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._embedder = embedder if embedder is not None else HashingEmbedder()
+        self._conn = sqlite3.connect(self._path, check_same_thread=False)
+        self._conn.executescript(_SCHEMA)
+        self._conn.commit()
+        self._last_scan_log_at = 0.0
+        self._last_truncation_log_at = 0.0
+        self._recall_latencies: deque[float] = deque(maxlen=1000)  # 毫秒，用于报 P95
+
+    async def add(
+        self,
+        text: str,
+        user_id: str,
+        metadata: dict | None = None,
+    ) -> int:
+        """写入一条长期记忆，返回记录 id。"""
+        if not text.strip():
+            raise ValueError("记忆文本不能为空")
+        if not user_id:
+            raise ValueError("user_id 不能为空")
+        prepared = _prepare_metadata(metadata, user_id)
+        vector = await self._embedder.embed(text)
+        cursor = self._conn.execute(
+            "INSERT INTO memories (user_id, text, metadata, vector, created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                user_id,
+                text,
+                json.dumps(prepared, ensure_ascii=False),
+                np.asarray(vector, dtype=np.float32).tobytes(),
+                time.time(),
+            ),
+        )
+        self._conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    def _hits_from_rows(
+        self,
+        rows: list[tuple[str, str, bytes, float, str]],
+        query_vec: np.ndarray,
+    ) -> list[MemoryHit]:
+        """一次矩阵乘算出全部相似度，禁止逐条 embed 或逐条点积。"""
+        if not rows:
+            return []
+        vectors = [np.frombuffer(blob, dtype=np.float32) for _, _, blob, _, _ in rows]
+        dim = len(vectors[0])
+        if dim == 0 or any(len(vec) != dim for vec in vectors):
+            raise ValueError("记忆向量维度不一致，已中止本轮检索")
+        matrix = np.stack(vectors).astype(np.float32)
+        norms = np.linalg.norm(matrix, axis=1)
+        q_norm = float(np.linalg.norm(query_vec))
+        denom = norms * q_norm
+        scores = (matrix @ query_vec.astype(np.float32)) / np.where(denom > 0, denom, 1.0)
+        scores = np.where(denom > 0, scores, 0.0)
+        hits: list[MemoryHit] = []
+        for row, score in zip(rows, scores):
+            text, metadata_json, _blob, created_at, row_user_id = row
+            metadata = _read_metadata(metadata_json)
+            hits.append(
+                MemoryHit(
+                    text=text,
+                    score=float(score),
+                    metadata=metadata,
+                    created_at=float(created_at),
+                    user_id=str(row_user_id),
+                    sender_name=str(metadata.get("sender_name", "")),
+                )
+            )
+        hits.sort(key=lambda hit: hit.score, reverse=True)
+        return hits
+
+    async def search(self, query: str, user_id: str, top_k: int = 3) -> list[MemoryHit]:
+        """M2 语义不变：只检索指定用户的记忆。"""
+        if not query.strip() or top_k <= 0:
+            return []
+        query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
+        rows = self._conn.execute(
+            "SELECT text, metadata, vector, created_at, user_id FROM memories WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+        return self._hits_from_rows(list(rows), query_vec)[:top_k]
+
+    async def search_global(
+        self,
+        query: str,
+        top_k: int = 3,
+        max_rows: int = MAX_GLOBAL_SCAN_ROWS,
+        window_days: int | None = None,
+    ) -> list[MemoryHit]:
+        """全局召回：双阈值 + 时间窗预筛 + 计数日志，不静默截断。"""
+        if not query.strip() or top_k <= 0:
+            return []
+        if max_rows <= 0:
+            raise ValueError("max_rows 必须大于 0")
+        if window_days is not None and window_days <= 0:
+            raise ValueError("window_days 必须大于 0")
+        started = time.perf_counter()
+        total = int(self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+        columns = "SELECT text, metadata, vector, created_at, user_id FROM memories"
+        if total > max_rows:
+            days = window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
+            threshold = time.time() - days * 86400
+            rows = self._conn.execute(
+                columns + " WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
+                (threshold, max_rows),
+            ).fetchall()
+            self._log_global_truncation(total, len(rows))
+        else:
+            rows = self._conn.execute(columns).fetchall()
+            if total > WARN_GLOBAL_SCAN_ROWS:
+                self._log_global_scan(total)
+        query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
+        hits = self._hits_from_rows(list(rows), query_vec)[:top_k]
+        self._recall_latencies.append((time.perf_counter() - started) * 1000.0)
+        return hits
+
+    def recall_p95_ms(self) -> float:
+        """近期全局召回的 P95（只报 P95，不报平均值）。"""
+        if not self._recall_latencies:
+            return 0.0
+        ordered = sorted(self._recall_latencies)
+        index = min(len(ordered) - 1, int(len(ordered) * 0.95))
+        return ordered[index]
+
+    def _log_global_scan(self, rows: int) -> None:
+        now = time.time()
+        if now - self._last_scan_log_at < 3600:
+            return
+        self._last_scan_log_at = now
+        logger.info("global recall scan: rows=%d", rows)
+        logger.info("global recall latency: p95_ms=%.1f", self.recall_p95_ms())
+
+    def _log_global_truncation(self, scanned: int, kept: int) -> None:
+        now = time.time()
+        if now - self._last_truncation_log_at < 3600:
+            return
+        self._last_truncation_log_at = now
+        logger.warning("global recall truncated: scanned=%d, kept=%d", scanned, kept)
+        logger.info("global recall latency: p95_ms=%.1f", self.recall_p95_ms())
+
+    def count(self, user_id: str | None = None) -> int:
+        """记录数（可按用户过滤），供测试与诊断。"""
+        if user_id is None:
+            row = self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE user_id = ?", (user_id,)
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def recent(self, limit: int = 50, user_id: str | None = None) -> list[MemoryHit]:
+        """按时间倒序取近期记忆（反思任务与会话历史用），最多 limit 条。"""
+        if limit <= 0:
+            return []
+        if user_id is None:
+            rows = self._conn.execute(
+                "SELECT text, metadata, created_at, user_id FROM memories ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT text, metadata, created_at, user_id FROM memories WHERE user_id = ? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        hits: list[MemoryHit] = []
+        for text, metadata_json, created_at, row_user_id in rows:
+            metadata = _read_metadata(metadata_json)
+            hits.append(
+                MemoryHit(
+                    text=text,
+                    score=0.0,
+                    metadata=metadata,
+                    created_at=float(created_at),
+                    user_id=str(row_user_id),
+                    sender_name=str(metadata.get("sender_name", "")),
+                )
+            )
+        return hits
+
+    def recent_count(self, seconds: float = 86400.0, user_id: str | None = None) -> int:
+        """统计最近 seconds 秒内的记忆条数（可按用户过滤）。"""
+        if seconds <= 0:
+            return 0
+        threshold = time.time() - seconds
+        if user_id is None:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE created_at >= ?", (threshold,)
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE created_at >= ? AND user_id = ?",
+                (threshold, user_id),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def close(self) -> None:
+        self._conn.close()

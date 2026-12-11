@@ -1,0 +1,328 @@
+"""主动层：静默追踪、三道闸门、退避计数、内容生成与撞车节流。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from edream.config import ProactiveConfig
+from edream.core.conversation import SessionKey, parse_session_key
+from edream.core.decision import DecisionEngine
+from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef
+from edream.core.relation import RelationEngine, RelationTier
+from edream.llm.base import Message
+from edream.memory.store import LongTermMemory, MemoryHit
+
+if TYPE_CHECKING:  # 避免 core 内部循环导入
+    from edream.core.agent import AgentCore
+
+logger = logging.getLogger("edream.core")
+
+_COMPOSE_DIRECTIVE = (
+    "像朋友惦记，不像客服跟进。语气自然，不重复最近说过的话；"
+    "如果引用记忆里的内容，按标注如实区分是谁的经历。"
+)
+
+
+@dataclass(frozen=True)
+class ProactiveSession:
+    session_key: SessionKey
+    platform: str
+    chat_type: str
+    chat_id: str
+    user_id: str
+
+
+@dataclass(frozen=True)
+class ProactiveSessionState:
+    session_key: SessionKey
+    platform: str
+    chat_type: str
+    chat_id: str
+    user_id: str
+    tier: RelationTier
+    score: float
+    last_interaction_at: float
+    last_proactive_at: float
+    last_proactive_attempt_at: float
+    unanswered_proactive: int
+    paused: bool
+    next_due_at: float
+
+
+@dataclass
+class _Record:
+    session_key: SessionKey
+    platform: str
+    chat_type: str
+    chat_id: str
+    user_id: str
+    last_interaction_at: float = 0.0
+    last_proactive_at: float = 0.0
+    last_proactive_attempt_at: float = 0.0
+    unanswered_proactive: int = 0
+    paused: bool = False
+    locked: bool = False
+
+
+class ProactiveEngine:
+    """每会话一个静默状态；所有时间戳只增不减。"""
+
+    def __init__(
+        self,
+        config: ProactiveConfig,
+        agent: AgentCore,
+        relation: RelationEngine,
+        memory: LongTermMemory | None,
+    ) -> None:
+        self._config = config
+        self._agent = agent
+        self._relation = relation
+        self._memory = memory
+        self._records: dict[SessionKey, _Record] = {}
+        self._sanitizer = PrivacySanitizer(agent._llm)
+        self._task: asyncio.Task[None] | None = None
+
+    # ---------- 生命周期 ----------
+
+    async def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        task = self._task
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        self._task = None
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                await self._check_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — 主动检查轮次异常只记类型
+                logger.warning("主动检查轮次异常: reason=%s", "check_error")
+            # 每轮重新读配置：check_interval_seconds 支持配置热更
+            interval = self._config.check_interval_seconds
+            await asyncio.sleep(interval)
+
+    # ---------- 注册与时间戳 ----------
+
+    def _placeholder(self, key: SessionKey) -> _Record:
+        chat_type, chat_id, user_id = parse_session_key(key)
+        return _Record(key, "", chat_type, chat_id, user_id)
+
+    def register_session(self, session: ProactiveSession) -> None:
+        record = self._records.get(session.session_key)
+        if record is None:
+            self._records[session.session_key] = _Record(
+                session.session_key, session.platform, session.chat_type,
+                session.chat_id, session.user_id,
+            )
+            return
+        record.platform = session.platform
+        record.chat_type = session.chat_type
+        record.chat_id = session.chat_id
+        record.user_id = session.user_id
+
+    def note_inbound(self, session_key: str, ts: float) -> None:
+        record = self._records.get(session_key)
+        if record is None:
+            record = self._placeholder(session_key)
+            self._records[session_key] = record
+        record.last_interaction_at = max(record.last_interaction_at, ts)
+        record.unanswered_proactive = 0
+        record.paused = False
+
+    def note_delivery(self, session_key: str, ts: float) -> None:
+        record = self._records.get(session_key)
+        if record is None:
+            record = self._placeholder(session_key)
+            self._records[session_key] = record
+        record.last_proactive_at = max(record.last_proactive_at, ts)
+        record.last_interaction_at = max(record.last_interaction_at, ts)
+        record.unanswered_proactive += 1
+        threshold = (
+            self._config.group_unanswered_pause_after
+            if record.chat_type == "group"
+            else self._config.unanswered_pause_after
+        )
+        if record.unanswered_proactive >= threshold:
+            record.paused = True
+
+    def mark_attempt(self, session_key: str, ts: float) -> bool:
+        """同步检查+占位；失败也保留 attempt 时间戳，防抖优先。"""
+        record = self._records.get(session_key)
+        if record is None:
+            record = self._placeholder(session_key)
+            self._records[session_key] = record
+        gap = self._config.min_gap_seconds
+        if gap > 0 and ts - record.last_proactive_attempt_at < gap:
+            return False
+        record.last_proactive_attempt_at = max(record.last_proactive_attempt_at, ts)
+        return True
+
+    def try_acquire(self, session_key: str) -> bool:
+        record = self._records.get(session_key)
+        if record is None or record.locked:
+            return False
+        record.locked = True
+        return True
+
+    def release(self, session_key: str) -> None:
+        record = self._records.get(session_key)
+        if record is not None:
+            record.locked = False
+
+    # ---------- 状态 ----------
+
+    def _snapshot(self, record: _Record) -> ProactiveSessionState:
+        state = self._relation.get(record.user_id) if record.user_id else None
+        tier: RelationTier = state.tier if state else "stranger"
+        score = state.score if state else 0.0
+        interval = self._config.tiers.get(tier, 0)
+        if record.chat_type == "group":
+            interval = int(interval * self._config.group_interval_multiplier)
+        due = 0.0
+        if interval > 0 and not record.paused and score >= self._config.min_score_to_activate:
+            due = max(record.last_interaction_at, record.last_proactive_at) + interval
+        return ProactiveSessionState(
+            session_key=record.session_key,
+            platform=record.platform,
+            chat_type=record.chat_type,
+            chat_id=record.chat_id,
+            user_id=record.user_id,
+            tier=tier,
+            score=score,
+            last_interaction_at=record.last_interaction_at,
+            last_proactive_at=record.last_proactive_at,
+            last_proactive_attempt_at=record.last_proactive_attempt_at,
+            unanswered_proactive=record.unanswered_proactive,
+            paused=record.paused,
+            next_due_at=due,
+        )
+
+    def state(self, session_key: str) -> ProactiveSessionState | None:
+        record = self._records.get(session_key)
+        return self._snapshot(record) if record is not None else None
+
+    def all_states(self, limit: int = 100) -> list[ProactiveSessionState]:
+        keys = sorted(self._records)[:max(0, limit)]
+        return [self._snapshot(self._records[key]) for key in keys]
+
+    # ---------- 闸门与生成 ----------
+
+    def _gates_pass(self, session: ProactiveSession, now: float) -> bool:
+        record = self._records.get(session.session_key)
+        if record is None or record.paused:
+            return False
+        group = session.chat_type == "group"
+        start = self._config.group_quiet_hours_start if group else self._config.quiet_hours_start
+        end = self._config.group_quiet_hours_end if group else self._config.quiet_hours_end
+        if start == end:
+            return True
+        hour = time.localtime(now).tm_hour
+        in_quiet = start <= hour < end if start < end else (hour >= start or hour < end)
+        return not in_quiet
+
+    async def _compose(self, session: ProactiveSession) -> str | None:
+        store = self._agent.conversation_store
+        history = store.get_history(session.session_key)
+        recent = [msg["content"] for msg in history[-6:]]
+        query = "\n".join(recent) or session.user_id
+        hits: list[MemoryHit] = []
+        if self._memory is not None:
+            try:
+                hits = await self._memory.search_global(
+                    query,
+                    top_k=min(self._agent._config.memory.top_k, 10),
+                    max_rows=self._agent._config.memory.max_recall_rows,
+                    window_days=self._agent._config.memory.recall_window_days,
+                )
+            except Exception:  # noqa: BLE001 — 召回失败不阻塞主动生成
+                logger.warning("主动召回失败: reason=recall_error")
+        state = self._relation.get(session.user_id)
+        lines = DecisionEngine.format_memory_context(hits, session.user_id)
+        system = (
+            f"{getattr(self._agent, 'persona_prompt', '')}\n"
+            f"{self._relation.directive(session.user_id)}\n{_COMPOSE_DIRECTIVE}"
+        )
+        user_parts = ["最近聊过：" + ("；".join(recent) if recent else "暂无")]
+        if lines:
+            user_parts.extend(lines)
+        messages: list[Message] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "\n".join(user_parts)},
+        ]
+        try:
+            text = await asyncio.wait_for(
+                self._agent._llm.chat(messages, temperature=0.9, max_tokens=256),
+                timeout=self._config.compose_timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("主动生成超时: reason=llm_timeout")
+            return None
+        except Exception:  # noqa: BLE001 — 不发送半成品
+            logger.warning("主动生成失败: reason=llm_error")
+            return None
+        if not text.strip():
+            return None
+        others = tuple(hit for hit in hits if hit.user_id != session.user_id)
+        if not others:
+            return text.strip()
+        sanitized = await self._sanitizer.sanitize(
+            text.strip(),
+            SourceMemoryRef(
+                recipient=RecipientRef(session.user_id),
+                hits=others,
+                tier=state.tier,
+                disclose_private_memory=self._agent._config.relation.disclose_private_memory,
+            ),
+        )
+        return sanitized
+
+    async def _check_once(self) -> None:
+        now = time.time()
+        for key in list(self._records):
+            record = self._records[key]
+            if not record.user_id or not self.try_acquire(key):
+                continue
+            try:
+                now = time.time()
+                state = self._relation.get(record.user_id)
+                interval = self._config.tiers.get(state.tier, 0)
+                if record.chat_type == "group":
+                    interval = int(interval * self._config.group_interval_multiplier)
+                if (
+                    state.score < self._config.min_score_to_activate
+                    or interval <= 0
+                    or now - record.last_interaction_at < interval
+                ):
+                    continue
+                session = ProactiveSession(
+                    key, record.platform, record.chat_type, record.chat_id, record.user_id
+                )
+                if not self._gates_pass(session, now):
+                    continue
+                content = await self._compose(session)
+                if not content:
+                    continue
+                await self._agent.deliver_proactive(
+                    session.platform, session.user_id, content,
+                    chat_type=session.chat_type, group_id=session.chat_id,
+                    session_key=key,
+                )
+            except Exception:  # noqa: BLE001 — 单会话失败不影响其余会话
+                logger.warning("主动投递跳过: reason=session_error")
+            finally:
+                self.release(key)

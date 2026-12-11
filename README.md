@@ -1,0 +1,129 @@
+# 慕寒忆梦（EDream）
+
+> MuHan Studio 年度巨献 · 全面开源 · 主动式跨平台 AI 陪伴伙伴
+
+你想拥有一个 24 小时随时在线、跨平台陪伴的朋友吗？
+能陪你打游戏（Beta），能陪你聊天，能主动给你投喂大份视频；懂你的情绪，会主动回复，拥有长期记忆，还能自我进化。
+
+**我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
+
+## 当前状态：M4 — 配置热更 + B站签名修复 + 发布工程 ✅
+
+| 里程碑 | 内容 | 状态 |
+|---|---|---|
+| M0 | Agent Core：注意力队列 + 心跳调度 + 决策引擎 + LLM 抽象层 + 配置系统 + CLI | ✅ |
+| M1 | 三层记忆 + 情绪引擎 + QQ 双轨接入（官方 Bot 主线 / OneBot 扩展轨） | ✅ |
+| M2 | 自我进化（反思任务）+ B站视频投喂 + WebUI 管理面板（样式对齐 AstrBot） | ✅ |
+| M3 | 对话隔离（私聊/群共享/群内隔离）+ 好感信任关系系统 + 主动回复引擎 | ✅ |
+| M4 | 配置热更新（WebUI 在线改，区分热更/需重启）+ B站投喂 WBI 签名 + 发布工程 | ✅ |
+| M5 | 游戏陪玩（Beta）、微信 / 抖音 / B站 adapter、插件市场 + MCP | ⏳ |
+
+## 快速开始
+
+```bash
+# 安装（开发模式）
+pip install -e ".[dev]"
+
+# 离线体验（无需任何 API Key）
+edream chat
+
+# 接入任意 OpenAI 兼容 API（云端 / Ollama / llama.cpp / vLLM 均可）
+edream chat --provider openai_compat --base-url http://127.0.0.1:11434/v1 --model qwen3
+
+# 服务模式：启动所有启用的平台 adapter + 大脑心跳（M1）
+edream start -c edream.toml
+```
+
+### 配置文件（可选）
+
+`edream.toml`（当前目录）或 `~/.edream/edream.toml`：
+
+```toml
+[llm]
+provider = "openai_compat"        # mock / openai_compat
+base_url = "http://127.0.0.1:11434/v1"
+api_key = ""
+model = "qwen3"
+temperature = 0.8
+
+[core]
+heartbeat_interval = 30.0         # 心跳间隔（秒）：忆梦"停下来看消息"的节奏
+attention_queue_maxsize = 256
+decision_batch_size = 16
+short_term_window = 20
+
+[persona]
+name = "忆梦"
+prompt = "你是忆梦，一个有温度的 AI 陪伴伙伴……"
+
+[memory]
+enabled = true                    # 长期记忆（SQLite 落盘）
+top_k = 3                         # 决策时注入的相关记忆条数
+db_path = "~/.edream/memory.db"
+embedder = "hashing"              # hashing（本地离线）/ openai（OpenAI 兼容 /embeddings）
+
+[emotion]
+enabled = true                    # 情绪感知：情绪标签注入回复指引
+llm_fallback = false              # 规则命中强度超阈值时是否交 LLM 精判
+
+[adapters.qq_official]            # QQ 官方开放平台 Bot（q.qq.com）
+enabled = false
+app_id = ""
+secret = ""
+webhook_port = 8080
+
+[adapters.qq_onebot]              # OneBot v11 反向 WebSocket（协议端自备）
+enabled = false
+ws_url = "ws://127.0.0.1:3001"
+access_token = ""
+reconnect_interval = 5.0
+```
+
+## 架构
+
+```
+消息 → 注意力队列 → 心跳唤醒 → 决策引擎（回/不回/何时回，按会话分组）→ 脱敏 → 回复分发 → 会话记忆
+         ↑ 平台 adapter（QQ 双轨）         ↑ 情绪感知 · 全局长期记忆（带来源身份）
+                                          ↑ 关系引擎（好感/信任 → 开放档位）
+                                          ↑ 主动回复引擎（静默计时 → 分段间隔 → 三道闸门）
+```
+
+- **注意力队列**：消息不直接触发回复，先进队列排队等待"被看见"。
+- **心跳调度器**：可配置间隔唤醒大脑，是"让 AI 停下来看看你的消息"的落点。
+- **决策引擎**：立即回复 / 延迟 / 沉默 / 主动开口四动作，LLM 异常静默降级；消息按会话键分组（`private:{uid}` / `group:{gid}` / `group:{gid}:{uid}`），互不串线。
+- **长期记忆**：SQLite 落盘 + 可插拔向量嵌入（本地哈希 / OpenAI 兼容 /embeddings）；检索为全局召回，每条记忆带来源身份（QQ号+昵称），忆梦能"分清谁是谁"。
+- **情绪引擎**：关键词规则打分（开心/难过/愤怒/焦虑/求助/中性），命中强度超阈值可选 LLM 兜底精判，情绪标签自动注入回复指引（如"先关怀再解决问题"）。
+- **关系系统（M3）**：好感 / 信任双维度各 0-100 分（LLM 评估 + 规则兜底），30/60/85 分四档（陌生/熟悉/亲近/挚友）——分数越高，忆梦越愿意聊起别人的事（隐私脱敏后），分数越低越守口如瓶。
+- **隐私脱敏（M3）**：提及他人经历前先 LLM 改写去标识，再硬规则二次扫描（昵称/QQ号/群号/时间地点），疑似残留整条丢弃——宁可少说，不可泄露。
+- **主动回复（M3）**：用户静默后按关系档位主动搭话（<40 分不主动 / 8h / 3h / 1h），免打扰时段 + 无回应退避 + 群聊更保守三道闸门，与视频投喂统一节流。
+- **QQ 双轨接入**：官方开放平台 Bot（FastAPI Webhook + Ed25519 验签 + token 自动刷新）与 OneBot v11 反向 WebSocket（access_token 鉴权 + 心跳 + 断线退避重连），均为标准协议客户端，群消息带发言人昵称/群名片。
+- **视频投喂（M2）**：B站公开 API + WBI 签名（M4），按用户兴趣画像打分，(bvid, user) 去重，频率控制。
+- **配置热更新（M4）**：WebUI 改配置实时生效（人格 / 记忆 / 情绪 / 关系 / 主动参数），涉及连接与端点的字段明确提示"重启后生效"。
+- **LLM 抽象层**：provider 可插拔（mock / OpenAI 兼容），端侧（Ollama / llama.cpp）与云端同构。
+- **自我进化（M2）**：定时反思任务蒸馏近期记忆 → 人格微调 → 持久化，重启恢复。
+
+## QQ 接入说明（M1）
+
+忆梦采用 **双轨制**：
+
+| 轨道 | 说明 |
+|---|---|
+| QQ 官方开放平台 Bot | 合规主线，永续稳定；@触发 + 限流，主动能力降级 |
+| OneBot v11 | 协议端由用户自备（Lagrange / LLOneBot 等），全自由度；**逆向协议风险自担** |
+
+**忆梦自身不分发任何 QQ 协议端程序。**
+
+## 开发
+
+```bash
+pip install -e ".[dev]"
+pytest -v                # 207 个单元测试
+```
+
+欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可证
+
+[GPL-3.0](LICENSE) © MuHan Studio
+
+> 本项目基于 GPL-3.0 开源：任何分发或修改版本均须以同协议开源并提供完整源代码。

@@ -1,0 +1,174 @@
+"""M3 配置模型：会话隔离 / 关系 / 主动回复。
+
+从 loader.py 拆出以保持单文件职责单一；由 loader 重新导出，外部仍从 edream.config 取用。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+def _require_bool(value: object, label: str) -> None:
+    if not isinstance(value, bool):
+        raise ValueError(f"{label} 必须是 bool，实际 {type(value).__name__}")
+
+
+def _require_int(value: object, label: str, low: int, high: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{label} 必须是 int，实际 {type(value).__name__}")
+    if value < low or (high is not None and value > high):
+        range_text = f"[{low}, {high}]" if high is not None else f">= {low}"
+        raise ValueError(f"{label} 必须在 {range_text} 内，实际 {value}")
+    return value
+
+
+def _require_number(value: object, label: str, low: float, high: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} 必须是数值，实际 {type(value).__name__}")
+    result = float(value)
+    if result != result or result in (float("inf"), float("-inf")):
+        raise ValueError(f"{label} 必须是有限数值，实际 {value}")
+    if result < low or result > high:
+        raise ValueError(f"{label} 必须在 [{low}, {high}] 内，实际 {value}")
+    return result
+
+
+@dataclass
+class GroupConversationConfig:
+    """单群会话配置：isolated=None 表示沿用全局默认。"""
+
+    isolated: bool | None = None
+    context_window: int = 20
+
+    def validate(self, group_id: str) -> None:
+        label = f"conversation.groups.{group_id}"
+        if self.isolated is not None:
+            _require_bool(self.isolated, f"{label}.isolated")
+        _require_int(self.context_window, f"{label}.context_window", 1, 500)
+
+
+@dataclass
+class ConversationConfig:
+    """会话分片配置；enabled=False 时所有事件落 legacy:global。"""
+
+    enabled: bool = True
+    private_isolated: bool = True
+    default_group_isolated: bool = True
+    default_group_context_window: int = 20
+    groups: dict[str, GroupConversationConfig] = field(default_factory=dict)
+
+    def validate(self) -> None:
+        _require_bool(self.enabled, "conversation.enabled")
+        _require_bool(self.private_isolated, "conversation.private_isolated")
+        _require_bool(self.default_group_isolated, "conversation.default_group_isolated")
+        _require_int(
+            self.default_group_context_window, "conversation.default_group_context_window", 1, 500
+        )
+        if not isinstance(self.groups, dict):
+            raise ValueError(f"conversation.groups 必须是 dict，实际 {type(self.groups).__name__}")
+        for group_id, group in self.groups.items():
+            if not isinstance(group_id, str) or not group_id.isdigit():
+                raise ValueError(f"conversation.groups 的键必须是纯数字群号，实际 {group_id!r}")
+            if not isinstance(group, GroupConversationConfig):
+                raise ValueError(
+                    f"conversation.groups.{group_id} 必须是 GroupConversationConfig，"
+                    f"实际 {type(group).__name__}"
+                )
+            group.validate(group_id)
+
+
+@dataclass
+class RelationConfig:
+    """好感/信任关系配置；档位边界是唯一真源。"""
+
+    enabled: bool = True
+    affinity_weight: float = 0.5
+    trust_weight: float = 0.5
+    initial_score: float = 50.0
+    llm_scoring: bool = True
+    disclose_private_memory: bool = True
+    delta_limit: float = 5.0
+    scoring_cooldown_seconds: float = 300.0
+    scoring_timeout_seconds: float = 8.0
+    tier_boundaries: dict[str, float] = field(
+        default_factory=lambda: {"familiar": 30.0, "close": 60.0, "bestie": 85.0}
+    )
+
+    def validate(self) -> None:
+        _require_bool(self.enabled, "relation.enabled")
+        _require_bool(self.llm_scoring, "relation.llm_scoring")
+        _require_bool(self.disclose_private_memory, "relation.disclose_private_memory")
+        w_aff = _require_number(self.affinity_weight, "relation.affinity_weight", 0.0, 1.0)
+        w_trust = _require_number(self.trust_weight, "relation.trust_weight", 0.0, 1.0)
+        if abs(w_aff + w_trust - 1.0) >= 1e-6:
+            raise ValueError(
+                f"relation.affinity_weight + relation.trust_weight 必须约等于 1，实际 {w_aff + w_trust}"
+            )
+        _require_number(self.initial_score, "relation.initial_score", 0.0, 100.0)
+        if isinstance(self.delta_limit, bool) or not 0.0 < float(self.delta_limit) <= 20.0:
+            raise ValueError(f"relation.delta_limit 必须在 (0, 20] 内，实际 {self.delta_limit}")
+        if isinstance(self.scoring_cooldown_seconds, bool) or float(self.scoring_cooldown_seconds) < 0:
+            raise ValueError("relation.scoring_cooldown_seconds 必须 >= 0")
+        if isinstance(self.scoring_timeout_seconds, bool) or not 0.0 < float(self.scoring_timeout_seconds) <= 30.0:
+            raise ValueError("relation.scoring_timeout_seconds 必须在 (0, 30] 内")
+        boundaries = self.tier_boundaries
+        if not isinstance(boundaries, dict) or set(boundaries) != {"familiar", "close", "bestie"}:
+            raise ValueError("relation.tier_boundaries 必须包含 familiar / close / bestie 三个键")
+        values = [
+            _require_number(boundaries[name], f"relation.tier_boundaries.{name}", 0.0, 100.0)
+            for name in ("familiar", "close", "bestie")
+        ]
+        if not values[0] < values[1] < values[2]:
+            raise ValueError("relation.tier_boundaries 必须严格递增")
+
+
+@dataclass
+class ProactiveConfig:
+    """主动回复配置；间隔字段单位全部为秒。"""
+
+    enabled: bool = True
+    check_interval_seconds: float = 300.0
+    quiet_hours_start: int = 23
+    quiet_hours_end: int = 8
+    unanswered_pause_after: int = 3
+    group_interval_multiplier: float = 2.0
+    group_quiet_hours_start: int = 22
+    group_quiet_hours_end: int = 9
+    group_unanswered_pause_after: int = 2
+    min_score_to_activate: float = 40.0
+    min_gap_seconds: float = 60.0
+    compose_timeout_seconds: float = 8.0
+    allow_official_group_push: bool = False
+    tiers: dict[str, int] = field(
+        default_factory=lambda: {
+            "stranger": 0, "familiar": 28800, "close": 10800, "bestie": 3600,
+        }
+    )
+
+    def validate(self) -> None:
+        _require_bool(self.enabled, "proactive.enabled")
+        _require_bool(self.allow_official_group_push, "proactive.allow_official_group_push")
+        if isinstance(self.check_interval_seconds, bool) or float(self.check_interval_seconds) < 60:
+            raise ValueError("proactive.check_interval_seconds 必须 >= 60")
+        for name in (
+            "quiet_hours_start", "quiet_hours_end",
+            "group_quiet_hours_start", "group_quiet_hours_end",
+        ):
+            _require_int(getattr(self, name), f"proactive.{name}", 0, 23)
+        _require_int(self.unanswered_pause_after, "proactive.unanswered_pause_after", 1)
+        _require_int(self.group_unanswered_pause_after, "proactive.group_unanswered_pause_after", 1)
+        if isinstance(self.group_interval_multiplier, bool) or float(self.group_interval_multiplier) < 1.0:
+            raise ValueError("proactive.group_interval_multiplier 必须 >= 1.0")
+        _require_number(self.min_score_to_activate, "proactive.min_score_to_activate", 0.0, 100.0)
+        if isinstance(self.min_gap_seconds, bool) or float(self.min_gap_seconds) < 0:
+            raise ValueError("proactive.min_gap_seconds 必须 >= 0")
+        if isinstance(self.compose_timeout_seconds, bool) or not 0.0 < float(self.compose_timeout_seconds) <= 30.0:
+            raise ValueError("proactive.compose_timeout_seconds 必须在 (0, 30] 内")
+        if not isinstance(self.tiers, dict) or set(self.tiers) != {
+            "stranger", "familiar", "close", "bestie"
+        }:
+            raise ValueError("proactive.tiers 必须包含 stranger / familiar / close / bestie 四个键")
+        for name, interval in self.tiers.items():
+            _require_int(interval, f"proactive.tiers.{name}", 0)
+        if self.tiers["stranger"] != 0:
+            raise ValueError("proactive.tiers.stranger 必须为 0")
