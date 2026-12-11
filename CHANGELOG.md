@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### Added（M5-Launcher）
+
+- **Windows 桌面启动器**：对齐 AstrBot 桌面端形态——原生启动首页（一键启停 + 状态 + 日志预览）+「打开管理面板」在窗口内嵌 WebView 加载现有 WebUI（非外部浏览器）。PySide6 + QtWebEngine 实现，双击 exe 即用、内置 Python 运行时。
+- **启动器核心**：服务子进程托管（启停/崩溃态/退出码）、线程安全环形日志缓冲、HTTP 就绪探测、配置深合并编辑、开机自启（Windows 注册表，跨平台降级）、系统托盘。
+- **打包与分发**：PyInstaller onefile（`launcher.spec`，带入 QtWebEngine 资源与 WebUI），`.github/workflows/launcher.yml` 在 tag push 时用 windows-latest 构建、冒烟自检并附 `edream-launcher.exe` 到 Release；锁定 PySide6==6.8.3 / pyinstaller==6.11.1 防 WebView 白屏。
+
 ### Added（M4）
 
 - **配置热更新**：WebUI `PUT /api/config` 实时生效——人格、记忆、情绪、关系、主动回复参数等值类字段在线更新（响应 `reloaded` 列出）；连接类字段（LLM 端点、数据库路径、WebUI 端口、平台 adapter）落盘后提示"重启后生效"（响应 `restart_required` 列出）。校验失败时内存对象零污染。

@@ -122,6 +122,22 @@ pytest -v                # 207 个单元测试
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+## Windows 桌面启动器
+
+不想碰命令行？下载 Release 里的 **`edream-launcher.exe`**，双击即用（内置 Python 运行时，无需自装 Python）。
+
+| 功能 | 说明 |
+|---|---|
+| 启停服务 | 控制台页一键启动 / 停止 edream 服务，实时状态与日志预览 |
+| 管理面板 | 点「打开管理面板」在窗口内嵌加载 WebUI（仪表盘 / 对话 / 配置 / 插件 / 日志），非外部浏览器 |
+| 配置编辑 | 图形表单改 LLM / 端口 / 人格 / QQ 参数，密钥密码框不回显 |
+| 系统托盘 | 最小化到托盘、开机自启、托盘快捷启停 |
+| 环境自举 | 首次运行自动生成默认 `edream.toml`（位于 exe 同目录） |
+
+实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine，GPL-3.0）。源码在 `launcher/`，打包规格 `launcher/launcher.spec`，Windows 构建 workflow 为 `.github/workflows/launcher.yml`（打 tag `v*` 自动构建并附到 Release）。Linux / macOS 用户请直接使用命令行方式。
+
+> 启动器配置与 QQ 风控免责声明同上：项目只做标准协议客户端，不分发、不内置任何 QQ 协议端。
+
 ## 许可证
 
 [GPL-3.0](LICENSE) © MuHan Studio

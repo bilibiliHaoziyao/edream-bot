@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M4（配置热更 + B站签名修复 + 发布工程）已交付且通过验收（严过关初判 fail → 打回修复 → 复验 pass）—— 下一步 M5（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP，游戏陪玩为用户指定优先后续项）
+M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（Linux 可验证范围内 pass，237/237）—— 代码已提交；**Windows exe 实物由 GitHub Actions `launcher.yml` 在下次 tag push 时构建**，尚未触发。下一步：M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
 
 ## 已完成
 
@@ -18,10 +18,16 @@ M4（配置热更 + B站签名修复 + 发布工程）已交付且通过验收�
   - 热更：apply_runtime_patch 先校验后应用（失败零污染有测试），PUT 响应 {saved, reloaded, restart_required}，GET 键不变
   - WBI：官方 64 项混淆表 + 官方文档示例向量硬断言（QA 独立复算逐字节命中）；镜像测试已斩断（AST 硬断言+硬编码期望）
   - 发布工程：README 里程碑/架构段更新至 M4；新增 CHANGELOG.md、CONTRIBUTING.md
+- M5-Launcher（Windows 桌面启动器，对齐 AstrBot 桌面端形态）：**237/237 全绿，QA pass**
+  - 用户拍板方向修正：原生启动首页 + WebView 面板套壳（非手搓三页原生界面）；技术选型 PySide6 + QWebEngineView（授权主理人定）
+  - core（贝洛奇）：进程托管 / 日志环形缓冲 / 就绪探测 / 配置深合并 / 开机自启 / 双模式入口，29 测试
+  - GUI（贾思敏）：控制台首页（启停+状态+日志预览）+「打开管理面板」同窗内嵌 WebUI + 配置/日志页 + 系统托盘，1649 行零 emoji
+  - 集成修正：ServiceProcess 公开 `process` 属性、headless/selftest 共用 fd 重绑（Windows console=False 坑，防空转测试经变异验证）
+  - 打包：launcher.spec（QtWebEngine 资源+edream/webui 带入，锁 PySide6==6.8.3 / pyinstaller==6.11.1）+ launcher.yml（windows-latest 构建+冒烟+附 Release）
 
 ## 进行中
 
-- 无
+- Windows 启动器 exe 构建：代码就绪，待打 tag（如 v0.1.1）触发 `.github/workflows/launcher.yml` 产出 `edream-launcher.exe` 附到 Release；Linux 沙箱无法构建/渲染 Qt（QA scope_note 已声明）
 
 ## 待决策
 
@@ -43,6 +49,7 @@ M4（配置热更 + B站签名修复 + 发布工程）已交付且通过验收�
 - [ ] M3#3 [P2] QA 未亲自重跑 chromium 截图（视觉项由主理人负责，无需修）
 - [ ] M4#1 [P3] 若干文件超 300 行属 M3 既有状态，后续重构里程碑处理
 - [ ] M4#2 [P2] persona 热更不写 PersonaStore，反思任务可能覆盖手改 prompt——待产品确认意图
+- ~~M5-Launcher三条~~（selftest 空转已修+变异验证；依赖已锁版本；真实服务冒烟不采纳——常驻进程易卡 CI，selftest 已够用）
 
 ## 约定备忘
 

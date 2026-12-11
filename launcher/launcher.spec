@@ -1,0 +1,82 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""慕寒忆梦启动器 PyInstaller 打包配置（Windows CI 用）。
+
+用法（Windows + 装好依赖后）：
+    pyinstaller launcher/launcher.spec --noconfirm
+产物：dist/edream-launcher.exe（onefile，双击即用）
+"""
+
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+# QtWebEngine 的 resources / 平台插件必须随包带入，否则内嵌 WebUI 白屏。
+qtweb_datas = collect_data_files("PySide6", subdir="QtWebEngine")
+qtweb_imports = collect_submodules("PySide6.QtWebEngineWidgets") + collect_submodules("PySide6.QtWebEngineCore")
+
+# edream 包源码 + WebUI 静态资源作为数据带入（子进程 --headless-serve 需要 import 它们）。
+edream_datas = collect_data_files("edream")
+
+block_cipher = None
+
+a = Analysis(
+    ["launcher/main.py"],
+    pathex=["."],
+    binaries=[],
+    datas=qtweb_datas + edream_datas,
+    hiddenimports=[
+        "PySide6.QtCore",
+        "PySide6.QtGui",
+        "PySide6.QtWidgets",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtNetwork",
+        "edream",
+        "edream.cli.main",
+        "edream.cli.start",
+        "edream.config.loader",
+        "edream.config.toml_writer",
+        "uvicorn",
+        "uvicorn.protocols.http.h11_impl",
+        "uvicorn.protocols.http.httptools_impl",
+        "httpx",
+        "numpy",
+        "cryptography",
+        "cryptography.hazmat.backends.openssl",
+        "websockets",
+        "websockets.asyncio.server",
+        "fastapi",
+        "anyio",
+    ] + qtweb_imports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["PyQt5", "PyQt6", "tkinter", "matplotlib", "pytest"],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    [],
+    name="edream-launcher",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=False,  # 隐藏控制台：GUI 启动器不应弹黑框；子进程日志经管道回传
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=None,  # 后续可放 launcher/assets/app.ico
+)

@@ -1,0 +1,102 @@
+"""启动器入口（Spec §1）：默认 GUI 模式 / --headless-serve 隐藏服务 / --selftest。
+
+core 不依赖 PySide6；GUI 只在默认模式延迟导入，保证无 GUI 环境也能跑 core 单测。
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def _ensure_stdio() -> None:
+    """PyInstaller console=False 时 sys.stdout/stderr 为 None，从 fd 1/2 重建。
+
+    仅当为 None 时重绑（源码模式不动）；这样 headless 日志能回传父进程，
+    --selftest 的 print 也不再是空操作。抽成公共函数供两个非 GUI 模式复用。
+    """
+    import io
+    import os
+
+    if sys.stdout is None:
+        try:
+            sys.stdout = io.TextIOWrapper(os.fdopen(1, "wb"), encoding="utf-8", errors="replace", line_buffering=True)
+        except OSError:
+            sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        try:
+            sys.stderr = io.TextIOWrapper(os.fdopen(2, "wb"), encoding="utf-8", errors="replace", line_buffering=True)
+        except OSError:
+            sys.stderr = io.StringIO()
+    try:
+        sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
+    except AttributeError:
+        pass
+
+
+def _run_gui() -> int:
+    # 延迟导入：无 PySide6 的测试环境不会触发
+    from launcher.gui.main_window import run_gui
+
+    result = run_gui()
+    return int(result) if result is not None else 0
+
+
+def _headless_serve(config_path: str | None) -> int:
+    import asyncio
+
+    from edream.cli.main import build_parser
+    from edream.cli.start import run_start
+
+    # 逐行刷 stdout，父进程（GUI）能实时捕获日志
+    _ensure_stdio()
+
+    # 与 edream/cli/main.py 的 start 分支同构：用 build_parser 构造 args
+    argv = ["start"]
+    if config_path:
+        argv += ["--config", config_path]
+    args = build_parser().parse_args(argv)
+    try:
+        return int(asyncio.run(run_start(args)))
+    except ValueError as exc:
+        print(f"配置错误: {exc}", file=sys.stderr)
+        return 2
+
+
+def _selftest() -> int:
+    import importlib.util
+
+    # console=False 打包后 stdout 为 None，重建后再打印，否则 CI 冒烟恒空转
+    _ensure_stdio()
+
+    from launcher.core import paths
+
+    print("慕寒忆梦启动器 · 环境自检")
+    print(f"  Python: {sys.version.split()[0]}")
+    print(f"  运行模式: {'bundle' if paths.is_bundled() else 'source'}")
+    print(f"  应用目录: {paths.app_dir()}")
+    print(f"  配置路径: {paths.config_path()}")
+    print(f"  配置存在: {paths.config_path().is_file()}")
+    for name in ("httpx", "uvicorn", "fastapi"):
+        print(f"  核心依赖 {name}: {'ok' if importlib.util.find_spec(name) else '缺失'}")
+    for name in ("PySide6", "PyInstaller"):
+        print(f"  打包/GUI {name}: {'ok' if importlib.util.find_spec(name) else '缺失（非阻断）'}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="edream-launcher", description="慕寒忆梦 Windows 启动器")
+    parser.add_argument("--headless-serve", action="store_true", help="无 GUI 运行服务（供父进程捕获日志）")
+    parser.add_argument("--config", default=None, help="配置文件路径（配合 --headless-serve）")
+    parser.add_argument("--selftest", action="store_true", help="打印环境自检信息")
+    args = parser.parse_args(argv)
+
+    if args.headless_serve:
+        return _headless_serve(args.config)
+    if args.selftest:
+        return _selftest()
+    return _run_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
