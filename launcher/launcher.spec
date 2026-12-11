@@ -6,7 +6,14 @@
 产物：dist/edream-launcher.exe（onefile，双击即用）
 """
 
+import os
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+# PyInstaller 执行 spec 时，Analysis 的脚本路径相对 spec 所在目录（launcher/）解析，
+# 而非调用 pyinstaller 的 cwd。用 __file__ 生成绝对路径，避免拼成 launcher/launcher/main.py。
+_SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.dirname(_SPEC_DIR)
 
 # QtWebEngine 的 resources / 平台插件必须随包带入，否则内嵌 WebUI 白屏。
 qtweb_datas = collect_data_files("PySide6", subdir="QtWebEngine")
@@ -18,8 +25,8 @@ edream_datas = collect_data_files("edream")
 block_cipher = None
 
 a = Analysis(
-    ["launcher/main.py"],
-    pathex=["."],
+    [os.path.join(_SPEC_DIR, "main.py")],
+    pathex=[_REPO_ROOT, _SPEC_DIR],
     binaries=[],
     datas=qtweb_datas + edream_datas,
     hiddenimports=[
