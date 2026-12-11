@@ -11,8 +11,9 @@ import os
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 # PyInstaller 执行 spec 时，Analysis 的脚本路径相对 spec 所在目录（launcher/）解析，
-# 而非调用 pyinstaller 的 cwd。用 __file__ 生成绝对路径，避免拼成 launcher/launcher/main.py。
-_SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+# 而非调用 pyinstaller 的 cwd。spec 不注入 __file__，但注入 SPECPATH（spec 所在目录）。
+# 用 SPECPATH 生成绝对路径，避免拼成 launcher/launcher/main.py。
+_SPEC_DIR = os.path.abspath(SPECPATH)  # noqa: F821  PyInstaller spec 全局变量
 _REPO_ROOT = os.path.dirname(_SPEC_DIR)
 
 # QtWebEngine 的 resources / 平台插件必须随包带入，否则内嵌 WebUI 白屏。
