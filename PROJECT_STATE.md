@@ -25,14 +25,14 @@ M4（配置热更 + B站签名修复 + 发布工程）已交付且通过验收�
 
 ## 待决策
 
-- GitHub 推送：gh 未登录。推荐：用户登录后推送 main，打 tag v0.1.0 自动出 Release（CI 已就绪）
+- ~~GitHub 推送~~ ✅ 2026-12-11 完成：https://github.com/bilibiliHaoziyao/edream-bot（GPL-3.0，tag v0.1.0 Release 已自动发布，含 sdist/wheel，CI 全绿）
 - B站真实端到端冒烟：签名正确性已达离线最高证据等级，上线前建议连真实 B站跑一次 popular() 留档（-352 实际解除情况未实测）
 - 主动回复"新用户首次打分前"：当前 50≥40 会低频主动（D0 意图）；若要禁止需加零互动闸门，待产品决策
 
 ## 下一步
 
 1. M5：游戏陪玩（Beta，用户指定后续加）+ 微信/抖音/B站 adapter + 插件市场 + MCP
-2. GitHub 建仓推送（等用户 gh 登录，始终第一优先级待办）
+2. 仓库运维：Topics/About 完善、旧仓库 edream 阴影清理（已改名 edream-bot，旧 SHA 短期可访问，正式用户无感知）
 
 ## QA advisory 台账
 
