@@ -1,0 +1,54 @@
+"""GUI 控件 API 契约测试（源码级，无需安装 PySide6）。
+
+背景：GUI 代码此前从未被测试实例化，打包后真实运行才暴露 QTextEdit/QPlainTextEdit
+的方法误用（setMaximumBlockCount / append / LineWrapMode 枚举）与无托盘环境下
+_tray_* action 未初始化。这些测试不 import PySide6，因此在任何 CI 环境都能跑，
+锁住这三类回归。
+
+真实实例化验证由 launcher.yml 的 offscreen GUI 冒烟步骤覆盖。
+"""
+
+from pathlib import Path
+
+LAUNCHER_GUI = Path(__file__).resolve().parents[1] / "launcher" / "gui"
+
+
+def _src(name: str) -> str:
+    return (LAUNCHER_GUI / name).read_text(encoding="utf-8")
+
+
+def test_log_view_uses_plaintext_edit():
+    """日志视图必须是 QPlainTextEdit：只有它有 setMaximumBlockCount。"""
+    src = _src("widgets.py")
+    assert "QPlainTextEdit" in src
+    # 检查 import 与实例化，不看注释（注释里会提到旧类名作说明）
+    assert "self._edit = QPlainTextEdit(self)" in src
+    assert "self._edit = QTextEdit(self)" not in src
+    assert "self._edit.setMaximumBlockCount(tail_limit)" in src
+
+
+def test_log_view_append_uses_plaintext_api():
+    """QPlainTextEdit 没有 append()，必须用 appendPlainText()。"""
+    src = _src("widgets.py")
+    assert "self._edit.appendPlainText(line)" in src
+    assert "self._edit.append(" not in src
+
+
+def test_log_view_linewrap_enum_matches_class():
+    """LineWrapMode 枚举必须来自 QPlainTextEdit 而非 QTextEdit。"""
+    src = _src("widgets.py")
+    assert "QPlainTextEdit.LineWrapMode.NoWrap" in src
+    assert "QTextEdit.LineWrapMode" not in src
+
+
+def test_qss_selector_matches_widget_class():
+    """QSS 选择器须与控件类一致，否则日志区样式失效。"""
+    assert "QPlainTextEdit#logView" in _src("style.py")
+    assert "QTextEdit#logView" not in _src("style.py")
+
+
+def test_tray_actions_initialized_before_refresh():
+    """无托盘环境下三个 action 必须在 __init__ 预置 None，_refresh_state 才不崩。"""
+    src = _src("main_window.py")
+    for attr in ("_tray_service_action", "_tray_panel_action", "_tray_toggle_action"):
+        assert f"self.{attr}: QAction | None = None" in src, f"{attr} 缺少 None 预置"

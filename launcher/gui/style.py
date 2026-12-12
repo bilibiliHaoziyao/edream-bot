@@ -244,7 +244,7 @@ QLabel#logTitle {{
     color: {TEXT};
 }}
 
-QTextEdit#logView {{
+QPlainTextEdit#logView {{
     background: {LOG_BG};
     color: {LOG_TEXT};
     border: 1px solid {LOG_BG};

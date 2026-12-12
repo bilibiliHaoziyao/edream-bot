@@ -33,6 +33,11 @@ jobs:
           pip install pytest pytest-asyncio
           python -m pytest tests -q
 
+      - name: GUI 构造冒烟（真实实例化，早于打包拦截控件 API 误用）
+        run: python launcher/gui_smoke.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+
       - name: PyInstaller 构建 exe
         run: pyinstaller launcher/launcher.spec --noconfirm --distpath dist-launcher --workpath build-launcher
 

@@ -138,6 +138,11 @@ class MainWindow(QMainWindow):
         self._ready_worker: _ReadyWorker | None = None
         self._tray: QSystemTrayIcon | None = None
         self._tray_tip_shown = False
+        # 无系统托盘环境（远程桌面/服务会话）下 _build_tray 会提前返回，
+        # 这三个 action 不会创建；_refresh_state 无条件访问，必须预置 None。
+        self._tray_service_action: QAction | None = None
+        self._tray_panel_action: QAction | None = None
+        self._tray_toggle_action: QAction | None = None
 
         self._config_path: Path = config_path()
         self._service = ServiceProcess()

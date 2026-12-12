@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QTextEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -132,11 +132,11 @@ class LogView(QFrame):
             title.setObjectName("logTitle")
             layout.addWidget(title)
 
-        self._edit = QTextEdit(self)
+        # QPlainTextEdit 才有 setMaximumBlockCount（日志环形截断）；QTextEdit 没有。
+        self._edit = QPlainTextEdit(self)
         self._edit.setObjectName("logView")
         self._edit.setReadOnly(True)
-        self._edit.setAcceptRichText(False)
-        self._edit.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self._edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self._edit.setMaximumBlockCount(tail_limit)
         self._edit.setPlaceholderText("暂无日志输出")
         layout.addWidget(self._edit, 1)
@@ -164,7 +164,7 @@ class LogView(QFrame):
         """追加单行；关闭自动滚动时保留当前滚动位置。"""
         bar = self._edit.verticalScrollBar()
         previous = bar.value()
-        self._edit.append(line)
+        self._edit.appendPlainText(line)  # QPlainTextEdit 用 appendPlainText，无 append()
         if self._auto_scroll:
             bar.setValue(bar.maximum())
         else:
