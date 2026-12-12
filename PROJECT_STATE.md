@@ -29,6 +29,15 @@ M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242�
 
 - （无阻塞项）M5 主体尚未开工，等用户指令
 
+## 已完成补充（服务子进程 numpy 崩溃修复 + 撤包重推，2026-12-12 第二轮）
+
+- 用户运行 exe：GUI 正常但服务子进程弹 "Failed to execute script 'main'"，`No module named 'numpy._core._exceptions'`
+- 根因（本地 Linux 同构包完整复现）：numpy 2.4+ 的 C 扩展 `_multiarray_umath` 初始化时**动态** import `numpy._core._exceptions`（字符串硬编码在 .dll/.so），PyInstaller 静态分析收不到；内置 hook-numpy 清单未跟上
+- 修复：spec 加 `collect_submodules("numpy")` 全量收集（提交 92c9931）
+- 验证：同构包 headless 服务正常启动（mock provider + 记忆引擎加载）+ SIGTERM 优雅退出；exe 体积 200.4MB → 205.0MB（numpy 全子模块）
+- 撤旧 exe，重建附回 v0.1.1（run 48916059671，13 步全绿）
+- 复现环境：uv standalone python（Py_ENABLE_SHARED）+ pyinstaller 本地构建同构包——沙箱默认 python 为静态编译无法跑 PyInstaller，此法可复用
+
 ## 已完成补充（GUI 启动崩溃修复 + 撤包重推，2026-12-12）
 
 - 用户真实运行 exe 崩溃：`AttributeError: QTextEdit has no attribute setMaximumBlockCount`
