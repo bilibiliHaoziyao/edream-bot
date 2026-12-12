@@ -5,6 +5,9 @@ __pycache__/
 .eggs/
 build/
 dist/
+# 启动器本地打包产物（launcher.yml 用 --distpath dist-launcher --workpath build-launcher）
+dist-launcher/
+build-launcher/
 .venv/
 venv/
 .mypy_cache/
