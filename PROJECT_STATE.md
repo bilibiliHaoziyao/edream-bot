@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。**再次真实运行发现启动服务后管理面板进不去（WebUI 从未启用），已修复并撤包重推**（247/247；Launcher Build run 48960079092 十二步全绿，新 exe 已附回 v0.1.1）。下一步：M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
+M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。**再次真实运行发现启动服务后管理面板进不去（WebUI 从未启用），已修复并撤包重推**（247/247；Launcher Build run 48960079092 十二步全绿，新 exe 已附回 v0.1.1）。**0.2.0 插件系统（可安装 / 可自编写，能力面对齐 AstrBot）已实现并本地验证（292/292），待推送与打 tag v0.2.0**。下一步：推送 + 打 tag v0.2.0 发 Release；之后 M5 剩余（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
 
 ## 已完成
 
@@ -27,7 +27,19 @@ M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242�
 
 ## 进行中
 
-- （无阻塞项）M5 主体尚未开工，等用户指令
+- 0.2.0 插件系统已实现并本地验证（292/292），待推送 main 与打 tag v0.2.0
+
+## 已完成补充（0.2.0 插件系统，2026-12-13）
+
+- 用户拍板：插件系统「像 AstrBot 一样」；安装来源 = 上传 + URL；同进程 + 权限声明；发 tag v0.2.0
+- 现状确认：旧「插件系统」只有一个 3 字段基类 + 硬编码 feed_video，agent 无 function calling，WebUI 只读列表
+- 运行时：`edream/plugins/` 新增 manifest（目录包 `plugin.toml` / 单文件 `PLUGIN_META`；校验名字、`api_version`、权限、入口）/ context（ctx API + 权限 require）/ registry（指令、工具、钩子、定时，按插件命名空间登记与摘除）/ manager（发现、加载、启停、重载、安装、卸载、`state.json`、超时与异常隔离）
+- agent：LLM 层新增 `chat_with_tools` / `ToolCall` / `ChatResult`（默认降级为纯文本，mock 不变）；OpenAI 兼容 provider 解析 `tool_calls`；决策引擎内置工具循环（≤3 轮）；心跳路径接入指令短路 + message/reply 钩子
+- 安装与管理：WebUI 插件页升级为管理页（上传 base64 / URL → 预览权限 → 确认安装；启用/停用/重载/卸载）；新增 `/api/plugins/manage`、`/inspect`、`/install`、`/{name}/{action}`；CLI `edream plugin list|install|remove|enable|disable|new`（只做文件与状态操作，不执行插件代码）
+- 迁移：`feed_video` 改为内置插件（`/feed` 指令 + 定时投喂），成为新接口的活样本；WebUI「立即投喂」按钮下线
+- 文档与版本：`docs/PLUGIN-SPEC.md`；README / CHANGELOG / 版本号（pyproject、edream、launcher、`APP_VERSION`、launcher.yml 默认 tag）统一到 0.2.0
+- 测试：292/292（新增 45 项：清单 12 / 管理器 11 / 运行时 9 / WebUI 端点 6 / CLI 7）
+- 待办：推送 main + 打 tag v0.2.0（CI 发 Release + Windows exe）
 
 ## 已完成补充（管理面板进不去修复 + 撤包重推，2026-12-12 第三轮）
 

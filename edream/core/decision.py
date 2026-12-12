@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
-from typing import Callable, Literal, Sequence
+from typing import Any, Awaitable, Callable, Literal, Sequence
 
 from edream.core.conversation import LEGACY_KEY, SessionKey
 from edream.core.events import AttentionQueue, MessageEvent
 from edream.emotion.engine import EmotionEngine, EmotionState, directive_for
-from edream.llm import LLMProvider, Message
+from edream.llm import LLMProvider, Message, ToolCall
 from edream.memory.store import MemoryHit
 
 logger = logging.getLogger("edream.core")
@@ -47,14 +48,29 @@ class DecisionEngine:
         system_prompt: str,
         emotion_engine: EmotionEngine | None = None,
         emotion_sink: Callable[[EmotionState], None] | None = None,
+        tools_provider: Callable[[], list[dict[str, Any]]] | None = None,
+        tool_runner: Callable[[ToolCall, MessageEvent], Awaitable[str]] | None = None,
+        max_tool_rounds: int = 3,
     ) -> None:
         self._llm = llm
         self._system_prompt = system_prompt
         self._emotion_engine = emotion_engine
         self.emotion_sink = emotion_sink
+        self._tools_provider = tools_provider
+        self._tool_runner = tool_runner
+        self._max_tool_rounds = max_tool_rounds
 
     def set_system_prompt(self, prompt: str) -> None:
         self._system_prompt = prompt
+
+    def set_tool_source(
+        self,
+        tools_provider: Callable[[], list[dict[str, Any]]] | None,
+        tool_runner: Callable[[ToolCall, MessageEvent], Awaitable[str]] | None,
+    ) -> None:
+        """接入插件工具：tools_provider 给模型看 schema，tool_runner 负责执行。"""
+        self._tools_provider = tools_provider
+        self._tool_runner = tool_runner
 
     @property
     def emotion_engine(self) -> EmotionEngine | None:
@@ -141,12 +157,57 @@ class DecisionEngine:
         messages.append({"role": "user", "content": f"（新消息）{user_lines}"})
 
         try:
-            reply = await self._llm.chat(messages)
+            tools = self._tools_provider() if self._tools_provider is not None else []
+            if tools and self._tool_runner is not None:
+                reply = await self._call_with_tools(messages, tools, inp.events[0])
+            else:
+                reply = await self._llm.chat(messages)
         except Exception as exc:  # noqa: BLE001 — 决策失败静默降级，心跳不中断
             return Decision(action="silence", reason=f"LLM 调用失败: {exc}")
         if not reply.strip():
             return Decision(action="silence", reason="模型返回空回复")
         return Decision(action="reply", reply=reply, reason=f"响应 {len(inp.events)} 条新消息")
+
+    async def _call_with_tools(
+        self, messages: list[Message], tools: list[dict[str, Any]], anchor: MessageEvent
+    ) -> str:
+        """工具调用循环：模型要调工具就执行并回喂，直到它给出最终文本。"""
+        rounds = 0
+        while True:
+            result = await self._llm.chat_with_tools(messages, tools)
+            if not result.tool_calls:
+                return result.content
+            rounds += 1
+            if rounds > self._max_tool_rounds:
+                logger.warning("工具调用超过 %d 轮，终止循环", self._max_tool_rounds)
+                return result.content or "（工具调用次数过多，先歇一下。）"
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": result.content or "",
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                            },
+                        }
+                        for call in result.tool_calls
+                    ],
+                }
+            )
+            for call in result.tool_calls:
+                output = await self._tool_runner(call, anchor)  # type: ignore[misc]
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "name": call.name,
+                        "content": output,
+                    }
+                )
 
     @staticmethod
     def _history_window(history: list[Message], limit: int = 20) -> int:

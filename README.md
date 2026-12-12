@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：M5-Launcher — Windows 桌面启动器已发布（v0.1.1）✅
+## 当前状态：0.2.0 — 插件系统（可安装 / 可自编写）✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -16,7 +16,7 @@
 | M2 | 自我进化（反思任务）+ B站视频投喂 + WebUI 管理面板（样式对齐 AstrBot） | ✅ |
 | M3 | 对话隔离（私聊/群共享/群内隔离）+ 好感信任关系系统 + 主动回复引擎 | ✅ |
 | M4 | 配置热更新（WebUI 在线改，区分热更/需重启）+ B站投喂 WBI 签名 + 发布工程 | ✅ |
-| M5 | 游戏陪玩（Beta）、微信 / 抖音 / B站 adapter、插件市场 + MCP | ⏳ |
+| M5 | 插件系统（可安装 / 可自编写）✅；游戏陪玩（Beta）、微信 / 抖音 / B站 adapter、插件市场 + MCP | ⏳ |
 
 ## 快速开始
 
@@ -113,11 +113,26 @@ reconnect_interval = 5.0
 
 **忆梦自身不分发任何 QQ 协议端程序。**
 
+## 插件系统（0.2.0）
+
+用户可以自己安装、自己编写插件，能力面对齐 AstrBot：
+
+| 能力 | 说明 |
+|---|---|
+| 指令 | `/指令 参数` 直接执行，不进 LLM |
+| AI 工具 | 模型自主调用（function calling） |
+| 事件钩子 | `message` / `reply` / `start` / `stop` |
+| 定时任务 | 按秒间隔在后台运行 |
+
+- **安装**：WebUI 插件页上传 `.zip` / `.py` 或填直链 URL（先预览权限声明，再确认安装）；CLI `edream plugin install <路径或URL>`
+- **自己写**：`edream plugin new 名字` 生成骨架，改完重启即可生效；完整手册见 [docs/PLUGIN-SPEC.md](docs/PLUGIN-SPEC.md)
+- **安全**：插件与主服务同进程运行，权限声明是告知而非沙箱——只装你信任的插件
+
 ## 开发
 
 ```bash
 pip install -e ".[dev]"
-pytest -v                # 242 个单元测试
+pytest -v                # 292 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。

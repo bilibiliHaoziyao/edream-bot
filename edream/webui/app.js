@@ -678,45 +678,134 @@ async function renderConfig(view) {
   }
 }
 
-/* ---------------- 视图 4：插件 ---------------- */
+/* ---------------- 视图 4：插件（0.2.0 管理页） ---------------- */
+
+const PLUGIN_ACTIONS = { enable: '已启用', disable: '已停用', reload: '已重载', uninstall: '已卸载' };
+
+function pluginCardHTML(p) {
+  const counts = p.counts || {};
+  const perms = (p.permissions || []).length
+    ? p.permissions.map((x) => `<span class="badge badge-off">${esc(x)}</span>`).join(' ')
+    : '<span class="hint">未声明权限</span>';
+  const state = p.loaded ? '已加载' : (p.enabled ? '未加载' : '已停用');
+  const error = p.error
+    ? `<div class="plugin-error">${icon('i-alert')}<span>${esc(p.error)}</span></div>` : '';
+  const actions = p.builtin
+    ? '<span class="hint">内置插件，随服务启动</span>'
+    : Object.keys(PLUGIN_ACTIONS).map((act) => (
+      `<button class="btn btn-sm${act === 'uninstall' ? ' btn-danger' : ''}" data-act="${act}" data-name="${esc(p.name)}">${
+        { enable: '启用', disable: '停用', reload: '重载', uninstall: '卸载' }[act]
+      }</button>`
+    )).join('');
+  return `<div class="card plugin-card">
+    <div class="plugin-top">
+      ${icon('i-plugin', 'card-icon')}
+      <span class="plugin-name">${esc(p.name || '未命名插件')}</span>
+      <span class="plugin-version">v${esc(p.version || '—')}</span>
+      <span class="badge ${p.loaded ? 'badge-on' : 'badge-off'}">${state}</span>
+    </div>
+    <div class="plugin-desc">${esc(p.description || '暂无描述')}</div>
+    <div class="plugin-perms">${perms}</div>
+    <div class="plugin-counts">指令 ${counts.commands || 0} · 工具 ${counts.tools || 0} · 钩子 ${counts.hooks || 0} · 定时 ${counts.schedules || 0}</div>
+    ${error}
+    <div class="plugin-foot">${actions}</div>
+  </div>`;
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
 
 async function renderPlugins(view) {
   const load = async () => {
-    const plugins = await getJSON('/api/plugins');
-    const list = Array.isArray(plugins) ? plugins : [];
-    if (list.length === 0) {
-      view.innerHTML = `<div class="card"><div class="card-body">${emptyBox('暂无已注册插件')}</div></div>`;
-      return;
-    }
-    view.innerHTML = `<div class="grid-plugins">${list.map((p, i) => {
-      const isFeedVideo = String(p.name || '').includes('feed_video');
-      return `<div class="card plugin-card">
-        <div class="plugin-top">
-          ${icon('i-plugin', 'card-icon')}
-          <span class="plugin-name">${esc(p.name || '未命名插件')}</span>
-          <span class="badge ${p.enabled ? 'badge-on' : 'badge-off'}">${p.enabled ? '启用' : '停用'}</span>
+    const items = await getJSON('/api/plugins/manage');
+    const list = Array.isArray(items) ? items : [];
+    view.innerHTML = `
+      <div class="card">
+        <div class="card-body">
+          <div class="plugin-install-title">安装插件</div>
+          <div class="plugin-install-row">
+            <label class="btn btn-sm">选择文件（.zip / .py）
+              <input type="file" id="plugin-file" accept=".zip,.py" hidden>
+            </label>
+            <input class="plugin-url-input" id="plugin-url" placeholder="或填插件直链 URL（.zip / .py）">
+            <button class="btn btn-primary btn-sm" id="plugin-inspect">预览权限</button>
+          </div>
+          <div class="hint">插件与主服务同进程运行，装上即拥有它声明的能力，请确认来源可信。</div>
+          <div id="plugin-preview"></div>
         </div>
-        <div class="plugin-desc">${esc(p.description || '暂无描述')}</div>
-        ${isFeedVideo ? `
-        <div class="plugin-foot">
-          <button class="btn btn-primary btn-sm" data-feed="${i}">${icon('i-zap')}立即投喂</button>
-          <span class="hint" data-feed-result="${i}">手动触发一次视频投喂</span>
-        </div>` : ''}
-      </div>`;
-    }).join('')}</div>`;
+      </div>
+      ${list.length === 0
+        ? `<div class="card"><div class="card-body">${emptyBox('还没有安装任何插件')}</div></div>`
+        : `<div class="grid-plugins">${list.map(pluginCardHTML).join('')}</div>`}`;
 
-    $$('[data-feed]', view).forEach((btn) => {
+    const fileInput = $('#plugin-file', view);
+    const urlInput = $('#plugin-url', view);
+    const preview = $('#plugin-preview', view);
+
+    const currentPayload = async () => {
+      const url = urlInput.value.trim();
+      if (url) return { url };
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) throw new Error('先选文件或填 URL');
+      return { filename: file.name, content_b64: await readFileAsBase64(file) };
+    };
+
+    const showPreview = (manifest, payload) => {
+      const perms = (manifest.permissions || []).length
+        ? manifest.permissions.map((x) => `<span class="badge badge-off">${esc(x)}</span>`).join(' ')
+        : '<span class="hint">未声明权限</span>';
+      preview.innerHTML = `<div class="plugin-preview">
+        <div class="plugin-preview-title">${esc(manifest.name)} v${esc(manifest.version || '—')}</div>
+        <div class="plugin-desc">${esc(manifest.description || '暂无描述')}</div>
+        <div class="plugin-perms">${perms}</div>
+        <div class="plugin-foot">
+          <button class="btn btn-primary btn-sm" id="plugin-confirm">确认安装</button>
+          <button class="btn btn-sm" id="plugin-cancel">取消</button>
+        </div>
+      </div>`;
+      $('#plugin-confirm', preview).addEventListener('click', async () => {
+        try {
+          await sendJSON('POST', '/api/plugins/install', Object.assign({}, payload, { confirm: true }));
+          toast(`已安装 ${manifest.name}`);
+          await load();
+        } catch (e) {
+          toast(`安装失败：${e.message}`, 'error');
+        }
+      });
+      $('#plugin-cancel', preview).addEventListener('click', () => { preview.innerHTML = ''; });
+    };
+
+    $('#plugin-inspect', view).addEventListener('click', async () => {
+      try {
+        const payload = await currentPayload();
+        const resp = await sendJSON('POST', '/api/plugins/inspect', payload);
+        showPreview(resp.manifest, payload);
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    });
+
+    $$('[data-act]', view).forEach((btn) => {
       btn.addEventListener('click', async () => {
+        const name = btn.dataset.name;
+        const act = btn.dataset.act;
         btn.disabled = true;
         try {
-          const resp = await sendJSON('POST', '/api/plugins/feed_video/trigger', {});
-          const extra = resp && (resp.detail || resp.message || resp.reply);
-          toast(extra ? `投喂完成：${extra}` : '投喂指令已执行');
-          const hint = $(`[data-feed-result="${btn.dataset.feed}"]`, view);
-          if (hint) hint.textContent = '上次触发成功';
+          await sendJSON('POST', `/api/plugins/${encodeURIComponent(name)}/${act}`);
+          toast(`${name}：${PLUGIN_ACTIONS[act]}`);
+          await load();
         } catch (e) {
-          toast(`投喂失败：${e.message}`, 'error');
-        } finally {
+          toast(e.message, 'error');
           btn.disabled = false;
         }
       });

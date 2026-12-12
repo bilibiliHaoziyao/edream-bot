@@ -485,8 +485,20 @@ textarea.prompt { min-height: 132px; }
 .plugin-name { font-size: var(--fs-lg); font-weight: 600; }
 .plugin-top .badge { margin-left: auto; }
 .plugin-desc { font-size: var(--fs-sm); color: var(--text-secondary); flex: 1; }
-.plugin-foot { display: flex; align-items: center; gap: 8px; }
+.plugin-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .plugin-foot .hint { font-size: var(--fs-xs); color: var(--text-muted); }
+.plugin-version { font-size: var(--fs-xs); color: var(--text-muted); }
+.plugin-perms { display: flex; flex-wrap: wrap; gap: 4px; }
+.plugin-counts { font-size: var(--fs-xs); color: var(--text-muted); }
+.plugin-error { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-xs); color: var(--danger); word-break: break-all; }
+.plugin-error svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
+.plugin-install-title { font-size: var(--fs-md); font-weight: 600; margin-bottom: 8px; }
+.plugin-install-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.plugin-url-input { flex: 1; min-width: 220px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: var(--fs-sm); }
+.plugin-preview { margin-top: 10px; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+.plugin-preview-title { font-weight: 600; }
+.btn-danger { border-color: var(--danger); color: var(--danger); }
+.btn-danger:hover { background: var(--danger-soft); }
 
 /* ---------- 日志 ---------- */
 .log-tools {

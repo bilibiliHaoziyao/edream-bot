@@ -18,6 +18,8 @@ from edream.core.agent import AgentCore
 from edream.llm import create_provider
 from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
+from edream.plugins import PluginHost, PluginManager, default_plugins_dir
+from edream.plugins import builtin as builtin_plugins
 from edream.plugins.feed_video import BilibiliClient, FeedDedupStore, FeedVideoPlugin
 from edream.webui_api import create_webui_app
 
@@ -57,14 +59,28 @@ async def run_start(args: argparse.Namespace) -> int:
     agent = AgentCore(config=config, llm=provider, profiles=profiles, persona_store=persona_store)
     adapters = build_adapters(config, agent)
 
-    feed_plugin = build_feed_plugin(config, agent, profiles)
-    plugins = [feed_plugin]
+    host = PluginHost(
+        agent=agent,
+        config=config,
+        profiles=profiles,
+        plugins_dir=default_plugins_dir(args.config),
+    )
+    manager = PluginManager(host, host.plugins_dir)
+    manager.register_builtin(builtin_plugins.MANIFEST, builtin_plugins.setup)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+    plugins = manager.legacy_plugins()
 
     webui_server: uvicorn.Server | None = None
     webui_task: asyncio.Task[None] | None = None
     if config.webui.enabled:
         webui_app = create_webui_app(
-            agent, config, plugins=plugins, adapters=adapters, config_path=args.config
+            agent,
+            config,
+            plugins=plugins,
+            adapters=adapters,
+            config_path=args.config,
+            plugin_manager=manager,
         )
         uv_config = uvicorn.Config(
             webui_app, host=config.webui.host, port=config.webui.port, log_level="info"
@@ -81,6 +97,18 @@ async def run_start(args: argparse.Namespace) -> int:
     if not adapters:
         print("未启用任何平台 adapter（qq_official / qq_onebot），仅运行大脑心跳。")
         print("提示：在 edream.toml 的 [adapters.qq_official] 或 [adapters.qq_onebot] 中配置 enabled = true")
+    loaded = [item for item in manager.list_plugins() if item["loaded"]]
+    failed = [item for item in manager.list_plugins() if item["error"]]
+    print(
+        f"插件: 已加载 {len(loaded)} 个"
+        f"（指令 {sum(i['counts']['commands'] for i in loaded)}"
+        f" / 工具 {sum(i['counts']['tools'] for i in loaded)}"
+        f" / 定时 {sum(i['counts']['schedules'] for i in loaded)}）"
+        f"，目录 {manager.plugins_dir}",
+        flush=True,
+    )
+    for item in failed:
+        print(f"  插件 {item['name']} 加载失败: {item['error']}", flush=True)
     if config.webui.enabled:
         print(f"WebUI: http://{config.webui.host}:{config.webui.port}/webui（API 挂在 /api）")
 
@@ -101,7 +129,7 @@ async def run_start(args: argparse.Namespace) -> int:
     await agent.start()
     for adapter in adapters:
         await adapter.start()
-    feed_plugin.start()
+    await manager.start()
     if webui_server is not None:
         webui_task = asyncio.create_task(webui_server.serve())
 
@@ -119,7 +147,7 @@ async def run_start(args: argparse.Namespace) -> int:
                 await webui_task
             except Exception:  # noqa: BLE001 — 退出阶段逐个清理
                 logger.exception("WebUI 服务停止异常")
-        await feed_plugin.stop()
+        await manager.stop()
         for adapter in adapters:
             try:
                 await adapter.stop()

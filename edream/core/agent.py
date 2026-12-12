@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from edream.config import AppConfig
 from edream.core.agent_delivery import AgentDeliveryMixin
@@ -79,6 +79,7 @@ class AgentCore(AgentDeliveryMixin):
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
         self.persona_store = persona_store
+        self._plugins: Any | None = None
 
         self.relation_engine: RelationEngine | None = None
         self.relation_scorer: RelationScorer | None = None
@@ -155,6 +156,11 @@ class AgentCore(AgentDeliveryMixin):
     def register_reply_handler(self, platform: str, handler: ReplyHandler) -> None:
         self._reply_handlers[platform] = handler
 
+    def attach_plugin_manager(self, manager: Any) -> None:
+        """接入插件管理器：工具进决策引擎，指令与钩子由心跳路径驱动。"""
+        self._plugins = manager
+        self.decision_engine.set_tool_source(manager.tool_schemas, manager.run_tool_call)
+
     def _key_for(self, event: MessageEvent) -> SessionKey:
         return session_key_of(event, self._config.conversation)
 
@@ -180,6 +186,10 @@ class AgentCore(AgentDeliveryMixin):
         batch = self.queue.drain(limit=self._config.core.decision_batch_size)
         if not batch:
             return None
+        if self._plugins is not None:
+            batch = await self._plugins.filter_inbound(batch)
+            if not batch:
+                return Decision(action="silence", reason="消息已由插件处理")
         groups: dict[SessionKey, list[MessageEvent]] = {}
         for event in batch:
             groups.setdefault(self._key_for(event), []).append(event)
@@ -192,16 +202,36 @@ class AgentCore(AgentDeliveryMixin):
 
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""
-        pending = self.queue.snapshot()
-        if not pending:
-            return None
-        memory_context = await self._recall_legacy(pending)
-        decision, events = await self.decision_engine.decide(
-            queue=self.queue,
-            history=self.conversation_store.get_history(LEGACY_KEY),
-            batch_size=self._config.core.decision_batch_size,
-            memory_context=memory_context or None,
-        )
+        history = self.conversation_store.get_history(LEGACY_KEY)
+        batch_size = self._config.core.decision_batch_size
+        if self._plugins is None:
+            pending = self.queue.snapshot()
+            if not pending:
+                return None
+            memory_context = await self._recall_legacy(pending)
+            decision, events = await self.decision_engine.decide(
+                queue=self.queue,
+                history=history,
+                batch_size=batch_size,
+                memory_context=memory_context or None,
+            )
+        else:
+            pending = self.queue.drain(limit=batch_size)
+            if not pending:
+                return None
+            remaining = await self._plugins.filter_inbound(pending)
+            if not remaining:
+                return Decision(action="silence", reason="消息已由插件处理")
+            memory_context = await self._recall_legacy(remaining)
+            staged = AttentionQueue(maxsize=max(1, len(remaining)))
+            for event in remaining:
+                staged.submit(event)
+            decision, events = await self.decision_engine.decide(
+                queue=staged,
+                history=history,
+                batch_size=batch_size,
+                memory_context=memory_context or None,
+            )
         if decision.action == "reply" and decision.reply and events:
             for event in events:
                 if await self._dispatch_reply(event, decision.reply):
@@ -295,11 +325,23 @@ class AgentCore(AgentDeliveryMixin):
             return []
 
     async def _dispatch_reply(self, event: MessageEvent, reply: str) -> bool:
+        if self._plugins is not None:
+            reply = await self._plugins.apply_reply_hooks(event, reply)
         handler = self._reply_handlers.get(event.platform)
         if handler is None:
             logger.warning("平台 %s 未注册回复处理器，回复被丢弃", event.platform)
             return False
         await handler(event, reply)
+        return True
+
+    async def deliver_reply(
+        self, event: MessageEvent, reply: str, *, remember: bool = True
+    ) -> bool:
+        """插件指令/钩子触发的直接回复：走统一钩子与出站收口，并写入会话历史。"""
+        if not await self._dispatch_reply(event, reply):
+            return False
+        if remember and self._config.conversation.enabled:
+            self.conversation_store.append_pair(self._key_for(event), event.content, reply)
         return True
 
     # ---------- 兼容视图（出站与记忆写入见 AgentDeliveryMixin） ----------

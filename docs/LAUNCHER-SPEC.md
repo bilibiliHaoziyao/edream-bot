@@ -122,7 +122,7 @@ PySide6（`PySide6.QtWidgets/QtCore/QtGui/QtWebEngineWidgets`）。窗口 1100×
 **布局**（原生首页 + 内嵌面板，AstrBot Launcher 风格）：
 - 左侧深色侧栏（宽 180，#1b2735）：顶部品牌「慕寒忆梦 · 启动器」+ 导航（控制台 / 配置 / 日志）；底部服务状态圆点（绿=运行/灰=停止/红=崩溃）
 - 右侧浅色内容区（#f5f7fa），QStackedWidget 多页：
-  1. **控制台（默认原生首页）**：大号「启动服务」/「停止服务」按钮（互斥启用）+ 状态卡（服务状态 / 版本 0.1.0 / 端口 / WebUI 地址）+ **「打开管理面板」按钮**（先 `readiness.wait_ready(port, token)`；就绪则把**管理面板页置顶**并 `QWebEngineView.load(QUrl(webui_url(view)))`；超时则状态栏红字提示「服务未就绪，请检查日志」）+ 实时日志尾部预览
+  1. **控制台（默认原生首页）**：大号「启动服务」/「停止服务」按钮（互斥启用）+ 状态卡（服务状态 / 版本 0.2.0 / 端口 / WebUI 地址）+ **「打开管理面板」按钮**（先 `readiness.wait_ready(port, token)`；就绪则把**管理面板页置顶**并 `QWebEngineView.load(QUrl(webui_url(view)))`；超时则状态栏红字提示「服务未就绪，请检查日志」）+ 实时日志尾部预览
   2. **管理面板（WebView 套壳页）**：整页一个 `QWebEngineView` 加载 WebUI；页顶细工具条：返回控制台 / 刷新 / 在浏览器打开（可选）；服务停止时该页显示提示遮罩，避免空白 WebView
   3. **配置**：ConfigView 全字段表单（api_key/token 用 QLineEdit.Password），分组（LLM / 服务 / 人格 / QQ），保存按钮调 save_config + toast；保存后若服务运行中提示"重启服务生效"
   4. **日志**：只读 QTextEdit 显示全部 LogBuffer.lines(2000)，自动滚动开关 + 清空按钮（只清视图不清 buffer）
@@ -136,7 +136,7 @@ PySide6（`PySide6.QtWidgets/QtCore/QtGui/QtWebEngineWidgets`）。窗口 1100×
 `launcher/launcher.spec`：PyInstaller onefile，`--name edream-launcher`，hiddenimports 覆盖 PySide6 插件平台、**PySide6.QtWebEngineWidgets / QtWebEngineCore**（QtWebEngine 资源目录 resources 必须带入，否则 WebView 白屏）、uvicorn、cryptography、numpy、httpx、websockets；把 `edream/` 包与 `edream/webui/` 静态资源作为数据带入；输出 `dist/edream-launcher.exe`。注意 QtWebEngine 不可与 `PyQt5` 混装；Windows onefile 首次启动解压大体积属正常。
 
 `.github/workflows/launcher.yml`：
-- 触发：`push tags: v*` + `workflow_dispatch`（可指定 tag，默认 v0.1.0）
+- 触发：`push tags: v*` + `workflow_dispatch`（可指定 tag，默认 v0.2.0）
 - `runs-on: windows-latest` → setup-python 3.11 → pip install -e . + launcher/requirements.txt + pyinstaller → pyinstaller launcher/launcher.spec → `softprops/action-gh-release@v2` 附带 exe 到目标 tag
 - 上传 artifact 便于失败排查
 

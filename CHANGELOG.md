@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+### Added（插件系统：可安装 / 可自编写，能力面对齐 AstrBot）
+
+- **插件运行时**：`edream/plugins/` 新增 manifest / context / registry / manager 四件套——目录包（`plugin.toml` + `__init__.py`）与单文件 `.py` 两种形态；清单校验（名字、`api_version`、权限、入口）；注册项按插件命名空间登记与摘除，卸载不残留。
+- **能力面**：指令（`/xxx`，命中即短路 LLM）、事件钩子（`message` 可丢弃/直接回复、`reply` 可改写、`start`/`stop`）、**AI 工具（function calling）**、定时任务。
+- **agent function calling**：LLM 抽象层新增 `chat_with_tools` / `ToolCall` / `ChatResult`（默认降级为纯文本，mock 无需改动）；OpenAI 兼容 provider 解析 `tool_calls`；决策引擎内置工具循环（默认最多 3 轮），工具结果回喂模型。
+- **安装与管理**：WebUI 插件页升级为管理页（上传 `.zip`/`.py` 或填直链 URL → 预览权限 → 确认安装；启用/停用/重载/卸载）；新增 `/api/plugins/manage`、`/api/plugins/inspect`、`/api/plugins/install`、`/api/plugins/{name}/{action}`；CLI `edream plugin list|install|remove|enable|disable|new`（只做文件与状态操作，不执行插件代码）。
+- **隔离与兜底**：指令/工具/钩子全部包超时（默认 15s）与异常捕获，单个插件失败不影响主服务；加载失败在 WebUI 与启动日志里可见。
+- **内置插件迁移**：`feed_video` 改用新接口注册（`/feed` 指令 + 定时投喂），成为新接口的活样本；WebUI 插件页的「立即投喂」按钮下线，改用 `/feed` 指令或 `edream feed`。
+- **文档**：`docs/PLUGIN-SPEC.md` 插件作者手册。
+
 ### Fixed（Windows 启动器：启动服务后管理面板进不去）
 
 - **根因**：启动器从不启用 WebUI。`webui.enabled` 默认 `false`，启动器的配置视图没有该开关，`save_config` 写出的配置恒为 `false`；README 宣称的「首次运行自动生成 `edream.toml`」此前并无实现。服务照常运行但端口不监听，状态卡却仍显示面板地址，浏览器表现为「无法连接到 127.0.0.1:6185」。
@@ -56,4 +68,5 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.1.0...v0.2.0

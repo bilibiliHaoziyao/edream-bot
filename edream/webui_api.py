@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import logging
 import time
@@ -24,6 +25,7 @@ from edream.core.agent import AgentCore
 from edream.core.relation import ScoreDelta
 from edream.emotion.engine import EmotionState
 from edream.plugins.base import Plugin
+from edream.plugins.manifest import PluginError
 
 WEBUI_DIR = Path(__file__).resolve().parent / "webui"
 _LOG_BUFFER_SIZE = 1000
@@ -85,6 +87,25 @@ class RelationAdjustIn(BaseModel):
     reason: str
 
 
+class PluginUploadIn(BaseModel):
+    """插件安装入参：二选一（上传 base64 / 直链 URL），confirm 表示已看过权限声明。"""
+
+    filename: str = ""
+    content_b64: str = ""
+    url: str = ""
+    confirm: bool = False
+
+
+def _decode_upload(body: PluginUploadIn) -> tuple[str, bytes]:
+    if not body.filename.strip() or not body.content_b64.strip():
+        raise HTTPException(status_code=400, detail="缺少 filename 或 content_b64")
+    try:
+        data = base64.b64decode(body.content_b64, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail="content_b64 不是合法 base64") from exc
+    return Path(body.filename).name, data
+
+
 def _token_dependency(token: str):
     """构造鉴权依赖；token 为空时放行。"""
 
@@ -109,6 +130,7 @@ def create_webui_app(
     plugins: list[Plugin] | None = None,
     adapters: list[Any] | None = None,
     config_path: str | Path | None = None,
+    plugin_manager: Any | None = None,
 ) -> FastAPI:
     """构建 WebUI API 应用。adapters 为已实例化的 adapter（读 running 状态）。"""
     plugins = list(plugins or [])
@@ -124,12 +146,14 @@ def create_webui_app(
     agent.decision_engine.emotion_sink = lambda state: emotion_history.append(_emotion_record(state))
 
     # console 平台投递通道（/api/chat 的回复经 run_once 决策返回，此处理器保证不丢）
+    # console 平台投递通道：捕获指令/钩子的直接回复，供 /api/chat 返回（否则会被丢弃）
+    console_replies: deque[str] = deque(maxlen=64)
+
+    async def _console_capture(event, reply: str) -> None:
+        console_replies.append(reply)
+
     if "console" not in getattr(agent, "_reply_handlers", {}):
-
-        async def _console_noop(event, reply: str) -> None:
-            return None
-
-        agent.register_reply_handler("console", _console_noop)
+        agent.register_reply_handler("console", _console_capture)
 
     def adapter_states() -> list[dict[str, Any]]:
         live = {type(a).__name__: a for a in adapters}
@@ -316,11 +340,15 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail="message 不能为空")
         from edream.core.events import MessageEvent
 
+        before = len(console_replies)
         agent.submit(
             MessageEvent(platform="console", user_id=body.user_id, content=body.message)
         )
         decision = await agent.run_once()
         reply = decision.reply if decision is not None and decision.action == "reply" else ""
+        if not reply:
+            captured = list(console_replies)[before:]
+            reply = captured[-1] if captured else ""
         return {"reply": reply}
 
     @app.get("/api/plugins", dependencies=[Depends(auth)])
@@ -344,6 +372,72 @@ def create_webui_app(
                 for v in pushed
             ]
         }
+
+    # ---------- 插件管理（0.2.0）：列表 / 预览权限 / 安装 / 启停 / 重载 / 卸载 ----------
+
+    def _manager() -> Any:
+        if plugin_manager is None:
+            raise HTTPException(status_code=404, detail="插件系统未启用")
+        return plugin_manager
+
+    @app.get("/api/plugins/manage", dependencies=[Depends(auth)])
+    async def plugins_manage() -> list[dict[str, Any]]:
+        if plugin_manager is None:
+            return []
+        return plugin_manager.list_plugins()
+
+    @app.post("/api/plugins/inspect", dependencies=[Depends(auth)])
+    async def plugins_inspect(body: PluginUploadIn) -> dict[str, Any]:
+        """安装前预览：只读清单与权限声明，不落盘。"""
+        manager = _manager()
+        try:
+            if body.url.strip():
+                manifest, _data, filename = await manager.inspect_url(body.url.strip())
+                return {"manifest": manifest, "filename": filename}
+            filename, data = _decode_upload(body)
+            return {"manifest": manager.inspect_bytes(filename, data), "filename": filename}
+        except PluginError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/plugins/install", dependencies=[Depends(auth)])
+    async def plugins_install(body: PluginUploadIn) -> dict[str, Any]:
+        """安装插件；未确认权限时只回预览，不落盘。"""
+        manager = _manager()
+        try:
+            if body.url.strip():
+                url = body.url.strip()
+                if not body.confirm:
+                    manifest, _data, _name = await manager.inspect_url(url)
+                    return {"status": "confirm_required", "manifest": manifest}
+                return {"status": "installed", "plugin": await manager.install_url(url)}
+            filename, data = _decode_upload(body)
+            if not body.confirm:
+                return {
+                    "status": "confirm_required",
+                    "manifest": manager.inspect_bytes(filename, data),
+                }
+            return {"status": "installed", "plugin": await manager.install_bytes(filename, data)}
+        except PluginError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/plugins/{name}/{action}", dependencies=[Depends(auth)])
+    async def plugins_action(name: str, action: str) -> dict[str, Any]:
+        manager = _manager()
+        try:
+            if action == "enable":
+                await manager.enable(name)
+            elif action == "disable":
+                await manager.disable(name)
+            elif action == "reload":
+                await manager.reload(name)
+            elif action == "uninstall":
+                await manager.uninstall(name)
+                return {"status": "ok", "name": name}
+            else:
+                raise HTTPException(status_code=404, detail=f"未知操作 {action}")
+        except PluginError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "ok", "plugin": manager.describe(name)}
 
     # 静态目录：前端同事的 edream/webui/，目录不存在时优雅跳过
     if WEBUI_DIR.is_dir():

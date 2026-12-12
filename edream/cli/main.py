@@ -8,6 +8,7 @@ import sys
 
 from edream import __version__
 from edream.cli.feed import run_feed
+from edream.cli.plugin import build_plugin_parser, run_plugin
 from edream.cli.start import run_start
 from edream.config import AppConfig
 from edream.core import AgentCore, MessageEvent
@@ -37,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     feed = sub.add_parser("feed", help="手动触发一次视频投喂（M2）")
     feed.add_argument("--user", "-u", required=True, help="目标用户 id")
     feed.add_argument("--config", "-c", default=None, help="配置文件路径（TOML），默认探测 ./edream.toml 或 ~/.edream/edream.toml")
+
+    build_plugin_parser(sub)
 
     sub.add_parser("version", help="显示版本")
     return parser
@@ -127,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
+    if args.command == "plugin":
+        return asyncio.run(run_plugin(args))
     parser.print_help()
     return 1
 
