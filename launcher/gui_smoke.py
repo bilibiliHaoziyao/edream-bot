@@ -40,7 +40,8 @@ def main() -> int:
     window = MainWindow()
     window.close()
 
-    print("GUI 冒烟通过：MainWindow 与全部控件构造成功")
+    # 用 ASCII 输出：Windows PowerShell 默认 GBK，print 中文会 UnicodeEncodeError。
+    print("GUI smoke OK: MainWindow and all widgets constructed")
     return 0
 
 
