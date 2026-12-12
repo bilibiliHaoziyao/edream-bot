@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（237/237），且 **Windows exe 实物已由 GitHub Actions 构建成功并附到 Release v0.1.1**（`edream-launcher.exe` ~191MB，构建 run 48901871719 全绿）。下一步：M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
+M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。下一步：M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
 
 ## 已完成
 
@@ -28,6 +28,18 @@ M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（237/237�
 ## 进行中
 
 - （无阻塞项）M5 主体尚未开工，等用户指令
+
+## 已完成补充（GUI 启动崩溃修复 + 撤包重推，2026-12-12）
+
+- 用户真实运行 exe 崩溃：`AttributeError: QTextEdit has no attribute setMaximumBlockCount`
+- 根因：GUI 代码从未被测试实例化（Linux 沙箱只跑 core，CI 装了 PySide6 但没实例化控件），打包后才暴露。逐个用 offscreen 真实实例化挖出 4 个 bug：
+  1. `LogView` 用 `QTextEdit` → 改 `QPlainTextEdit`（只有它有 `setMaximumBlockCount`）
+  2. `append()` 在 QPlainTextEdit 不存在 → 改 `appendPlainText()`；`LineWrapMode` 枚举同步换类
+  3. QSS 选择器 `QTextEdit#logView` → `QPlainTextEdit#logView`（否则样式失效）
+  4. 无系统托盘时 `_build_tray` 提前 return，`_refresh_state` 访问未创建的 `_tray_*` action → `__init__` 预置 None
+  5. GUI 冒烟脚本 print 中文在 Windows GBK 控制台 UnicodeEncodeError → 输出改 ASCII
+- 防复发：新增 `launcher/gui_smoke.py`（真实实例化 MainWindow + 全部控件，offscreen）+ 5 条源码契约测试（`tests/test_launcher_gui_api.py`）+ launcher.yml 打包前 GUI 冒烟门禁
+- 提交 6724e10 / 4e2951c；撤掉旧崩溃 exe，重构建附回 v0.1.1；本地 242/242，Windows 构建 13 步全 success
 
 ## 已完成补充（v0.1.1 Windows 构建收尾，2026-12-11）
 
