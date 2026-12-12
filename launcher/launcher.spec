@@ -23,6 +23,11 @@ qtweb_imports = collect_submodules("PySide6.QtWebEngineWidgets") + collect_submo
 # edream 包源码 + WebUI 静态资源作为数据带入（子进程 --headless-serve 需要 import 它们）。
 edream_datas = collect_data_files("edream")
 
+# numpy 2.4+ 的 C 扩展 _multiarray_umath 在初始化时动态 import numpy._core._exceptions
+# （字符串硬编码在 .so/.dll 里），PyInstaller 静态分析收不到 → 服务子进程启动即崩。
+# 全量收集 numpy 子模块，覆盖一切 C 侧动态导入。
+numpy_imports = collect_submodules("numpy")
+
 block_cipher = None
 
 a = Analysis(
@@ -53,7 +58,7 @@ a = Analysis(
         "websockets.asyncio.server",
         "fastapi",
         "anyio",
-    ] + qtweb_imports,
+    ] + qtweb_imports + numpy_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
