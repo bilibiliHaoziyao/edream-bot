@@ -50,4 +50,4 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.1.0...HEAD

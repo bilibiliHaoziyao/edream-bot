@@ -5,7 +5,7 @@
 ## 开发环境
 
 ```bash
-git clone <仓库地址> && cd edream
+git clone https://github.com/bilibiliHaoziyao/edream-bot.git && cd edream-bot
 python3.11 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest -v          # 全量测试必须全绿

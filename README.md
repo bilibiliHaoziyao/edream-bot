@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：M4 — 配置热更 + B站签名修复 + 发布工程 ✅
+## 当前状态：M5-Launcher — Windows 桌面启动器已发布（v0.1.1）✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -117,7 +117,7 @@ reconnect_interval = 5.0
 
 ```bash
 pip install -e ".[dev]"
-pytest -v                # 207 个单元测试
+pytest -v                # 242 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
