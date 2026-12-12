@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（Linux 可验证范围内 pass，237/237）—— 代码已提交；**Windows exe 实物由 GitHub Actions `launcher.yml` 在下次 tag push 时构建**，尚未触发。下一步：M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
+M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（237/237），且 **Windows exe 实物已由 GitHub Actions 构建成功并附到 Release v0.1.1**（`edream-launcher.exe` ~191MB，构建 run 48901871719 全绿）。下一步：M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
 
 ## 已完成
 
@@ -27,7 +27,16 @@ M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（Linux 可
 
 ## 进行中
 
-- Windows 启动器 exe 构建：代码就绪，待打 tag（如 v0.1.1）触发 `.github/workflows/launcher.yml` 产出 `edream-launcher.exe` 附到 Release；Linux 沙箱无法构建/渲染 Qt（QA scope_note 已声明）
+- （无阻塞项）M5 主体尚未开工，等用户指令
+
+## 已完成补充（v0.1.1 Windows 构建收尾，2026-12-11）
+
+- tag `v0.1.1` 推送（指向启动器提交 3e06cb6），触发 CI + Launcher Build
+- Windows 构建连踩 3 个平台坑并全部修复（提交 7718205 / fe794f3 / 29aa88d / 156242e）：
+  1. `test_cli_feed.py` / `test_start_shutdown.py` 用 `tmp_path` 拼 TOML 双引号字符串，Windows 路径 `C:\...` 的 `\U` 被当 Unicode 转义 → 改 `as_posix()`
+  2. `test_start_shutdown.py` 信号测试 `os.kill(SIGTERM)` 在 Windows 触发 `TerminateProcess` 杀掉 pytest 自身（无汇总、exit 1）→ 加 `skipif(win32)`
+  3. `launcher.spec` 脚本路径相对 spec 目录解析，且 spec namespace 无 `__file__` 只有 `SPECPATH` → 脚本路径改 `os.path.join(SPECPATH, "main.py")`、pathex 指向仓库根
+- 最终 `edream-launcher.exe`（200394319 bytes）附到 v0.1.1 Release，与 sdist/wheel 同列；构建全流程 12 步 success
 
 ## 待决策
 
