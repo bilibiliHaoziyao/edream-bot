@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：0.2.0 — 插件系统（可安装 / 可自编写）✅
+## 当前状态：0.2.1 — 插件系统（可安装 / 可自编写）✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -132,7 +132,7 @@ reconnect_interval = 5.0
 
 ```bash
 pip install -e ".[dev]"
-pytest -v                # 292 个单元测试
+pytest -v                # 296 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。

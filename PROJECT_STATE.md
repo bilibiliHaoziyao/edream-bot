@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。**再次真实运行发现启动服务后管理面板进不去（WebUI 从未启用），已修复并撤包重推**（247/247；Launcher Build run 48960079092 十二步全绿，新 exe 已附回 v0.1.1）。**0.2.0 插件系统（可安装 / 可自编写，能力面对齐 AstrBot）已实现并本地验证（292/292），待推送与打 tag v0.2.0**。下一步：推送 + 打 tag v0.2.0 发 Release；之后 M5 剩余（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
+M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。**再次真实运行发现启动服务后管理面板进不去（WebUI 从未启用），已修复并撤包重推**（247/247；Launcher Build run 48960079092 十二步全绿，新 exe 已附回 v0.1.1）。**0.2.0 插件系统已发布**（Release v0.2.0：wheel + sdist + `edream-launcher.exe`；CI 与 Windows 构建全绿）。**0.2.1 三项稳定性修复已实现并本地验证（296/296），待推送与打 tag v0.2.1**。下一步：发 0.2.1；之后 M5 剩余（插件市场索引 + MCP、全平台 adapter、游戏陪玩 Beta）
 
 ## 已完成
 
@@ -27,7 +27,16 @@ M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242�
 
 ## 进行中
 
-- 0.2.0 插件系统已实现并本地验证（292/292），待推送 main 与打 tag v0.2.0
+- 0.2.1 三项小缺陷修复已实现并本地验证（296/296），待推送 main 与打 tag v0.2.1
+
+## 已完成补充（0.2.1 插件系统稳定性修复，2026-12-13）
+
+- 用户选择「先修小缺陷」：async handler 校验、工具输出限长与可选脱敏、CI 清理全仓失败记录
+- 同步 handler 校验：`PluginContext.require_async()` 在 `register_command` / `register_tool` / `on` / `schedule` 统一拦截非 async handler，插件加载失败并给出明确原因（此前会先阻塞事件循环再抛类型错）
+- 工具输出策略：`DecisionEngine` 新增 `set_tool_output_policy()`——回喂模型前按 `core.max_tool_output_chars`（默认 2000）截断；`core.sanitize_tool_output`（默认关闭）开启后走 `privacy.mask_identifiers()` 把疑似 QQ/群号与具体时间替换成占位符
+- CI：`cleanup-failed-runs` 去掉「只清本工作流」过滤，改为清全仓（Launcher Build 的失败记录不再堆积）
+- 测试：296/296（新增 3 项：四类同步 handler 全被拒、工具输出截断、脱敏开关）
+- 待办：推送 main + 打 tag v0.2.1
 
 ## 已完成补充（0.2.0 插件系统，2026-12-13）
 

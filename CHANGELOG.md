@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+
+- **同步 handler 在注册时就被拒绝**：此前写 `def` 的 handler 会先阻塞事件循环，再在超时包装里抛类型错；现在 `register_command` / `register_tool` / `on` / `schedule` 统一校验 handler 必须是 `async def`，否则插件加载失败并给出明确原因。
+- **工具输出限长 + 可选脱敏**：工具返回内容回喂模型前按 `core.max_tool_output_chars`（默认 2000 字）截断；`core.sanitize_tool_output`（默认关闭）开启后把疑似 QQ/群号与具体时间替换成占位符，避免插件工具绕过回复层的隐私脱敏。
+- **CI 清理范围修正**：`cleanup-failed-runs` 此前只清 CI 自己的失败记录，Launcher Build 等其他工作流的失败记录会一直堆积；现在清全仓。
+
 ## [0.2.0] - 2026-12-13
 
 ### Added（插件系统：可安装 / 可自编写，能力面对齐 AstrBot）
@@ -68,5 +76,6 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.1.0...v0.2.0

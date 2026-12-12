@@ -16,7 +16,7 @@ from edream.core.conversation import (
 )
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
 from edream.core.events import AttentionQueue, MessageEvent
-from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef
+from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef, mask_identifiers
 from edream.core.proactive import ProactiveEngine, ProactiveSession
 from edream.core.relation import RelationEngine, RelationScorer
 from edream.emotion.engine import EmotionEngine, LLMEmotionFallback
@@ -160,6 +160,15 @@ class AgentCore(AgentDeliveryMixin):
         """接入插件管理器：工具进决策引擎，指令与钩子由心跳路径驱动。"""
         self._plugins = manager
         self.decision_engine.set_tool_source(manager.tool_schemas, manager.run_tool_call)
+        self.decision_engine.set_tool_output_policy(
+            self._filter_tool_output, self._config.core.max_tool_output_chars
+        )
+
+    def _filter_tool_output(self, text: str, event: MessageEvent) -> str:
+        """工具输出兜底脱敏（core.sanitize_tool_output 开启时生效）。"""
+        if not self._config.core.sanitize_tool_output:
+            return text
+        return mask_identifiers(text)
 
     def _key_for(self, event: MessageEvent) -> SessionKey:
         return session_key_of(event, self._config.conversation)

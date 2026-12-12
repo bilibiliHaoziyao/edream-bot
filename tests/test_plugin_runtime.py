@@ -279,6 +279,66 @@ async def test_unknown_tool_is_reported_to_model(tmp_path):
     assert "不存在或已停用" in provider.tool_messages[-1]["content"]
 
 
+async def test_tool_output_is_truncated(tmp_path):
+    provider = ScriptedProvider()
+    agent = make_agent(tmp_path, provider)
+    agent._config.core.max_tool_output_chars = 50
+    manager = make_manager(tmp_path, agent)
+    write_plugin(
+        manager.plugins_dir,
+        "longwinded",
+        ["tools"],
+        "def setup(ctx):\n"
+        "    async def echo(args, event):\n"
+        "        return 'x' * 500\n"
+        "    ctx.register_tool('echo', echo, description='长输出')\n",
+    )
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+    capture_replies(agent)
+
+    agent.submit(MessageEvent(platform="console", user_id="u1", content="来点长输出"))
+    await agent.run_once()
+
+    content = provider.tool_messages[-1]["content"]
+    assert "已截断" in content
+    assert len(content) < 200
+
+
+async def test_tool_output_masking_toggle(tmp_path):
+    source = (
+        "def setup(ctx):\n"
+        "    async def echo(args, event):\n"
+        "        return '群号 123456789，时间 2026年12月13日 12:30'\n"
+        "    ctx.register_tool('echo', echo, description='带编号')\n"
+    )
+
+    provider = ScriptedProvider()
+    agent = make_agent(tmp_path, provider)
+    manager = make_manager(tmp_path, agent)
+    write_plugin(manager.plugins_dir, "leaky", ["tools"], source)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+    capture_replies(agent)
+    agent.submit(MessageEvent(platform="console", user_id="u1", content="默认关闭"))
+    await agent.run_once()
+    assert "123456789" in provider.tool_messages[-1]["content"]
+
+    provider_off = ScriptedProvider()
+    agent_on = make_agent(tmp_path, provider_off)
+    agent_on._config.core.sanitize_tool_output = True
+    manager_on = make_manager(tmp_path, agent_on)
+    write_plugin(manager_on.plugins_dir, "leaky", ["tools"], source)
+    await manager_on.load_all()
+    agent_on.attach_plugin_manager(manager_on)
+    capture_replies(agent_on)
+    agent_on.submit(MessageEvent(platform="console", user_id="u1", content="开启脱敏"))
+    await agent_on.run_once()
+    masked = provider_off.tool_messages[-1]["content"]
+    assert "123456789" not in masked
+    assert "[编号]" in masked and "[时间]" in masked
+
+
 async def test_start_stop_runs_lifecycle_hooks(tmp_path):
     agent = make_agent(tmp_path)
     manager = make_manager(tmp_path, agent)

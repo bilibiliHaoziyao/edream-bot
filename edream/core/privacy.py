@@ -73,6 +73,18 @@ def _has_residual(text: str, tokens: tuple[str, ...], recipient: RecipientRef) -
     return any(pattern.search(scan) for pattern in _TIME_RES)
 
 
+def mask_identifiers(text: str) -> str:
+    """工具输出兜底脱敏：把疑似 QQ/群号与具体时间替换成占位符（不调 LLM、不丢段）。
+
+    工具输出不像回复那样带记忆来源，无法走按段改写；这里只做最常见的编号/时间兜底，
+    由 `core.sanitize_tool_output` 开关控制（默认关闭，避免误伤正常工具输出）。
+    """
+    masked = _ID_RE.sub("[编号]", text)
+    for pattern in _TIME_RES:
+        masked = pattern.sub("[时间]", masked)
+    return masked
+
+
 class PrivacySanitizer:
     """LLM 改写 + 硬规则二次扫描；残留即丢段，全丢返回 None。"""
 

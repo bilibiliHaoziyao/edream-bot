@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,20 @@ from typing import Any
 
 from edream.plugins.manifest import PluginError, PluginManifest
 from edream.plugins.registry import PluginRegistry
+
+
+def require_async(handler: Any, what: str) -> None:
+    """handler 必须是 async：同步函数会先阻塞事件循环，再在 wait_for 里报类型错。"""
+    if inspect.iscoroutinefunction(handler):
+        return
+    call = getattr(handler, "__call__", None)
+    if callable(call) and inspect.iscoroutinefunction(call):
+        return
+    name = getattr(handler, "__name__", None) or type(handler).__name__
+    raise PluginError(
+        f"{what} 必须是 async def（当前 {name!r} 不是）："
+        f"同步函数会阻塞事件循环并拖住心跳"
+    )
 
 
 @dataclass(frozen=True)
@@ -105,6 +120,7 @@ class PluginContext:
     ) -> None:
         """注册 /指令。handler(ctx, event, args: str) -> str | None，None 表示不回复。"""
         self.require("commands")
+        require_async(handler, f"指令 /{name} 的 handler")
         self._registry.add_command(
             self.name, name, handler, description=description, usage=usage, aliases=aliases
         )
@@ -119,6 +135,7 @@ class PluginContext:
     ) -> None:
         """注册 AI 可调用工具。handler(args: dict, event) -> str；parameters 为 JSON Schema。"""
         self.require("tools")
+        require_async(handler, f"工具 {name} 的 handler")
         self._registry.add_tool(
             self.name, name, handler, description=description, parameters=parameters
         )
@@ -126,11 +143,13 @@ class PluginContext:
     def on(self, event: str, handler: Any) -> None:
         """注册钩子：message / reply / start / stop。"""
         self.require("hooks")
+        require_async(handler, f"{event} 钩子的 handler")
         self._registry.add_hook(self.name, event, handler)
 
     def schedule(self, interval: float, handler: Any, *, name: str = "") -> None:
         """注册定时任务。handler(ctx) -> None，interval 为秒。"""
         self.require("schedule")
+        require_async(handler, "定时任务的 handler")
         self._registry.add_schedule(self.name, interval, handler, name=name)
 
     # ---------- 主动能力 ----------

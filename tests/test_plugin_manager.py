@@ -195,6 +195,49 @@ async def test_reload_picks_up_new_command(tmp_path):
     assert manager.registry.match_command("/hello") is not None
 
 
+async def test_sync_handlers_rejected_for_all_kinds(tmp_path):
+    """同步 handler 会阻塞事件循环，必须在注册时就拒绝并给出明确原因。"""
+    manager = make_manager(tmp_path)
+    cases = {
+        "sync_cmd": (
+            "commands",
+            "def setup(ctx):\n"
+            "    def h(_c, e, a):\n        return 'x'\n"
+            "    ctx.register_command('c', h)\n",
+        ),
+        "sync_tool": (
+            "tools",
+            "def setup(ctx):\n"
+            "    def h(a, e):\n        return 'x'\n"
+            "    ctx.register_tool('t', h, description='d')\n",
+        ),
+        "sync_hook": (
+            "hooks",
+            "def setup(ctx):\n"
+            "    def h(_c, e):\n        return None\n"
+            "    ctx.on('message', h)\n",
+        ),
+        "sync_sched": (
+            "schedule",
+            "def setup(ctx):\n"
+            "    def h(_c):\n        return None\n"
+            "    ctx.schedule(60, h)\n",
+        ),
+    }
+    for name, (perm, body) in cases.items():
+        target = manager.plugins_dir / name
+        target.mkdir(parents=True)
+        (target / "plugin.toml").write_text(
+            PLUGIN_TOML.format(name=name, desc=name, perm=perm), encoding="utf-8"
+        )
+        (target / "__init__.py").write_text(body, encoding="utf-8")
+
+    await manager.load_all()
+    errors = {item["name"]: item["error"] for item in manager.list_plugins()}
+    for name in cases:
+        assert "必须是 async def" in errors[name], f"{name}: {errors.get(name)}"
+
+
 async def test_legacy_plugins_exposes_instances(tmp_path):
     manager = make_manager(tmp_path)
     write_plugin(manager.plugins_dir, "alpha")

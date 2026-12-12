@@ -51,6 +51,8 @@ class DecisionEngine:
         tools_provider: Callable[[], list[dict[str, Any]]] | None = None,
         tool_runner: Callable[[ToolCall, MessageEvent], Awaitable[str]] | None = None,
         max_tool_rounds: int = 3,
+        tool_output_filter: Callable[[str, MessageEvent], str] | None = None,
+        max_tool_output_chars: int = 2000,
     ) -> None:
         self._llm = llm
         self._system_prompt = system_prompt
@@ -59,6 +61,8 @@ class DecisionEngine:
         self._tools_provider = tools_provider
         self._tool_runner = tool_runner
         self._max_tool_rounds = max_tool_rounds
+        self._tool_output_filter = tool_output_filter
+        self._max_tool_output_chars = max_tool_output_chars
 
     def set_system_prompt(self, prompt: str) -> None:
         self._system_prompt = prompt
@@ -71,6 +75,21 @@ class DecisionEngine:
         """接入插件工具：tools_provider 给模型看 schema，tool_runner 负责执行。"""
         self._tools_provider = tools_provider
         self._tool_runner = tool_runner
+
+    def set_tool_output_policy(
+        self,
+        output_filter: Callable[[str, MessageEvent], str] | None,
+        max_chars: int = 2000,
+    ) -> None:
+        """工具输出回喂模型前的处理：先按 max_chars 截断，再过可选的脱敏过滤器。"""
+        self._tool_output_filter = output_filter
+        self._max_tool_output_chars = max_chars
+
+    def _clip_tool_output(self, text: str) -> str:
+        limit = self._max_tool_output_chars
+        if limit <= 0 or len(text) <= limit:
+            return text
+        return text[:limit] + f"…（工具输出超过 {limit} 字，已截断）"
 
     @property
     def emotion_engine(self) -> EmotionEngine | None:
@@ -200,6 +219,9 @@ class DecisionEngine:
             )
             for call in result.tool_calls:
                 output = await self._tool_runner(call, anchor)  # type: ignore[misc]
+                output = self._clip_tool_output(output)
+                if self._tool_output_filter is not None:
+                    output = self._tool_output_filter(output, anchor)
                 messages.append(
                     {
                         "role": "tool",

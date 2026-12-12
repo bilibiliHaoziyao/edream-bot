@@ -53,6 +53,8 @@ class CoreConfig:
     attention_queue_maxsize: int = 256
     decision_batch_size: int = 16
     short_term_window: int = 20
+    max_tool_output_chars: int = 2000  # 工具输出回喂模型的长度上限（<=0 表示不截断）
+    sanitize_tool_output: bool = False  # 工具输出进模型前做编号/时间兜底脱敏
 
 
 @dataclass
