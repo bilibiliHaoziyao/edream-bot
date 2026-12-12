@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。下一步：M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
+M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。**再次真实运行发现启动服务后管理面板进不去（WebUI 从未启用），已修复并本地验证（247/247），待撤包重推**。下一步：撤包重推后进入 M5 主体（游戏陪玩 Beta + 全平台 adapter + 插件市场/MCP）
 
 ## 已完成
 
@@ -28,6 +28,14 @@ M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242�
 ## 进行中
 
 - （无阻塞项）M5 主体尚未开工，等用户指令
+
+## 已完成补充（管理面板进不去修复，2026-12-12 第三轮，待撤包重推）
+
+- 用户真实运行 exe：服务状态「运行中」，但管理面板打不开，浏览器报「无法连接到 127.0.0.1:6185」
+- 根因（本地完整复现）：**启动器从不启用 WebUI**。`webui.enabled` 默认 `false`，`ConfigView` 无该字段，`save_config` 写出的配置恒为 `false`；README 宣称的「首次运行自动生成 edream.toml」此前并无实现。服务照跑但端口不监听，状态卡却仍显示面板地址
+- 修复：`launcher/core/config_editor.py` 新增 `ensure_webui_enabled()`（缺失则自举全默认、已存在只翻开关、其余含未知字段保留、已为 true 不写盘）；`save_config` 恒写 `enabled = true`；`main_window._start_service` 在拉起子进程前调用并提示状态
+- 验证：247/247 全绿（新增 5 项：save 启用、自举、翻 false 保留字段、幂等不写盘、启动前调用契约）；offscreen GUI 冒烟 + 真实启动路径端到端（无配置 → 自动生成 → 就绪 200 → 面板 `ready`）；Linux 同构 PyInstaller 包 selftest / headless 服务 / `/api/status` 与 `/webui/` 均 200，且解包确认 `ensure_webui_enabled` 已进产物
+- 待办：**撤掉 v0.1.1 的坏 exe 并重推 Release**（需用户凭证）
 
 ## 已完成补充（服务子进程 numpy 崩溃修复 + 撤包重推，2026-12-12 第二轮）
 
@@ -67,8 +75,9 @@ M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242�
 
 ## 下一步
 
-1. M5：游戏陪玩（Beta，用户指定后续加）+ 微信/抖音/B站 adapter + 插件市场 + MCP
-2. 仓库运维：Topics/About 完善、旧仓库 edream 阴影清理（已改名 edream-bot，旧 SHA 短期可访问，正式用户无感知）
+1. 撤掉 v0.1.1 Release 上的坏 `edream-launcher.exe`，提交本次修复后重推 Release（需用户凭证；推送与撤包动作由用户执行）
+2. M5：游戏陪玩（Beta，用户指定后续加）+ 微信/抖音/B站 adapter + 插件市场 + MCP
+3. 仓库运维：Topics/About 完善、旧仓库 edream 阴影清理（已改名 edream-bot，旧 SHA 短期可访问，正式用户无感知）
 
 ## QA advisory 台账
 

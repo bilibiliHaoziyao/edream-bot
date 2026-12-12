@@ -52,3 +52,12 @@ def test_tray_actions_initialized_before_refresh():
     src = _src("main_window.py")
     for attr in ("_tray_service_action", "_tray_panel_action", "_tray_toggle_action"):
         assert f"self.{attr}: QAction | None = None" in src, f"{attr} 缺少 None 预置"
+
+
+def test_start_service_ensures_webui_enabled_before_launch():
+    """启动服务前必须确保 WebUI 已启用：否则服务照跑但端口不监听，面板永远连不上。"""
+    src = _src("main_window.py")
+    ensure_call = "ensure_webui_enabled(self._config_path)"
+    start_call = "self._service.start(self._config_path)"
+    assert ensure_call in src
+    assert src.index(ensure_call) < src.index(start_call), "必须在拉起子进程之前确保 WebUI"

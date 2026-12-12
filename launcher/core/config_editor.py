@@ -55,7 +55,11 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def save_config(path: Path, view: ConfigView) -> None:
-    """序列化配置：全量默认打底 → 叠加磁盘现有内容（含未知字段）→ 覆盖展示字段。"""
+    """序列化配置：全量默认打底 → 叠加磁盘现有内容（含未知字段）→ 覆盖展示字段。
+
+    webui.enabled 由启动器托管恒为 true：管理面板是启动器的核心功能，关掉它
+    只会让「打开管理面板」永远连不上（服务照跑、端口不监听）。
+    """
     data: dict[str, Any] = asdict(AppConfig())
     if path.is_file():
         with open(path, "rb") as fh:
@@ -71,6 +75,7 @@ def save_config(path: Path, view: ConfigView) -> None:
             },
             "persona": {"name": view.persona_name},
             "webui": {
+                "enabled": True,
                 "host": view.webui_host,
                 "port": view.webui_port,
                 "token": view.webui_token,
@@ -83,6 +88,30 @@ def save_config(path: Path, view: ConfigView) -> None:
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_config_toml(data), encoding="utf-8")
+
+
+def ensure_webui_enabled(path: Path) -> bool:
+    """启动器托管配置：确保 webui.enabled 为 true，返回是否发生写盘。
+
+    配置缺失时按全量默认自举生成；已存在时只翻这一个开关，其余字段（含未知
+    字段）原样保留。已为 true 时不写盘，避免无谓改动用户文件。
+    """
+    data: dict[str, Any] = asdict(AppConfig())
+    if path.is_file():
+        with open(path, "rb") as fh:
+            data = _deep_merge(data, tomllib.load(fh))
+
+    webui = data.get("webui")
+    if not isinstance(webui, dict):
+        webui = {}
+        data["webui"] = webui
+    if webui.get("enabled") is True:
+        return False
+
+    webui["enabled"] = True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dump_config_toml(data), encoding="utf-8")
+    return True
 
 
 def webui_url(view: ConfigView) -> str:

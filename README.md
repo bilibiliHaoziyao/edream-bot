@@ -132,7 +132,7 @@ pytest -v                # 242 个单元测试
 | 管理面板 | 点「打开管理面板」在窗口内嵌加载 WebUI（仪表盘 / 对话 / 配置 / 插件 / 日志），非外部浏览器 |
 | 配置编辑 | 图形表单改 LLM / 端口 / 人格 / QQ 参数，密钥密码框不回显 |
 | 系统托盘 | 最小化到托盘、开机自启、托盘快捷启停 |
-| 环境自举 | 首次运行自动生成默认 `edream.toml`（位于 exe 同目录） |
+| 环境自举 | 首次启动服务自动生成默认 `edream.toml`（位于 exe 同目录），并确保启用 WebUI |
 
 实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine，GPL-3.0）。源码在 `launcher/`，打包规格 `launcher/launcher.spec`，Windows 构建 workflow 为 `.github/workflows/launcher.yml`（打 tag `v*` 自动构建并附到 Release）。Linux / macOS 用户请直接使用命令行方式。
 

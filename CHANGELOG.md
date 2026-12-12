@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### Fixed（Windows 启动器：启动服务后管理面板进不去）
+
+- **根因**：启动器从不启用 WebUI。`webui.enabled` 默认 `false`，启动器的配置视图没有该开关，`save_config` 写出的配置恒为 `false`；README 宣称的「首次运行自动生成 `edream.toml`」此前并无实现。服务照常运行但端口不监听，状态卡却仍显示面板地址，浏览器表现为「无法连接到 127.0.0.1:6185」。
+- **修复**：新增 `ensure_webui_enabled()`——启动服务前自举缺失配置、只翻 `webui.enabled` 开关（其余字段含未知字段原样保留，已为 `true` 时不写盘）；`save_config` 由启动器托管恒写 `enabled = true`；`_start_service` 在拉起子进程前调用，并在状态栏提示已自动启用。
+- **验证**：247 项测试全绿（新增 5 项）；启动器 offscreen 真实实例化 + 真实启动路径端到端（无配置 → 自动生成 → 就绪探测 200 → 面板 `ready`）；Linux 同构 PyInstaller 包自检、headless 服务、`/api/status` 与 `/webui/` 均 200，并确认修复代码已进包。
+
 ### Added（M5-Launcher）
 
 - **Windows 桌面启动器**：对齐 AstrBot 桌面端形态——原生启动首页（一键启停 + 状态 + 日志预览）+「打开管理面板」在窗口内嵌 WebView 加载现有 WebUI（非外部浏览器）。PySide6 + QtWebEngine 实现，双击 exe 即用、内置 Python 运行时。

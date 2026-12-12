@@ -47,7 +47,13 @@ from PySide6.QtWidgets import (
 )
 
 from launcher.core import readiness
-from launcher.core.config_editor import ConfigView, load_config, save_config, webui_url
+from launcher.core.config_editor import (
+    ConfigView,
+    ensure_webui_enabled,
+    load_config,
+    save_config,
+    webui_url,
+)
 from launcher.core.log_buffer import LogBuffer
 from launcher.core.paths import config_path
 from launcher.core.process import ServiceProcess
@@ -621,6 +627,20 @@ class MainWindow(QMainWindow):
         self._set_status("正在启动服务…")
         self._refresh_state()
         try:
+            # 面板是启动器的核心功能：启动前确保配置存在且 WebUI 已启用，
+            # 否则服务照跑但端口不监听，「打开管理面板」永远连不上。
+            rewritten = ensure_webui_enabled(self._config_path)
+        except Exception as exc:
+            self._set_status(f"配置文件无法读取或写入：{exc}", error=True)
+            self._busy = False
+            self._refresh_state()
+            return
+
+        if rewritten:
+            self._view = self._load_view()
+            self._config_form.load(self._view)
+
+        try:
             self._service.start(self._config_path)
         except Exception as exc:
             self._set_status(f"服务启动失败：{exc}", error=True)
@@ -629,7 +649,9 @@ class MainWindow(QMainWindow):
             self._was_crashed = False
             self._panel_reason = "idle"
             self._attach_log_stream()
-            self._set_status("服务已启动")
+            self._set_status(
+                "服务已启动（已自动启用 WebUI）" if rewritten else "服务已启动"
+            )
         finally:
             self._busy = False
             self._refresh_state()
