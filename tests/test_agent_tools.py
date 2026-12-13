@@ -63,8 +63,8 @@ def test_search_and_list_dir_do_not_follow_symlinks(tmp_path):
 
     listed = {item["path"]: item for item in workspace.list_dir(".")}
     assert listed["leak.txt"]["type"] == "symlink"
-    # lstat：大小是链接本身的长度，不是外部文件的大小
-    assert listed["leak.txt"]["size"] == len(str(outside / "secret.txt"))
+    # lstat：大小不是外部文件的大小（POSIX 上是链接目标路径的长度，Windows 上是 0）
+    assert listed["leak.txt"]["size"] != (outside / "secret.txt").stat().st_size
     assert listed["ok.txt"]["type"] == "file"
 
 

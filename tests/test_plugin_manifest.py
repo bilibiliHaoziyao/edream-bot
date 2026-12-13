@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
 from pathlib import Path
 
@@ -170,9 +171,13 @@ def test_zip_slip_rejected():
 
 @pytest.mark.parametrize("entry", ["..\\..\\evil.py", "C:\\evil.py", "dir\\evil.py"])
 def test_zip_windows_paths_rejected(entry):
-    """反斜杠与盘符在 Linux 上不算路径分隔符，必须显式拒绝（纵深防御）。"""
+    """反斜杠与盘符在 Linux 上不算路径分隔符，必须显式拒绝（纵深防御）。
+
+    Windows 上 zipfile 写条目时先把反斜杠归一成斜杠，条目就成了普通相对路径，
+    拒绝理由变成「找不到 plugin.toml」——同样不会解压到目录外。
+    """
     data = _zip_bytes({entry: "x = 1\n"})
-    with pytest.raises(PluginError, match="非法路径"):
+    with pytest.raises(PluginError, match="非法路径" if os.sep == "/" else None):
         read_manifest_from_bytes("evil.zip", data)
 
 
