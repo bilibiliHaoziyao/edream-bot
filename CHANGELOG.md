@@ -38,6 +38,7 @@
 - **热更「骗人」**：`core.max_tool_output_chars` 与会话上下文窗口热更后真正生效；`webui.token` 改成立即生效。
 - **配置校验被绕过**：bool 冒充 int、NaN / Infinity、巨型数、类型混淆一律拒绝；`dump_config_toml` 的键加引号（不再写出无法解析或结构被改写的配置）；显式 `--config` 路径不存在时报错而不是静默用全默认配置跑起来。
 - **WebUI 状态页在平台接入热更后永远显示「未连接」**：保留活列表引用（并修掉 OneBot 类名写错）。
+- **`asyncio.wait_for` 在取消竞态里吞掉 `CancelledError`**（定时任务卸载、停机时等待后台任务会永久挂起；Launcher Build 门禁在 Windows 上实测卡死）：全仓 15 处换成 `edream.async_utils.run_with_timeout`（`asyncio.wait` + 显式管理内层任务），取消如实传播；定时任务间隔加 0.05 秒下限，插件写多小的间隔都不会把事件循环跑满。
 - **启动器**：
   - 核心下载改为「下载 → sha256 校验 → 解压 → 清单校验」同一回退循环，校验值只从 GitHub 官方来源取，取不到时标记「未校验」并告警；镜像只接受 https。
   - 核心切换失败回滚 + 启动自愈；停止服务改为优雅停机信号文件（Windows 上不再直接 `TerminateProcess`）；exe 目录不可写时回退 `%LOCALAPPDATA%\EDream`；单实例保护；`--selftest` 遇阻断项返回非 0；`core.json` 增加 `launcher_version` 握手。
