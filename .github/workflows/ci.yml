@@ -19,7 +19,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,agent,mcp]"
       - name: 运行测试
-        run: pytest -v
+        run: pytest -v --timeout=180 --timeout-method=thread
 
   # 本次成功后自动删除全仓历史失败的 workflow run
   cleanup-failed-runs:

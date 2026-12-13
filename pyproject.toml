@@ -31,6 +31,8 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
+    # 单条测试超时：卡死的测试要立刻失败并打出堆栈，而不是把门禁挂到 6 小时超时
+    "pytest-timeout>=2.3",
 ]
 # Agent 文档助手：docx / xlsx / pdf 的生成与读取
 agent = [

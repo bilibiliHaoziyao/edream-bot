@@ -29,7 +29,8 @@ jobs:
           pip install pyinstaller==6.11.1
 
       - name: 校验 core 测试（打包前门禁）
-        run: python -m pytest tests -q
+        # -v + 超时：Windows 上某条测试卡住时要能从日志里看到是哪一条
+        run: python -m pytest tests -q -v --timeout=180 --timeout-method=thread
 
       - name: PyInstaller 构建核心包（onedir）
         run: pyinstaller launcher/core.spec --noconfirm --distpath dist-core --workpath build-core
