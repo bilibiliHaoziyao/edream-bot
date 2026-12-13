@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 APP_NAME = "慕寒忆梦 · 启动器"
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 
 # 窗口与布局刻度
 WINDOW_WIDTH = 1100

@@ -8,6 +8,7 @@
     { "key": "proactive", "label": "主动回复", "desc": "主动关怀的间隔、免打扰与各档位节奏" },
     { "key": "conversation", "label": "会话隔离", "desc": "私聊 / 群聊的上下文分片与逐群配置" },
     { "key": "core", "label": "核心运行", "desc": "心跳、注意力队列与工具输出处理" },
+    { "key": "reply", "label": "回复出站", "desc": "分段回复与发送节奏" },
     { "key": "feed", "label": "视频投喂", "desc": "B 站视频推荐的关键词、频率与 Cookie" },
     { "key": "agent", "label": "文档助手", "desc": "沙箱工作区读写与文档生成（默认关闭）" },
     { "key": "mcp", "label": "MCP 客户端", "desc": "把外部 MCP 服务器的工具暴露给模型（默认关闭）" },
@@ -197,6 +198,33 @@
     "core.short_term_window": { "label": "短期对话窗口", "type": "int", "min": 1, "restart": true, "hint": "送入模型的最近消息条数" },
     "core.max_tool_output_chars": { "label": "工具输出长度上限", "type": "int", "hint": "工具输出回喂模型的最大字符数，≤ 0 表示不截断" },
     "core.sanitize_tool_output": { "label": "工具输出脱敏", "type": "bool", "hint": "开启后工具输出进模型前做编号 / 时间兜底处理" },
+
+    "reply.segmented": {
+      "label": "启用分段回复",
+      "type": "bool",
+      "hint": "开启后模型可以用 send_message 把一次回复拆成多条依次发送"
+    },
+    "reply.segment_delay": {
+      "label": "分段基础停顿",
+      "type": "float",
+      "min": 0,
+      "max": 10,
+      "hint": "单位：秒，每段之间的最短停顿，按上一段字数递增"
+    },
+    "reply.segment_delay_max": {
+      "label": "分段停顿上限",
+      "type": "float",
+      "min": 0,
+      "max": 30,
+      "hint": "单位：秒，不能小于基础停顿"
+    },
+    "reply.max_segments": {
+      "label": "单轮最多发送条数",
+      "type": "int",
+      "min": 1,
+      "max": 20,
+      "hint": "超出部分并入最后一条，防止刷屏"
+    },
 
     "feed.interval_minutes": { "label": "自动投喂间隔", "type": "int", "min": 0, "hint": "单位：分钟，≤ 0 表示关闭自动投喂" },
     "feed.keywords": { "label": "兴趣关键词", "type": "strlist", "hint": "用户没有偏好时使用的兜底关键词" },

@@ -4,7 +4,15 @@
 
 ## 当前阶段
 
-**0.3.1 已实现并本地验证（366/366 + offscreen GUI 冒烟 + 真浏览器核对配置页），待推送 main 与打 tag v0.3.1**。0.3.1 内容：WebUI 配置页重做（分组导航 / 搜索 / 全中文标签 / 专用列表编辑器 / 需重启标记）与启动器配置页扩展（43 项 + MCP 服务器列表 + 保存前校验）。0.3.0 已发布（Agent 文档助手、MCP 客户端、插件更新、启动器空壳化）。下一步：发 0.3.1；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+**0.3.2 已实现并本地验证（385/385），待推送 main 与打 tag v0.3.2**。0.3.2 内容：分段回复（内置 `send_message` 工具 + 按字数停顿 + `[reply]` 配置节 + WebUI 对话页逐条气泡）与默认人格换成「忆梦 · 群友腔」（`edream/config/persona_default.py`）。0.3.1（设置页重做）已本地提交未推送。下一步：发 0.3.1 / 0.3.2；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+
+## 已完成补充（0.3.2 分段回复 + 默认人格，2026-12-13）
+
+- 用户拍板：分段用**工具式**（模型自己决定发几条）、段间**按字数停顿**、新人设**改写成适配版**作为默认人格
+- **分段回复**：`edream/core/segments.py`（`send_message` schema、参数解析、条数裁剪、停顿计算、逐条投递）；`DecisionEngine` 新增 `segments` / `messages()`、内置工具排在外部工具之后、send_message 为终止工具、参数不合法回喂错误重试；`AgentCore._dispatch_segments` 单条走原路径、多条按字数停顿逐条发；历史与记忆仍按整轮（换行拼接）记录
+- **配置**：`[reply]` 新节（`segmented` / `segment_delay` / `segment_delay_max` / `max_segments`），热更可切；WebUI 说明表新增「回复出站」分组；`/api/chat` 响应新增 `messages`
+- **默认人格**：`persona.prompt` 出厂值改为「忆梦 · 群友腔」（风格学自耗子药｜贺新春 6474 条本人消息，无个人信息；公告腔=真广告；不承认自己是 AI）
+- 测试：385/385（新增 `tests/test_reply_segments.py` 19 项）；契约测试同步更新（`GET /api/config` 增 `reply` 节、`/api/chat` 增 `messages`、情绪指引断言改为精确匹配）
 
 ## 已完成补充（0.3.1 设置页重做，2026-12-13）
 

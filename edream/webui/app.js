@@ -490,8 +490,10 @@ async function renderChat(view) {
     sendBtn.disabled = true;
     try {
       const resp = await sendJSON('POST', '/api/chat', { user_id: chatUserId, message: text });
-      const reply = resp && resp.reply != null ? resp.reply : '(后端未返回回复内容)';
-      sendingEl.outerHTML = bubble('bot', reply);
+      const parts = resp && Array.isArray(resp.messages) && resp.messages.length
+        ? resp.messages
+        : [resp && resp.reply != null ? resp.reply : '(后端未返回回复内容)'];
+      sendingEl.outerHTML = parts.map((part) => bubble('bot', part)).join('');
       loadRelation(chatUserId);
     } catch (e) {
       sendingEl.outerHTML = `<div class="error-banner">${icon('i-alert')}<span>${esc(e.message)}</span></div>`;

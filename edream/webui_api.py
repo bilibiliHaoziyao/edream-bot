@@ -345,11 +345,14 @@ def create_webui_app(
             MessageEvent(platform="console", user_id=body.user_id, content=body.message)
         )
         decision = await agent.run_once()
-        reply = decision.reply if decision is not None and decision.action == "reply" else ""
+        replied = decision is not None and decision.action == "reply"
+        reply = decision.reply if replied and decision.reply else ""
+        messages = list(decision.messages()) if replied else []
         if not reply:
             captured = list(console_replies)[before:]
             reply = captured[-1] if captured else ""
-        return {"reply": reply}
+            messages = captured or ([reply] if reply else [])
+        return {"reply": reply, "messages": messages}
 
     @app.get("/api/plugins", dependencies=[Depends(auth)])
     async def plugins_list() -> list[dict[str, Any]]:

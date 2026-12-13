@@ -71,8 +71,9 @@ async def test_chat_full_pipeline_and_emotion_history(tmp_path):
     async with make_client_for(app) as client:
         resp = await client.post("/api/chat", json={"user_id": "u1", "message": "我最近压力很大，很焦虑"})
         assert resp.status_code == 200
-        assert set(resp.json().keys()) == {"reply"}
+        assert set(resp.json().keys()) == {"reply", "messages"}
         assert resp.json()["reply"]
+        assert resp.json()["messages"] == [resp.json()["reply"]]  # 未分段时就是一条
         # 情绪历史被旁路记录
         dash = (await client.get("/api/dashboard")).json()
         assert len(dash["recent_emotions"]) >= 1

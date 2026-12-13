@@ -139,7 +139,7 @@ async def test_emotion_disabled_no_directive():
     agent.register_reply_handler("qq", handler)
     agent.submit(MessageEvent(platform="qq", user_id="u1", content="我最近压力很大，很焦虑"))
     await agent.run_once()
-    assert "情绪" not in captured["system"]
+    assert "（情绪：" not in captured["system"]  # 情绪指引段整体不注入（人格文本里出现"情绪"二字不算）
 
 
 async def test_decision_engine_memory_context_appended():

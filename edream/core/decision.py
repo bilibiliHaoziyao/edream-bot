@@ -9,6 +9,13 @@ from typing import Any, Awaitable, Callable, Literal, Sequence
 
 from edream.core.conversation import LEGACY_KEY, SessionKey
 from edream.core.events import AttentionQueue, MessageEvent
+from edream.core.segments import (
+    SEGMENT_DIRECTIVE,
+    SEND_MESSAGE_TOOL,
+    SEND_MESSAGE_TOOL_NAME,
+    clamp_segments,
+    parse_send_message,
+)
 from edream.emotion.engine import EmotionEngine, EmotionState, directive_for
 from edream.llm import LLMProvider, Message, ToolCall
 from edream.memory.store import MemoryHit
@@ -28,6 +35,13 @@ class Decision:
     action: DecisionAction
     reply: str | None = None
     reason: str = ""
+    segments: tuple[str, ...] = ()
+
+    def messages(self) -> tuple[str, ...]:
+        """本轮要发出去的消息：模型分段了就按段，否则整条回复算一条。"""
+        if self.segments:
+            return self.segments
+        return (self.reply,) if self.reply else ()
 
 
 @dataclass(frozen=True)
@@ -53,6 +67,8 @@ class DecisionEngine:
         max_tool_rounds: int = 3,
         tool_output_filter: Callable[[str, MessageEvent], str] | None = None,
         max_tool_output_chars: int = 2000,
+        segmented_reply: bool = False,
+        max_segments: int = 6,
     ) -> None:
         self._llm = llm
         self._system_prompt = system_prompt
@@ -63,9 +79,16 @@ class DecisionEngine:
         self._max_tool_rounds = max_tool_rounds
         self._tool_output_filter = tool_output_filter
         self._max_tool_output_chars = max_tool_output_chars
+        self._segmented_reply = segmented_reply
+        self._max_segments = max_segments
 
     def set_system_prompt(self, prompt: str) -> None:
         self._system_prompt = prompt
+
+    def set_reply_options(self, *, segmented: bool, max_segments: int) -> None:
+        """配置热更后同步分段回复开关与条数上限。"""
+        self._segmented_reply = bool(segmented)
+        self._max_segments = max(1, int(max_segments))
 
     def set_tool_source(
         self,
@@ -170,6 +193,9 @@ class DecisionEngine:
             except Exception:  # noqa: BLE001 — 异常文本不进 system prompt
                 logger.exception("情绪分析失败，本轮省略情绪指引段")
 
+        if self._segmented_reply:
+            sections.append(SEGMENT_DIRECTIVE)
+
         system_content = self._system_prompt
         if sections:
             system_content += "\n" + "\n".join(sections)
@@ -180,30 +206,57 @@ class DecisionEngine:
         messages.append({"role": "user", "content": f"（新消息）{user_lines}"})
 
         try:
-            tools = self._tools_provider() if self._tools_provider is not None else []
-            if tools and self._tool_runner is not None:
-                reply = await self._call_with_tools(messages, tools, inp.events[0])
+            tools = list(self._tools_provider()) if self._tools_provider is not None else []
+            use_tools = bool(tools) and self._tool_runner is not None
+            if self._segmented_reply:
+                # 内置工具排在外部工具之后：插件 / Agent / MCP 的工具顺序保持原样
+                tools.append(SEND_MESSAGE_TOOL)
+                use_tools = True
+            if use_tools:
+                reply, segments = await self._call_with_tools(messages, tools, inp.events[0])
             else:
-                reply = await self._llm.chat(messages)
+                reply, segments = await self._llm.chat(messages), ()
         except Exception as exc:  # noqa: BLE001 — 决策失败静默降级，心跳不中断
             return Decision(action="silence", reason=f"LLM 调用失败: {exc}")
         if not reply.strip():
             return Decision(action="silence", reason="模型返回空回复")
-        return Decision(action="reply", reply=reply, reason=f"响应 {len(inp.events)} 条新消息")
+        return Decision(
+            action="reply",
+            reply=reply,
+            segments=segments,
+            reason=f"响应 {len(inp.events)} 条新消息",
+        )
+
+    def _take_segments(self, calls: tuple[ToolCall, ...]) -> tuple[str, ...]:
+        """本轮是否已经调用 send_message 把回复发出去；是则返回分段结果。"""
+        if not self._segmented_reply:
+            return ()
+        collected: list[str] = []
+        for call in calls:
+            if call.name == SEND_MESSAGE_TOOL_NAME:
+                collected.extend(parse_send_message(call.arguments))
+        return clamp_segments(collected, self._max_segments)
 
     async def _call_with_tools(
         self, messages: list[Message], tools: list[dict[str, Any]], anchor: MessageEvent
-    ) -> str:
-        """工具调用循环：模型要调工具就执行并回喂，直到它给出最终文本。"""
+    ) -> tuple[str, tuple[str, ...]]:
+        """工具调用循环：模型要调工具就执行并回喂，直到它给出最终文本。
+
+        send_message 是终止工具：模型调用它就表示这一轮回复已经发出，循环立即结束，
+        同轮里的其它工具调用不再执行。参数不合法时回喂错误，让模型在轮数上限内重试。
+        """
         rounds = 0
         while True:
             result = await self._llm.chat_with_tools(messages, tools)
             if not result.tool_calls:
-                return result.content
+                return result.content, ()
+            segments = self._take_segments(result.tool_calls)
+            if segments:
+                return "\n".join(segments), segments
             rounds += 1
             if rounds > self._max_tool_rounds:
                 logger.warning("工具调用超过 %d 轮，终止循环", self._max_tool_rounds)
-                return result.content or "（工具调用次数过多，先歇一下。）"
+                return result.content or "（工具调用次数过多，先歇一下。）", ()
             messages.append(
                 {
                     "role": "assistant",
@@ -222,10 +275,15 @@ class DecisionEngine:
                 }
             )
             for call in result.tool_calls:
-                output = await self._tool_runner(call, anchor)  # type: ignore[misc]
-                output = self._clip_tool_output(output)
-                if self._tool_output_filter is not None:
-                    output = self._tool_output_filter(output, anchor)
+                if call.name == SEND_MESSAGE_TOOL_NAME:
+                    output = "send_message 的 messages 不能为空：请传至少一条非空字符串。"
+                elif self._tool_runner is None:
+                    output = f"工具 {call.name} 当前不可用。"
+                else:
+                    output = await self._tool_runner(call, anchor)
+                    output = self._clip_tool_output(output)
+                    if self._tool_output_filter is not None:
+                        output = self._tool_output_filter(output, anchor)
                 messages.append(
                     {
                         "role": "tool",

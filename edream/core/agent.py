@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Awaitable, Callable
+from dataclasses import replace
+from typing import Any, Awaitable, Callable, Sequence
 
 from edream.config import AppConfig
 from edream.core.agent_delivery import AgentDeliveryMixin
@@ -19,6 +20,7 @@ from edream.core.events import AttentionQueue, MessageEvent
 from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef, mask_identifiers
 from edream.core.proactive import ProactiveEngine, ProactiveSession
 from edream.core.relation import RelationEngine, RelationScorer
+from edream.core.segments import send_segments
 from edream.core.tool_router import ToolRouter
 from edream.emotion.engine import EmotionEngine, LLMEmotionFallback
 from edream.llm import LLMProvider, Message
@@ -72,6 +74,8 @@ class AgentCore(AgentDeliveryMixin):
             llm=llm,
             system_prompt=self._build_system_prompt(),
             emotion_engine=emotion_engine,
+            segmented_reply=config.reply.segmented,
+            max_segments=config.reply.max_segments,
         )
         self.conversation_store = ConversationStore(config.core.short_term_window)
         self.conversation_store.bind_config(config.conversation)
@@ -135,6 +139,11 @@ class AgentCore(AgentDeliveryMixin):
         keys = set(reloaded)
         if any(key.startswith("persona.") for key in keys):
             self.set_persona_prompt(self._config.persona.prompt)
+        if any(key.startswith("reply.") for key in keys):
+            self.decision_engine.set_reply_options(
+                segmented=self._config.reply.segmented,
+                max_segments=self._config.reply.max_segments,
+            )
         if any(key.startswith("emotion.") for key in keys):
             if self._config.emotion.enabled:
                 fallback = (
@@ -276,7 +285,7 @@ class AgentCore(AgentDeliveryMixin):
             )
         if decision.action == "reply" and decision.reply and events:
             for event in events:
-                if await self._dispatch_reply(event, decision.reply):
+                if await self._dispatch_segments(event, decision.messages()):
                     self.conversation_store.append_pair(LEGACY_KEY, event.content, decision.reply)
                     await self._remember_long_term(event, decision.reply)
         return decision if events else None
@@ -297,25 +306,32 @@ class AgentCore(AgentDeliveryMixin):
         )
         if decision.action != "reply" or not decision.reply:
             return decision
+        segments = decision.messages()
         reply = decision.reply
         if others:
             tier = self.relation_engine.get(events[0].user_id).tier if self.relation_engine else "familiar"
-            sanitized = await self.privacy.sanitize(
-                reply,
-                SourceMemoryRef(
-                    recipient=RecipientRef(events[0].user_id, events[0].sender_name),
-                    hits=others,
-                    tier=tier,
-                    disclose_private_memory=self._config.relation.disclose_private_memory,
-                ),
+            ref = SourceMemoryRef(
+                recipient=RecipientRef(events[0].user_id, events[0].sender_name),
+                hits=others,
+                tier=tier,
+                disclose_private_memory=self._config.relation.disclose_private_memory,
             )
-            if sanitized is None:
-                return decision  # 整条丢弃：不发送、不写历史，但保留本轮决策结果
-            reply = sanitized
+            cleaned: list[str] = []
+            for segment in segments:
+                sanitized = await self.privacy.sanitize(segment, ref)
+                if sanitized is None:
+                    return decision  # 整条丢弃：不发送、不写历史，但保留本轮决策结果
+                if sanitized.strip():
+                    cleaned.append(sanitized)
+            if not cleaned:
+                return decision
+            segments = tuple(cleaned)
+            reply = "\n".join(segments)
+            decision = replace(decision, reply=reply, segments=segments)
         anchor = min(events, key=lambda event: (event.timestamp, event.event_id))
         if key.startswith("group:") and len(key.split(":")) == 2:  # 共享群会话
             self._discard_extra_targets(events, anchor)
-        if not await self._dispatch_reply(anchor, reply):
+        if not await self._dispatch_segments(anchor, segments):
             return decision  # 未送达不写记忆；决策结果仍按 M0-M2 语义返回
         self.conversation_store.append_pair(
             key, "\n".join(event.content for event in events), reply
@@ -375,6 +391,20 @@ class AgentCore(AgentDeliveryMixin):
             return False
         await handler(event, reply)
         return True
+
+    async def _dispatch_segments(self, event: MessageEvent, segments: Sequence[str]) -> bool:
+        """分段回复：段与段之间按上一段字数停顿；单条走原路径，不引入等待。"""
+        if not segments:
+            return False
+        if len(segments) == 1:
+            return await self._dispatch_reply(event, segments[0])
+        return await send_segments(
+            self._dispatch_reply,
+            event,
+            segments,
+            base=self._config.reply.segment_delay,
+            cap=self._config.reply.segment_delay_max,
+        )
 
     async def deliver_reply(
         self, event: MessageEvent, reply: str, *, remember: bool = True

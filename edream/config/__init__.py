@@ -15,6 +15,7 @@ from edream.config.loader import (
     PersonaConfig,
     QQOfficialConfig,
     QQOneBotConfig,
+    ReplyConfig,
     WebUIConfig,
 )
 from edream.config.m3 import (
@@ -43,6 +44,7 @@ __all__ = [
     "QQOfficialConfig",
     "QQOneBotConfig",
     "RelationConfig",
+    "ReplyConfig",
     "RuntimeApplyResult",
     "WebUIConfig",
     "dump_config_toml",

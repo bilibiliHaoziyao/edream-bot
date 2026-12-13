@@ -16,6 +16,7 @@ from edream.config.m3 import (
     RelationConfig,
     _require_int,
 )
+from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
@@ -60,15 +61,37 @@ class CoreConfig:
 
 
 @dataclass
+class ReplyConfig:
+    """回复出站配置：分段回复与发送节奏。
+
+    segmented:
+        是否给模型 send_message 工具，让它把一次回复拆成多条依次发送。
+    segment_delay / segment_delay_max:
+        段与段之间的停顿（秒）：按上一段字数从 segment_delay 线性增长到
+        segment_delay_max；两者相等即为固定间隔，都为 0 即立即连发。
+    max_segments:
+        单轮最多发几条，超出的内容并入最后一条（防止刷屏）。
+    """
+
+    segmented: bool = True
+    segment_delay: float = 0.6
+    segment_delay_max: float = 1.5
+    max_segments: int = 6
+
+    def validate(self) -> None:
+        if self.segment_delay < 0:
+            raise ValueError("reply.segment_delay 不能为负数")
+        if self.segment_delay_max < self.segment_delay:
+            raise ValueError("reply.segment_delay_max 不能小于 reply.segment_delay")
+        _require_int(self.max_segments, "reply.max_segments", 1)
+
+
+@dataclass
 class PersonaConfig:
     """人格设定（自我进化的起点，后续由反思任务动态更新）。"""
 
     name: str = "忆梦"
-    prompt: str = (
-        "你是忆梦（EDream），一个 24 小时在线、有温度的 AI 陪伴伙伴。"
-        "你懂得倾听与关怀，会主动关心对方，语气自然、真诚、不刻意讨好。"
-        "你拥有长期记忆，记得与对方共同经历的事。"
-    )
+    prompt: str = DEFAULT_PERSONA_PROMPT
 
 
 @dataclass
@@ -304,6 +327,7 @@ class AppConfig:
 
     llm: LLMConfig = field(default_factory=LLMConfig)
     core: CoreConfig = field(default_factory=CoreConfig)
+    reply: ReplyConfig = field(default_factory=ReplyConfig)
     persona: PersonaConfig = field(default_factory=PersonaConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     emotion: EmotionConfig = field(default_factory=EmotionConfig)
@@ -323,6 +347,8 @@ class AppConfig:
             cfg.llm = LLMConfig(**data["llm"])
         if "core" in data:
             cfg.core = CoreConfig(**data["core"])
+        if "reply" in data:
+            cfg.reply = ReplyConfig(**data["reply"])
         if "persona" in data:
             cfg.persona = PersonaConfig(**data["persona"])
         if "memory" in data:
@@ -394,6 +420,7 @@ class AppConfig:
             raise ValueError("core.heartbeat_interval 必须大于 0")
         if self.core.attention_queue_maxsize <= 0:
             raise ValueError("core.attention_queue_maxsize 必须大于 0")
+        self.reply.validate()
         self.memory.validate()
         self.emotion.validate()
         self.adapters.validate()

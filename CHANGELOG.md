@@ -6,6 +6,21 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-13
+
+### Added（分段回复：模型自己决定要不要一次说完）
+
+- **分段回复**：决策引擎给模型内置 `send_message` 工具（`messages` 数组，一条一段）。模型调用它就表示这一轮回复已经发出，工具循环立即结束、同轮其它工具不再执行；不调用就是整条回复。不支持 function calling 的 provider 看不到工具，自动退回整条回复。
+- **发送节奏**：`edream/core/segments.py` 按上一段字数算停顿——从 `reply.segment_delay`（默认 0.6s）线性增长到 `reply.segment_delay_max`（默认 1.5s），两者都设 0 即立即连发；逐条投递，中途失败即停。
+- **配置**：`[reply]` 新节——`segmented`（默认 true）、`segment_delay`、`segment_delay_max`、`max_segments`（默认 6，超出并入最后一条防刷屏）；全部支持热更，WebUI 配置页新增「回复出站」分组。
+- **WebUI 对话页**：`/api/chat` 响应新增 `messages` 数组（`reply` 保留），前端按数组逐条渲染气泡。
+
+### Changed（默认人格）
+
+- **`persona.prompt` 出厂值换成「忆梦 · 群友腔」**（`edream/config/persona_default.py`）：短句、一句一条、直接、嘴硬、爱玩梗；公告腔用于真发广告 / 真做宣传，不是玩梗；被问是不是 AI 时搪塞过去、不承认。风格学自真实群友「耗子药｜贺新春」的 6474 条本人消息，只提炼说话方式，不含任何真实个人信息。
+- **跨用户记忆脱敏逐段执行**：分段后每段都是一条独立消息，脱敏按段进行并把结果同步回决策对象，避免控制台路径拿到未脱敏文本。
+- **契约**：`GET /api/config` 新增 `reply` 节（契约测试同步更新）。
+
 ## [0.3.1] - 2026-12-13
 
 ### Changed（设置页重做：WebUI 与启动器都改成能直接读懂的表单）

@@ -169,7 +169,7 @@ async def test_get_response_keys_unchanged(tmp_path):
     async with make_client_for(app) as client:
         body = (await client.get("/api/config")).json()
         assert set(body.keys()) == {
-            "llm", "core", "persona", "memory", "emotion",
+            "llm", "core", "reply", "persona", "memory", "emotion",
             "adapters", "feed", "agent", "mcp", "webui",
             "conversation", "relation", "proactive",
         }

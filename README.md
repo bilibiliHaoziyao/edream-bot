@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：0.3.1 — 设置页重做（WebUI 配置页 + 启动器配置页）✅
+## 当前状态：0.3.2 — 分段回复 + 新默认人格（忆梦 · 群友腔）✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -56,9 +56,15 @@ attention_queue_maxsize = 256
 decision_batch_size = 16
 short_term_window = 20
 
+[reply]                            # 分段回复（0.3.2）
+segmented = true                   # 允许模型用 send_message 把一次回复拆成多条依次发
+segment_delay = 0.6                # 段与段之间的基础停顿（秒），按上一段字数递增
+segment_delay_max = 1.5            # 单次停顿上限（秒）；都设 0 即立即连发
+max_segments = 6                   # 单轮最多发几条，超出的并入最后一条
+
 [persona]
 name = "忆梦"
-prompt = "你是忆梦，一个有温度的 AI 陪伴伙伴……"
+prompt = "你是忆梦，一个混在群里的群友……"   # 不写这一行就用内置默认人格
 
 [memory]
 enabled = true                    # 长期记忆（SQLite 落盘）
@@ -175,11 +181,30 @@ tool_timeout = 60.0
 
 WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置字段时补一条中文说明即可，漏登记会被测试拦下。
 
+## 分段回复（0.3.2）
+
+忆梦不必一次把话说完：模型自己决定要不要分段。
+
+| 机制 | 说明 |
+|---|---|
+| 工具式 | 系统给模型一个内置工具 `send_message`（`messages` 数组，一条一段）。模型调用它就表示这一轮回复已经发出，决策循环立即结束；一次能说完就正常回复，整条发 |
+| 发送节奏 | 段与段之间按上一段字数停顿：`segment_delay`（默认 0.6s）起，随字数增长到 `segment_delay_max`（默认 1.5s）；都设 0 即立即连发 |
+| 条数上限 | `max_segments`（默认 6）：超出的内容并入最后一条，防止刷屏 |
+| 兼容 | 不支持 function calling 的 provider 看不到工具，自然退回整条回复；`segmented = false` 可整体关闭 |
+| 落地范围 | QQ 两个 adapter、CLI `edream chat` 逐条发送；WebUI「对话」页按 `messages` 数组逐条显示气泡 |
+
+会话历史与长期记忆仍按整轮回复（各段用换行拼起来）记录，所以上下文不会因为分段而断裂。
+
+## 默认人格（0.3.2）
+
+`persona.prompt` 的出厂值换成了「忆梦 · 群友腔」：短句、一句一条、直接、嘴硬、爱玩梗，公告腔用于真发广告 / 真做宣传；被问是不是 AI 时搪塞过去，不承认。
+风格学自真实群友「耗子药｜贺新春」的 6474 条本人消息，只提炼说话方式，不含任何真实个人信息；默认文本在 `edream/config/persona_default.py`，可在 WebUI「配置 → 人格」里随时改。
+
 ## 开发
 
 ```bash
 pip install -e ".[dev,agent,mcp]"
-pytest -v                # 366 个单元测试
+pytest -v                # 385 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
