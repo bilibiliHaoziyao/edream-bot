@@ -32,6 +32,17 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
 ]
+# Agent 文档助手：docx / xlsx / pdf 的生成与读取
+agent = [
+    "python-docx>=1.1",
+    "openpyxl>=3.1",
+    "reportlab>=4.0",
+    "pypdf>=4.0",
+]
+# MCP 客户端（只做客户端）
+mcp = [
+    "mcp>=1.2",
+]
 
 [project.scripts]
 edream = "edream.cli.main:main"

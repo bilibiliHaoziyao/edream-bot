@@ -19,6 +19,10 @@ def _fmt(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list):
         return "[" + ", ".join(_fmt(item) for item in value) + "]"
+    if isinstance(value, dict):
+        # 数组里的对象（如 mcp.servers）写成内联表，避免为每个元素开一张子表
+        items = ", ".join(f"{key} = {_fmt(item)}" for key, item in value.items() if item is not None)
+        return "{ " + items + " }" if items else "{}"
     raise TypeError(f"不支持的 TOML 值类型: {type(value).__name__}")
 
 

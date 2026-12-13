@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import signal
+from typing import Any
 
 import uvicorn
 
@@ -13,9 +14,12 @@ from edream import __version__
 from edream.adapters.base import QQAdapter
 from edream.adapters.official import QQOfficialAdapter
 from edream.adapters.onebot import OneBotAdapter
+from edream.agent_tools import AgentToolset
 from edream.config import AppConfig
 from edream.core.agent import AgentCore
+from edream.core.tool_router import ToolRouter
 from edream.llm import create_provider
+from edream.mcp import MCPManager
 from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
 from edream.plugins import PluginHost, PluginManager, default_plugins_dir
@@ -68,7 +72,20 @@ async def run_start(args: argparse.Namespace) -> int:
     manager = PluginManager(host, host.plugins_dir)
     manager.register_builtin(builtin_plugins.MANIFEST, builtin_plugins.setup)
     await manager.load_all()
-    agent.attach_plugin_manager(manager)
+
+    # 工具来源：插件工具 + Agent 内置工具（默认关闭）+ MCP 工具（默认关闭）
+    tool_sources: list[Any] = [manager]
+    agent_toolset: AgentToolset | None = None
+    if config.agent.enabled:
+        agent_toolset = AgentToolset(config.agent)
+        agent.attach_agent_toolset(agent_toolset)
+        tool_sources.append(agent_toolset)
+    mcp_manager: MCPManager | None = None
+    if config.mcp.enabled:
+        mcp_manager = MCPManager(config.mcp)
+        await mcp_manager.start()
+        tool_sources.append(mcp_manager)
+    agent.attach_tool_router(ToolRouter(tool_sources))
     plugins = manager.legacy_plugins()
 
     webui_server: uvicorn.Server | None = None
@@ -109,6 +126,24 @@ async def run_start(args: argparse.Namespace) -> int:
     )
     for item in failed:
         print(f"  插件 {item['name']} 加载失败: {item['error']}", flush=True)
+    if agent_toolset is not None:
+        print(
+            f"Agent 文档助手: 已启用（工作区 {agent_toolset.workspace.root}，"
+            f"写入{'允许' if config.agent.allow_write else '禁止'}）"
+        )
+    else:
+        print("Agent 文档助手: 未启用（在 edream.toml 的 [agent] 中设置 enabled = true）")
+    if mcp_manager is not None:
+        for state in mcp_manager.status():
+            detail = f"，工具 {state['tools']} 个" if state["connected"] else ""
+            failure = f"  ⚠ {state['error']}" if state["error"] else ""
+            print(
+                f"MCP: {state['name']} [{state['transport']}] "
+                f"{'已连接' if state['connected'] else '未连接'}{detail}{failure}",
+                flush=True,
+            )
+    else:
+        print("MCP: 未启用（在 edream.toml 的 [mcp] 中设置 enabled = true）")
     if config.webui.enabled:
         print(f"WebUI: http://{config.webui.host}:{config.webui.port}/webui（API 挂在 /api）")
 
@@ -148,6 +183,8 @@ async def run_start(args: argparse.Namespace) -> int:
             except Exception:  # noqa: BLE001 — 退出阶段逐个清理
                 logger.exception("WebUI 服务停止异常")
         await manager.stop()
+        if mcp_manager is not None:
+            await mcp_manager.stop()
         for adapter in adapters:
             try:
                 await adapter.stop()

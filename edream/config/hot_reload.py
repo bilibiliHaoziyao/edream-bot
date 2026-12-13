@@ -93,7 +93,13 @@ def _diff_config(old: "AppConfig", new: "AppConfig") -> list[tuple[str, Any]]:
 
 
 def _is_restart_field(path: str) -> bool:
-    return path.startswith("adapters.") or path in _RESTART_REQUIRED_FIELDS
+    # agent.* / mcp.* 的工具集在启动时装配，热更改了也不会在本次运行生效
+    return (
+        path.startswith("adapters.")
+        or path.startswith("agent.")
+        or path.startswith("mcp.")
+        or path in _RESTART_REQUIRED_FIELDS
+    )
 
 
 def _apply_hot_field(config: "AppConfig", path: str, value: Any) -> None:

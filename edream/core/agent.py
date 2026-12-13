@@ -19,6 +19,7 @@ from edream.core.events import AttentionQueue, MessageEvent
 from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef, mask_identifiers
 from edream.core.proactive import ProactiveEngine, ProactiveSession
 from edream.core.relation import RelationEngine, RelationScorer
+from edream.core.tool_router import ToolRouter
 from edream.emotion.engine import EmotionEngine, LLMEmotionFallback
 from edream.llm import LLMProvider, Message
 from edream.memory.embedder import HashingEmbedder, OpenAIEmbedder
@@ -61,6 +62,8 @@ class AgentCore(AgentDeliveryMixin):
         self._config = config
         self._llm = llm
         self.queue = AttentionQueue(maxsize=config.core.attention_queue_maxsize)
+        self._plugins: Any | None = None
+        self._agent_toolset: Any | None = None
         emotion_engine: EmotionEngine | None = None
         if config.emotion.enabled:
             fallback = LLMEmotionFallback(llm) if config.emotion.llm_fallback else None
@@ -79,7 +82,6 @@ class AgentCore(AgentDeliveryMixin):
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
         self.persona_store = persona_store
-        self._plugins: Any | None = None
 
         self.relation_engine: RelationEngine | None = None
         self.relation_scorer: RelationScorer | None = None
@@ -117,7 +119,9 @@ class AgentCore(AgentDeliveryMixin):
 
     def _build_system_prompt(self) -> str:
         persona = self._config.persona
-        return f"{persona.prompt}\n你现在的名字是「{persona.name}」。"
+        prompt = f"{persona.prompt}\n你现在的名字是「{persona.name}」。"
+        directive = self._agent_directive()
+        return f"{prompt}\n{directive}" if directive else prompt
 
     def set_persona_prompt(self, prompt: str) -> None:
         self._config.persona.prompt = prompt
@@ -159,9 +163,38 @@ class AgentCore(AgentDeliveryMixin):
     def attach_plugin_manager(self, manager: Any) -> None:
         """接入插件管理器：工具进决策引擎，指令与钩子由心跳路径驱动。"""
         self._plugins = manager
-        self.decision_engine.set_tool_source(manager.tool_schemas, manager.run_tool_call)
+        self.attach_tool_router(ToolRouter([manager]))
+
+    def attach_tool_router(self, router: Any) -> None:
+        """接入工具路由：插件工具 + Agent 内置工具 + MCP 工具合并后给模型。"""
+        self.decision_engine.set_tool_source(router.tool_schemas, router.run_tool_call)
         self.decision_engine.set_tool_output_policy(
             self._filter_tool_output, self._config.core.max_tool_output_chars
+        )
+        if self._config.agent.enabled:
+            self.decision_engine.set_max_tool_rounds(self._config.agent.max_tool_rounds)
+
+    def attach_agent_toolset(self, toolset: Any) -> None:
+        """接入 Agent 内置工具集，并把工作区说明写进 system prompt。"""
+        self._agent_toolset = toolset
+        self.set_persona_prompt(self._config.persona.prompt)
+
+    def _agent_directive(self) -> str:
+        if not self._config.agent.enabled or self._agent_toolset is None:
+            return ""
+        workspace = self._agent_toolset.workspace
+        write_hint = (
+            "可用 workspace_write、doc_create_docx、doc_create_xlsx、doc_create_pdf 生成文件。"
+            if self._config.agent.allow_write
+            else "当前禁止写入，只能读取与搜索。"
+        )
+        return (
+            "你具备文档处理能力：所有文件都放在专属工作区 "
+            f"{workspace.root} 内，只能用工作区内的相对路径，不能访问其他位置。"
+            "需要查看现有文件用 workspace_list / workspace_read / workspace_search，"
+            "读 Office 文档用 doc_read_docx / doc_read_xlsx / doc_read_pdf。"
+            f"{write_hint}"
+            "完成文件操作后，用一两句话告诉对方文件位置与内容要点。"
         )
 
     def _filter_tool_output(self, text: str, event: MessageEvent) -> str:

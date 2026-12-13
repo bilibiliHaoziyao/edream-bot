@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,7 @@ from edream.config.m3 import (
 )
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
+_MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 
 @dataclass
@@ -181,6 +183,91 @@ class FeedConfig:
 
 
 @dataclass
+class AgentConfig:
+    """Agent 文档助手配置（默认关闭）。
+
+    开启后模型可调用内置工具读写沙箱工作区内的文件，并生成 / 读取
+    docx、xlsx、pdf 文档。所有路径都限制在 workspace 内，越界一律拒绝。
+    Office 与 PDF 依赖是可选项：``pip install "edream[agent]"``。
+    """
+
+    enabled: bool = False
+    workspace: str = "~/.edream/workspace"
+    allow_write: bool = True
+    max_tool_rounds: int = 8
+    max_read_chars: int = 8000
+    max_file_bytes: int = 8 * 1024 * 1024
+    max_list_entries: int = 200
+
+    def validate(self) -> None:
+        if not self.workspace.strip():
+            raise ValueError("agent.workspace 不能为空")
+        if self.max_tool_rounds < 1:
+            raise ValueError("agent.max_tool_rounds 必须大于 0")
+        if self.max_read_chars <= 0:
+            raise ValueError("agent.max_read_chars 必须大于 0")
+        if self.max_file_bytes <= 0:
+            raise ValueError("agent.max_file_bytes 必须大于 0")
+        if self.max_list_entries <= 0:
+            raise ValueError("agent.max_list_entries 必须大于 0")
+
+
+@dataclass
+class MCPServerConfig:
+    """单个 MCP server 的连接配置。
+
+    transport:
+        - ``stdio``: 以子进程启动 ``command``（附带 args / env）
+        - ``sse``  : 连接 HTTP-SSE 端点 ``url``
+        - ``http`` : 连接 Streamable HTTP 端点 ``url``
+    """
+
+    name: str = ""
+    enabled: bool = True
+    transport: str = "stdio"
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    url: str = ""
+    timeout: float = 30.0
+
+    def validate(self) -> None:
+        if not _MCP_NAME_RE.match(self.name):
+            raise ValueError(
+                f"mcp.servers 的 name {self.name!r} 不合法：只允许字母、数字、下划线、连字符"
+            )
+        if self.transport not in ("stdio", "sse", "http"):
+            raise ValueError(
+                f"mcp.servers[{self.name}].transport 不支持 {self.transport!r}，可选: stdio / sse / http"
+            )
+        if self.enabled:
+            if self.transport == "stdio" and not self.command.strip():
+                raise ValueError(f"mcp.servers[{self.name}] 使用 stdio 时必须配置 command")
+            if self.transport != "stdio" and not self.url.strip():
+                raise ValueError(f"mcp.servers[{self.name}] 使用 {self.transport} 时必须配置 url")
+        if self.timeout <= 0:
+            raise ValueError(f"mcp.servers[{self.name}].timeout 必须大于 0")
+
+
+@dataclass
+class MCPConfig:
+    """MCP 客户端配置（默认关闭）：只做客户端，把 server 的工具暴露给模型。"""
+
+    enabled: bool = False
+    servers: list[MCPServerConfig] = field(default_factory=list)
+    tool_timeout: float = 60.0
+
+    def validate(self) -> None:
+        if self.tool_timeout <= 0:
+            raise ValueError("mcp.tool_timeout 必须大于 0")
+        names = [server.name for server in self.servers]
+        if len(set(names)) != len(names):
+            raise ValueError("mcp.servers 的 name 不能重复")
+        for server in self.servers:
+            server.validate()
+
+
+@dataclass
 class WebUIConfig:
     """WebUI 服务配置（默认关闭；默认仅绑定本机回环地址）。
 
@@ -222,6 +309,8 @@ class AppConfig:
     emotion: EmotionConfig = field(default_factory=EmotionConfig)
     adapters: AdaptersConfig = field(default_factory=AdaptersConfig)
     feed: FeedConfig = field(default_factory=FeedConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
+    mcp: MCPConfig = field(default_factory=MCPConfig)
     webui: WebUIConfig = field(default_factory=WebUIConfig)
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
     relation: RelationConfig = field(default_factory=RelationConfig)
@@ -248,6 +337,18 @@ class AppConfig:
             )
         if "feed" in data:
             cfg.feed = FeedConfig(**data["feed"])
+        if "agent" in data:
+            cfg.agent = AgentConfig(**data["agent"])
+        if "mcp" in data:
+            raw = data["mcp"]
+            servers = [
+                MCPServerConfig(**item)
+                for item in (raw.get("servers") or [])
+                if isinstance(item, dict)
+            ]
+            cfg.mcp = MCPConfig(
+                **{k: v for k, v in raw.items() if k != "servers"}, servers=servers
+            )
         if "webui" in data:
             cfg.webui = WebUIConfig(**data["webui"])
         if "conversation" in data:
@@ -297,6 +398,8 @@ class AppConfig:
         self.emotion.validate()
         self.adapters.validate()
         self.feed.validate()
+        self.agent.validate()
+        self.mcp.validate()
         self.webui.validate()
         self.conversation.validate()
         self.relation.validate()

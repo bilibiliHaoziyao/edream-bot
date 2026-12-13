@@ -85,6 +85,10 @@ class DecisionEngine:
         self._tool_output_filter = output_filter
         self._max_tool_output_chars = max_chars
 
+    def set_max_tool_rounds(self, rounds: int) -> None:
+        """单次决策最多允许多少轮工具调用（Agent 文档任务需要比默认 3 轮更多）。"""
+        self._max_tool_rounds = max(1, int(rounds))
+
     def _clip_tool_output(self, text: str) -> str:
         limit = self._max_tool_output_chars
         if limit <= 0 or len(text) <= limit:

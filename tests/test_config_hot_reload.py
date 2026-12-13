@@ -170,9 +170,28 @@ async def test_get_response_keys_unchanged(tmp_path):
         body = (await client.get("/api/config")).json()
         assert set(body.keys()) == {
             "llm", "core", "persona", "memory", "emotion",
-            "adapters", "feed", "webui", "conversation", "relation", "proactive",
+            "adapters", "feed", "agent", "mcp", "webui",
+            "conversation", "relation", "proactive",
         }
         assert "saved" not in body
+
+
+async def test_agent_and_mcp_sections_require_restart(tmp_path):
+    """工具集在启动时装配：改 agent / mcp 只落盘，不热更。"""
+    agent = make_agent(tmp_path)
+    config_file = tmp_path / "edream.toml"
+    app = create_webui_app(agent, agent._config, config_path=config_file)
+    async with make_client_for(app) as client:
+        resp = await client.put(
+            "/api/config", json={"agent": {"enabled": True}, "mcp": {"enabled": True}}
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["reloaded"] == []
+        assert body["restart_required"] == ["agent.enabled", "mcp.enabled"]
+        assert agent._config.agent.enabled is False  # 内存对象未被热更
+    data = tomllib.loads(config_file.read_text(encoding="utf-8"))
+    assert data["agent"]["enabled"] is True
 
 
 async def test_put_invalid_patch_returns_400_and_keeps_memory(tmp_path):
