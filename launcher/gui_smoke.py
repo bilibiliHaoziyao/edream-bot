@@ -22,6 +22,15 @@ def main() -> int:
 
     from edream.config.loader import MCPServerConfig
     from launcher.core.config_editor import default_view
+    from launcher.gui import style
+    from launcher.gui.ba import (
+        BaCheckBox,
+        BottomNav,
+        EntryCard,
+        SectionTitle,
+        SkewButton,
+        brand_logo_pixmap,
+    )
     from launcher.gui.main_window import MainWindow
     from launcher.gui.widgets import ConfigForm, LogView, StatusCard
 
@@ -30,6 +39,27 @@ def main() -> int:
     # 逐个构造可复用组件（覆盖 compact / 完整两种日志视图）。
     StatusCard()
     form = ConfigForm()
+
+    # BA 自绘部件：四种按钮底色与危险态、斜面标题、入口卡、底部图标栏、勾选框、主标题标志。
+    for fill in (style.BTN_CYAN, style.BTN_PALE, style.BTN_WHITE, style.BTN_YELLOW):
+        SkewButton("按钮", fill=fill)
+    SkewButton("删除", fill=style.BTN_WHITE, danger=True)
+    SectionTitle("控制台")
+    EntryCard()
+    nav = BottomNav()
+    for text, icon_name in (
+        ("控制台", "console"),
+        ("配置", "config"),
+        ("日志", "logs"),
+        ("核心", "core"),
+        ("关于", "about"),
+    ):
+        nav.add_item(text, icon_name, 0)
+    nav.finish()
+    nav.set_current(0)
+    BaCheckBox("勾选")
+    if brand_logo_pixmap("慕寒", "忆梦", 1).isNull():
+        raise AssertionError("brand logo should render")
     for kwargs in ({"tail_limit": 5}, {"compact": True, "with_controls": False, "tail_limit": 5}):
         view = LogView(**kwargs)
         view.set_lines(["line-1", "line-2"])
@@ -61,6 +91,13 @@ def main() -> int:
 
     # 复现崩溃路径：run_gui -> MainWindow.__init__ -> _build_ui -> _build_console_page。
     window = MainWindow()
+
+    # 逐页切换（含关于页，以及管理面板页隐藏顶栏/底栏），并走一遍状态消息与浮动提示。
+    for page in range(6):
+        window.show_page(page)
+    window.show_page(0)
+    window._set_status("smoke", error=True)
+    window._toast("smoke")
 
     # 核心页：刷新状态与读回设置（不触发联网下载）
     window._load_core_settings()

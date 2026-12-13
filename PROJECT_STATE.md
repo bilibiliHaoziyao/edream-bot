@@ -4,7 +4,17 @@
 
 ## 当前阶段
 
-**0.3.2 已实现并本地验证（385/385），待推送 main 与打 tag v0.3.2**。0.3.2 内容：分段回复（内置 `send_message` 工具 + 按字数停顿 + `[reply]` 配置节 + WebUI 对话页逐条气泡）与默认人格换成「忆梦 · 群友腔」（`edream/config/persona_default.py`）。0.3.1（设置页重做）已本地提交未推送。下一步：发 0.3.1 / 0.3.2；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+**0.4.0 已实现并本地验证（410/410），待推送 main 与打 tag v0.4.0**。0.4.0 内容：界面全面蔚蓝档案化（WebUI + 启动器）、平台接入热重载、启动器核心下载多源探测、默认人格换成角色卡原文、启动器「关于」页。下一步：发 0.4.0；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+
+## 已完成补充（0.4.0 蔚蓝档案化 + 热重载 + 角色卡，2026-12-13）
+
+- 用户诉求：软件内核心下载不是最新版本；平台接入适配改设置无需重启；人格直接用上传的角色卡（不删减）；参考 Tommhy0/ba-frontend-style 全面重构启动器与 WebUI 的 UI
+- **WebUI**：`edream/webui/ba/`（ba.css / ba-variants.css / 背景与贴图 / 导航图标 / 主标题标志生成器 / 未修改的 ba-click-fx 1.3.9）；`index.html` 改 BA 外壳 + 底部图标栏 + 现场绘制主标题标志 + 点击光效；`app.js` 模板类名整体映射到 BA 组件（路由高亮改 `aria-current`）；`style.css` 按 BA 令牌重写
+- **启动器**：新增 `launcher/gui/ba.py`（QPainter 自绘斜面按钮 / 标题牌 / 入口卡 / 顶栏 / 底部图标栏 / 背景 / 勾选框 / 主标题标志）；`style.py` 换 BA 色板与 QSS；`widgets.py` 配置页改分类设置外壳；`main_window.py` 改顶栏 + 底栏布局，新增「关于」页（B站 / GitHub）；`launcher.spec` 带入素材与 QtSvg；`gui_smoke.py` 覆盖新部件
+- **后端**：`AdapterSupervisor` + `hot_reload` 嵌套路径；启动器 `latest_tag` 多源探测；`persona_default.py` 换成角色卡全文
+- **修复**：反思任务旧上限 6000 字会截断角色卡 → 基础人格原样保留，建议只进「反思进化记录」区（上限 2000 字，丢最旧）
+- 验证：410/410 全绿；`node --check app.js`；offscreen GUI 冒烟通过并逐页截图核对；无头浏览器（Chromium 134）逐页截图核对 WebUI（1440 与 390 宽）、配置切分组 / 搜索 / 保存、点击光效挂载，控制台无错误
+- 待办：推送 main + 打 tag v0.4.0（CI 发 Release；Launcher Build 产出 `edream-launcher.exe` + `edream-core-win64.zip`）
 
 ## 已完成补充（0.3.2 分段回复 + 默认人格，2026-12-13）
 
@@ -141,7 +151,7 @@
 
 ## 约定备忘
 
-- WebUI 样式直接照搬 AstrBot（用户指定，防 AI 味）
+- WebUI 与启动器样式：0.4.0 起为蔚蓝档案风格（用户指定，参考 ba-frontend-style）；此前照搬 AstrBot
 - GPL-3.0 / CLI 构建 / 不出 debug 产物 / CI 成功发 Release 并自动清理失败 run
 - 拿不准必追问；未提及的惯例自行按既定习惯补全
 - **起草模式**：高性能模型只出方案不动项目，用户说"开工/开始实施"才切执行模式

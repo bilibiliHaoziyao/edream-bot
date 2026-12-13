@@ -2,62 +2,62 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>忆梦 · 管理面板</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>慕寒忆梦 · 管理面板</title>
+<link rel="stylesheet" href="ba/ba.css">
+<link rel="stylesheet" href="ba/ba-variants.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="app">
+<div class="ba-theme ba-shell ba-app-shell app" data-ba-effects="3">
 
-  <!-- 侧边栏 -->
-  <aside class="sidebar">
+  <!-- 顶栏：全程序唯一的主标题标志（现场绘制），右侧是后端连接状态 -->
+  <header class="ba-topbar app-topbar">
     <div class="brand">
-      <span class="brand-logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/></svg>
-      </span>
-      <div class="brand-text">
-        <b>忆梦</b>
-        <span>慕寒忆梦 · 管理面板</span>
-      </div>
+      <p class="ba-eyebrow">EDREAM · WEBUI</p>
+      <h1 class="ba-brand-title" id="brand-title" aria-label="慕寒忆梦">
+        <span class="brand-fallback" aria-hidden="true"><span class="brand-fallback__left">慕寒</span><span class="brand-fallback__right">忆梦</span></span>
+      </h1>
     </div>
-
-    <nav class="nav" id="nav" aria-label="主导航">
-      <a href="#/dashboard" data-route="dashboard">
-        <svg class="nav-icon" aria-hidden="true"><use href="#i-dashboard"/></svg><span>仪表盘</span>
-      </a>
-      <a href="#/chat" data-route="chat">
-        <svg class="nav-icon" aria-hidden="true"><use href="#i-chat"/></svg><span>对话</span>
-      </a>
-      <a href="#/config" data-route="config">
-        <svg class="nav-icon" aria-hidden="true"><use href="#i-config"/></svg><span>配置</span>
-      </a>
-      <a href="#/plugins" data-route="plugins">
-        <svg class="nav-icon" aria-hidden="true"><use href="#i-plugin"/></svg><span>插件</span>
-      </a>
-      <a href="#/logs" data-route="logs">
-        <svg class="nav-icon" aria-hidden="true"><use href="#i-logs"/></svg><span>日志</span>
-      </a>
-    </nav>
-
-    <div class="sidebar-footer">
-      <span id="conn-dot" class="conn-dot conn-offline" aria-hidden="true"></span>
-      <span id="conn-text">连接中…</span>
+    <div class="topbar-side">
+      <span class="conn"><i id="conn-dot" class="conn-dot conn-offline" aria-hidden="true"></i><span id="conn-text">连接中…</span></span>
+      <span class="topbar-hint">24 小时在线的 AI 陪伴伙伴</span>
     </div>
-  </aside>
+  </header>
 
-  <!-- 主内容区 -->
-  <div class="main">
-    <header class="topbar">
-      <h1 id="view-title">仪表盘</h1>
-      <div class="topbar-meta">
-        <span class="topbar-hint">24 小时在线的 AI 陪伴伙伴</span>
-      </div>
+  <div class="page">
+    <header class="page-head">
+      <h2 class="ba-section-title" id="view-title">仪表盘</h2>
     </header>
     <main class="view" id="view" aria-live="polite"></main>
   </div>
-</div>
 
-<div id="toast-host" class="toast-host" aria-live="assertive"></div>
+  <!-- 主功能导航：底部图标栏，路由高亮用 aria-current="page" -->
+  <nav class="ba-bottom-nav" id="nav" aria-label="主导航">
+    <a class="ba-bottom-nav__item" href="#/dashboard" data-route="dashboard">
+      <svg class="ba-bottom-nav__icon" aria-hidden="true"><use href="ba/icons/bottom-nav-icons.svg#nav-home"/></svg>
+      <span class="ba-bottom-nav__label">仪表盘</span>
+    </a>
+    <a class="ba-bottom-nav__item" href="#/chat" data-route="chat">
+      <svg class="ba-bottom-nav__icon" aria-hidden="true"><use href="ba/icons/bottom-nav-icons.svg#nav-messages"/></svg>
+      <span class="ba-bottom-nav__label">对话</span>
+    </a>
+    <a class="ba-bottom-nav__item" href="#/config" data-route="config">
+      <svg class="ba-bottom-nav__icon" aria-hidden="true"><use href="ba/icons/bottom-nav-icons.svg#nav-settings"/></svg>
+      <span class="ba-bottom-nav__label">配置</span>
+    </a>
+    <a class="ba-bottom-nav__item" href="#/plugins" data-route="plugins">
+      <svg class="ba-bottom-nav__icon" aria-hidden="true"><use href="ba/icons/bottom-nav-icons.svg#nav-resources"/></svg>
+      <span class="ba-bottom-nav__label">插件</span>
+    </a>
+    <a class="ba-bottom-nav__item" href="#/logs" data-route="logs">
+      <svg class="ba-bottom-nav__icon" aria-hidden="true"><use href="ba/icons/bottom-nav-icons.svg#nav-missions"/></svg>
+      <span class="ba-bottom-nav__label">日志</span>
+    </a>
+  </nav>
+
+  <div id="toast-host" class="toast-host" aria-live="assertive"></div>
+</div>
 
 <!-- 内联 SVG 图标（全站唯一图标来源，统一描边风格） -->
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
@@ -78,5 +78,21 @@
 </svg>
 
 <script src="app.js"></script>
+<!-- 主标题标志：用系统字体现场绘制，失败时保留文字标题 -->
+<script type="module">
+  import { generateLogo } from './ba/brand-logo/generator.js';
+  (async () => {
+    const title = document.getElementById('brand-title');
+    try {
+      const canvas = await generateLogo('慕寒', '忆梦', Math.min(3, Math.ceil(window.devicePixelRatio || 1)));
+      canvas.setAttribute('aria-hidden', 'true');
+      title.replaceChildren(canvas);
+    } catch (error) {
+      console.warn('主标题标志绘制失败，保留文字标题', error);
+    }
+  })();
+</script>
+<!-- 点击光效：未修改的 ba-click-fx 原版引擎（ES 模块，需 HTTP 访问） -->
+<script type="module" src="ba/ba-effects-upstream.js"></script>
 </body>
 </html>

@@ -24,8 +24,10 @@ if TYPE_CHECKING:  # 仅类型标注：memory 层不反向 import core
 
 logger = logging.getLogger("edream.memory")
 
-# 人格 prompt 累积上限（字符），防止无限增长
-MAX_PERSONA_PROMPT_LEN = 6000
+# 人格进化记录：反思建议追加在基础人格之后，累计上限（字符），超限丢最旧的建议。
+# 基础人格（用户写的角色卡）永远原样保留，不参与截断。
+MAX_PERSONA_NOTES_LEN = 2000
+_EVOLUTION_HEADER = "【反思进化记录】"
 
 _SYSTEM_PROMPT = (
     "你是记忆蒸馏器。根据给定的近期对话记忆，输出 JSON，格式：\n"
@@ -76,12 +78,31 @@ def sanitize_profile_patch(patch: object) -> dict:
 
 
 def build_next_persona_prompt(current: str | None, suggestion: str) -> str:
-    """把人格微调建议追加到现有 prompt 之后，超出上限时截断保头部。"""
-    base = (current or "").rstrip()
-    merged = f"{base}\n{suggestion.strip()}".strip() if base else suggestion.strip()
-    if len(merged) > MAX_PERSONA_PROMPT_LEN:
-        merged = merged[:MAX_PERSONA_PROMPT_LEN].rstrip()
-    return merged
+    """把人格微调建议追加到现有 prompt 之后；建议区超限时丢最旧的，基础人格原样保留。"""
+    note = suggestion.strip()
+    if not current:
+        return note
+    base, notes = _split_persona(current)
+    notes.append(note)
+    kept: list[str] = []
+    budget = MAX_PERSONA_NOTES_LEN
+    for item in reversed(notes):
+        if len(item) > budget:
+            break
+        budget -= len(item)
+        kept.append(item)
+    if not kept:  # 单条建议就超限时只保留它自己（截断）
+        kept.append(notes[-1][:MAX_PERSONA_NOTES_LEN])
+    kept.reverse()
+    return f"{base}\n{_EVOLUTION_HEADER}\n" + "\n".join(kept)
+
+
+def _split_persona(prompt: str) -> tuple[str, list[str]]:
+    """拆出基础人格与已累积的进化记录（没有记录时整体都是基础人格）。"""
+    base, marker, tail = prompt.partition(f"\n{_EVOLUTION_HEADER}\n")
+    if not marker:
+        return prompt, []
+    return base, [line.strip() for line in tail.splitlines() if line.strip()]
 
 
 class ReflectionTask:

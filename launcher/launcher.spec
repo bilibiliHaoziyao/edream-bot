@@ -5,8 +5,8 @@
     pyinstaller launcher/launcher.spec --noconfirm
 产物：dist/edream-launcher.exe（onefile，双击即用）
 
-启动器是空壳：只带 GUI（PySide6 + QtWebEngine）与 edream.config（读写 edream.toml
-用，纯标准库）。服务代码在「核心」页下载的 edream-core-win64.zip 里。
+启动器是空壳：只带 GUI（PySide6 + QtWebEngine + QtSvg）与 edream.config（读写
+edream.toml 用，纯标准库）。服务代码在「核心」页下载的 edream-core-win64.zip 里。
 """
 
 import os
@@ -23,17 +23,25 @@ _REPO_ROOT = os.path.dirname(_SPEC_DIR)
 qtweb_datas = collect_data_files("PySide6", subdir="QtWebEngine")
 qtweb_imports = collect_submodules("PySide6.QtWebEngineWidgets") + collect_submodules("PySide6.QtWebEngineCore")
 
+# 蔚蓝档案风格素材：与 WebUI 共用的 edream/webui/ba（背景、贴图、主标题标志的
+# 光环与交叉），以及底部图标栏用的独立 SVG（QtSvg 不支持外部 symbol 引用）。
+ba_datas = [
+    (os.path.join(_REPO_ROOT, "edream", "webui", "ba"), os.path.join("edream", "webui", "ba")),
+    (os.path.join(_SPEC_DIR, "gui", "assets", "nav"), os.path.join("launcher", "gui", "assets", "nav")),
+]
+
 block_cipher = None
 
 a = Analysis(
     [os.path.join(_SPEC_DIR, "main.py")],
     pathex=[_REPO_ROOT, _SPEC_DIR],
     binaries=[],
-    datas=qtweb_datas,
+    datas=qtweb_datas + ba_datas,
     hiddenimports=[
         "PySide6.QtCore",
         "PySide6.QtGui",
         "PySide6.QtWidgets",
+        "PySide6.QtSvg",
         "PySide6.QtWebEngineWidgets",
         "PySide6.QtWebEngineCore",
         "PySide6.QtNetwork",

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <linearGradient id="bnBlue" x2=".85" y2="1"><stop stop-color="#a2efff"/><stop offset="1" stop-color="#36b7ed"/></linearGradient>
+  <linearGradient id="bnCyan" x2=".9" y2="1"><stop stop-color="#e7fdff"/><stop offset=".55" stop-color="#8eeaff"/><stop offset="1" stop-color="#49c8f2"/></linearGradient>
+</defs>
+<symbol id="nav-home" viewBox="0 0 64 64">
+  <path d="M10 13h44v38H10z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M15 18h34v25H15z" fill="url(#bnBlue)"/>
+  <path d="M20 22h12v8H20zm16 0h8v8h-8zM20 34h8v5h-8zm12 0h14v5H32z" fill="#ffffff" opacity=".9"/>
+  <path d="M18 51h28M25 56h14" stroke="#467a99" stroke-width="3" stroke-linecap="round"/>
+</symbol>
+<symbol id="nav-missions" viewBox="0 0 64 64">
+  <path d="M14 10h36v46H14z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M25 7h14v8H25z" fill="white" stroke="#467a99" stroke-width="2"/>
+  <path d="M19 20h26v6H19z" fill="url(#bnBlue)" opacity=".9"/>
+  <path d="M20 32h8v8h-8zm0 12h8v8h-8z" fill="white" stroke="#467a99" stroke-width="2"/>
+  <path d="m21 35 2 2 4-4m-6 14 2 2 4-4" fill="none" stroke="#3bb9e6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33 34h13M33 38h9M33 46h13M33 50h9" stroke="#9bc7d8" stroke-width="2.4" stroke-linecap="round"/>
+</symbol>
+<symbol id="nav-resources" viewBox="0 0 64 64">
+  <path d="M9 24 32 12l23 12-23 12z" fill="url(#bnCyan)" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M9 24v14l23 12V38zM55 24v14L32 50V38z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M9 32 32 44l23-12" fill="none" stroke="#5ec8e8" stroke-width="2"/>
+  <path d="M18 29.5 32 36l14-6.5" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+</symbol>
+<symbol id="nav-messages" viewBox="0 0 64 64">
+  <path d="M10 14h44v30H32l-9 9v-9H10z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M15 19h34v20H15z" fill="url(#bnBlue)" opacity=".85"/>
+  <path d="M22 27h4v4h-4zm9 0h4v4h-4zm9 0h4v4h-4z" fill="#ffffff"/>
+  <path d="M15 19h34" stroke="#9ee6ff" stroke-width="2" stroke-linecap="round"/>
+</symbol>
+<symbol id="nav-settings" viewBox="0 0 64 64">
+  <path d="M9 14h46v36H9z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M16 24h32M16 32h32M16 40h32" stroke="#6d9db3" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M24 24v0" stroke="white"/>
+  <circle cx="24" cy="24" r="5" fill="url(#bnBlue)" stroke="#467a99" stroke-width="1.8"/>
+  <circle cx="40" cy="32" r="5" fill="url(#bnBlue)" stroke="#467a99" stroke-width="1.8"/>
+  <circle cx="30" cy="40" r="5" fill="url(#bnBlue)" stroke="#467a99" stroke-width="1.8"/>
+  <path d="M14 19h12M38 27h10M24 35h12" stroke="#42c0e8" stroke-width="2" stroke-linecap="round" opacity=".7"/>
+</symbol>
+<symbol id="nav-action" viewBox="0 0 64 64">
+  <circle cx="32" cy="32" r="24" fill="url(#bnCyan)" stroke="#ffffff" stroke-width="4"/>
+  <path d="M32 20v24M20 32h24" stroke="#2c6684" stroke-width="5" stroke-linecap="round"/>
+</symbol>
+<symbol id="nav-bell" viewBox="0 0 64 64">
+  <path d="M18 45V30a14 14 0 0 1 28 0v15l5 5H13z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M25 32a7 7 0 0 1 14 0v9H25z" fill="url(#bnBlue)" opacity=".8"/>
+  <path d="M27 54a5 5 0 0 0 10 0" fill="none" stroke="#467a99" stroke-width="3" stroke-linecap="round"/>
+</symbol>
+</svg>

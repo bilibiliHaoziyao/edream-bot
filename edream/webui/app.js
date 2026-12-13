@@ -1,7 +1,9 @@
 /* ============================================================
-   忆梦 · WebUI 管理面板逻辑
+   慕寒忆梦 · WebUI 管理面板逻辑
    原生 JS：hash 路由 + 五视图渲染 + fetch（相对路径，同源部署）
    API 契约以后端为准，错误统一 {"detail":"..."}
+   视觉层：蔚蓝档案风格组件（ba/ba.css + ba/ba-variants.css），
+   模板直接用 .ba-button / .ba-panel / .ba-input / .ba-options 等类名。
    ============================================================ */
 'use strict';
 
@@ -60,19 +62,19 @@ function toast(msg, kind = 'success') {
 /* ---------------- 状态块 ---------------- */
 
 function loadingBox(text = '加载中…') {
-  return `<div class="state"><div class="spinner" aria-hidden="true"></div><span>${esc(text)}</span></div>`;
+  return `<div class="state"><span class="ba-spinner" aria-hidden="true"></span><span>${esc(text)}</span></div>`;
 }
 
 function errorState(err, retryFn) {
-  const retry = retryFn ? `<button class="btn btn-sm" id="retry-btn">重试</button>` : '';
-  return `<div class="state state-error">${icon('i-alert')}
+  const retry = retryFn ? `<button class="ba-button ba-button--secondary ba-button--sm" id="retry-btn">重试</button>` : '';
+  return `<div class="state state-error">${icon('i-alert', 'state-icon')}
     <span>加载失败</span>
     <span class="state-detail">${esc(err && err.message ? err.message : String(err))}</span>
     ${retry}</div>`;
 }
 
 function emptyBox(text = '暂无数据') {
-  return `<div class="state"><span>${esc(text)}</span></div>`;
+  return `<div class="state state-empty"><span>${esc(text)}</span></div>`;
 }
 
 function bindRetry(root, fn) {
@@ -142,7 +144,7 @@ function kvTable(items) {
   if (!Array.isArray(items) || items.length === 0) return emptyBox();
   const rows = items.filter((it) => it && typeof it === 'object');
   if (rows.length === 0) {
-    return `<div class="card-body">${items.map((it) => `<div>${esc(it)}</div>`).join('')}</div>`;
+    return `<div class="panel-body">${items.map((it) => `<div>${esc(it)}</div>`).join('')}</div>`;
   }
   const keys = [];
   rows.forEach((r) => Object.keys(r).forEach((k) => { if (!keys.includes(k)) keys.push(k); }));
@@ -176,10 +178,15 @@ function route() {
   clearTimers();
   const name = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('?')[0];
   const r = ROUTES[name] || ROUTES.dashboard;
-  $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === name));
+  const current = ROUTES[name] ? name : 'dashboard';
+  $$('#nav a').forEach((a) => {
+    if (a.dataset.route === current) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
   $('#view-title').textContent = r.title;
   const view = $('#view');
   view.innerHTML = loadingBox();
+  window.scrollTo(0, 0);
   Promise.resolve(r.render(view)).catch((e) => {
     view.innerHTML = errorState(e, () => route());
     bindRetry(view, () => route());
@@ -229,7 +236,7 @@ function relationCardHTML(r) {
       <b class="metric-value">${numOrDash(value)}</b>
     </div>`;
   };
-  return `<div class="card relation-card">
+  return `<article class="ba-panel relation-card">
     <div class="relation-top">
       <span class="relation-user">${esc(r.user_id || '未知用户')}</span>
       ${tierBadge(r.tier, r.tier_label)}
@@ -237,7 +244,7 @@ function relationCardHTML(r) {
     <div class="relation-composite"><span>综合分</span><b>${numOrDash(r.score)}</b></div>
     ${bar('好感', r.affinity)}
     ${bar('信任', r.trust)}
-  </div>`;
+  </article>`;
 }
 
 function relationsSectionHTML(data) {
@@ -251,12 +258,12 @@ function relationsSectionHTML(data) {
       ? `<div class="grid-plugins">${items.map(relationCardHTML).join('')}</div>`
       : emptyBox('暂无关系数据');
   }
-  return `<div class="card" style="margin-top:16px">
-    <div class="card-head">${icon('i-user', 'card-icon')}<h2>关系分数</h2>
+  return `<section class="ba-panel panel">
+    <header class="panel-head">${icon('i-user', 'panel-icon')}<h3>关系分数</h3>
       <div class="head-side"><span class="badge badge-blue">好感 / 信任 / 综合</span></div>
-    </div>
-    <div class="card-body">${body}</div>
-  </div>`;
+    </header>
+    <div class="panel-body">${body}</div>
+  </section>`;
 }
 
 /* 主动状态：会话键 / 档位 / 静默时长 / 下次主动倒计时 / 无回应 / 免打扰 */
@@ -296,12 +303,12 @@ function proactiveSectionHTML(data) {
   }
   const enabledBadge = !failed && typeof data.enabled === 'boolean'
     ? `<span class="badge ${data.enabled ? 'badge-on' : 'badge-off'}">${data.enabled ? '已启用' : '未启用'}</span>` : '';
-  return `<div class="card">
-    <div class="card-head">${icon('i-zap', 'card-icon')}<h2>主动状态</h2>
+  return `<section class="ba-panel panel">
+    <header class="panel-head">${icon('i-zap', 'panel-icon')}<h3>主动状态</h3>
       <div class="head-side">${enabledBadge}</div>
-    </div>
-    <div class="${failed ? 'card-body' : 'card-body flush'}">${body}</div>
-  </div>`;
+    </header>
+    <div class="${failed ? 'panel-body' : 'panel-body flush'}">${body}</div>
+  </section>`;
 }
 
 function dashboardHTML(status, dash, relations, proactive) {
@@ -309,6 +316,8 @@ function dashboardHTML(status, dash, relations, proactive) {
   const queue = Array.isArray(dash.attention_queue) ? dash.attention_queue : [];
   const emotions = Array.isArray(dash.recent_emotions) ? dash.recent_emotions : [];
   const mem = dash.memory || {};
+  const version = status.version || '—';
+  const persona = status.persona_name || '—';
 
   const adapterRows = adapters.length
     ? `<div class="table-wrap"><table><thead><tr><th>适配器</th><th>启用</th><th>连接</th></tr></thead><tbody>${
@@ -320,7 +329,7 @@ function dashboardHTML(status, dash, relations, proactive) {
     : emptyBox('暂无适配器');
 
   const emotionList = emotions.length
-    ? `<div class="card-body flush"><div class="table-wrap"><table><thead><tr><th>时间</th><th>情绪</th><th>详情</th></tr></thead><tbody>${
+    ? `<div class="panel-body flush"><div class="table-wrap"><table><thead><tr><th>时间</th><th>情绪</th><th>详情</th></tr></thead><tbody>${
         emotions.map((e0) => {
           const rest = Object.entries(e0 || {})
             .filter(([k]) => !['ts', 'time', 'emotion'].includes(k))
@@ -335,45 +344,53 @@ function dashboardHTML(status, dash, relations, proactive) {
     : emptyBox('暂无情绪记录');
 
   return `
+  <section class="ba-card hero-card">
+    <div class="ba-card__content">
+      <h3>忆梦正在运行</h3>
+      <p>当前人格「${esc(persona)}」 · 已陪伴 ${esc(fmtUptime(status.uptime_s))} · 版本 ${esc(version)}</p>
+    </div>
+    <a class="ba-button ba-button--card" href="#/chat">去对话</a>
+  </section>
+
   <div class="grid-stats">
-    <div class="card stat-card"><div class="stat-label">版本</div><div class="stat-value">${esc(status.version || '—')}</div></div>
-    <div class="card stat-card"><div class="stat-label">运行时长</div><div class="stat-value">${esc(fmtUptime(status.uptime_s))}</div></div>
-    <div class="card stat-card"><div class="stat-label">心跳间隔</div><div class="stat-value">${esc(status.heartbeat_interval != null ? `${status.heartbeat_interval}s` : '—')}</div></div>
-    <div class="card stat-card"><div class="stat-label">队列长度</div><div class="stat-value">${esc(status.queue_len != null ? status.queue_len : '—')}</div></div>
-    <div class="card stat-card"><div class="stat-label">当前人格</div><div class="stat-value">${esc(status.persona_name || '—')}</div></div>
+    <div class="stat-tile"><span class="stat-label">版本</span><b class="stat-value">${esc(version)}</b></div>
+    <div class="stat-tile"><span class="stat-label">运行时长</span><b class="stat-value">${esc(fmtUptime(status.uptime_s))}</b></div>
+    <div class="stat-tile"><span class="stat-label">心跳间隔</span><b class="stat-value">${esc(status.heartbeat_interval != null ? `${status.heartbeat_interval}s` : '—')}</b></div>
+    <div class="stat-tile"><span class="stat-label">队列长度</span><b class="stat-value">${esc(status.queue_len != null ? status.queue_len : '—')}</b></div>
+    <div class="stat-tile"><span class="stat-label">当前人格</span><b class="stat-value">${esc(persona)}</b></div>
   </div>
 
-  <div class="grid-two" style="margin-top:16px">
+  <div class="grid-two">
     <div class="stack">
-      <div class="card">
-        <div class="card-head">${icon('i-activity', 'card-icon')}<h2>注意力队列</h2>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>注意力队列</h3>
           <div class="head-side"><span class="badge badge-blue">每 10 秒自动刷新</span></div>
-        </div>
-        <div class="card-body flush">${kvTable(queue)}</div>
-      </div>
-      <div class="card">
-        <div class="card-head">${icon('i-dashboard', 'card-icon')}<h2>适配器状态</h2></div>
+        </header>
+        <div class="panel-body flush">${kvTable(queue)}</div>
+      </section>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-dashboard', 'panel-icon')}<h3>适配器状态</h3></header>
         ${adapterRows}
-      </div>
+      </section>
     </div>
     <div class="stack">
-      <div class="card">
-        <div class="card-head">${icon('i-activity', 'card-icon')}<h2>情绪记录</h2></div>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>情绪记录</h3></header>
         ${emotionList}
-      </div>
-      <div class="card">
-        <div class="card-head">${icon('i-database', 'card-icon')}<h2>记忆统计</h2></div>
-        <div class="card-body">
+      </section>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>记忆统计</h3></header>
+        <div class="panel-body">
           <div class="mem-stats">
             <div class="mem-item"><div class="stat-value">${esc(mem.total_count != null ? mem.total_count : '—')}</div><div class="stat-label">记忆总数</div></div>
             <div class="mem-item"><div class="stat-value">${esc(mem.recent_count != null ? mem.recent_count : '—')}</div><div class="stat-label">近期记忆</div></div>
           </div>
         </div>
-      </div>
-      <div class="card">
-        <div class="card-head">${icon('i-user', 'card-icon')}<h2>人格设定</h2></div>
-        <div class="card-body"><p class="persona-text">${esc(dash.persona_prompt || '暂无人格设定')}</p></div>
-      </div>
+      </section>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-user', 'panel-icon')}<h3>人格设定</h3></header>
+        <div class="panel-body"><p class="persona-text">${esc(dash.persona_prompt || '暂无人格设定')}</p></div>
+      </section>
     </div>
   </div>
   ${relationsSectionHTML(relations)}
@@ -386,19 +403,20 @@ let chatUserId = 'user_001';
 
 async function renderChat(view) {
   view.innerHTML = `
-  <div class="card">
+  <section class="ba-panel panel chat-panel">
     <div class="chat-toolbar">
-      <label class="label" for="chat-user">对话用户</label>
-      <input type="text" id="chat-user" value="${esc(chatUserId)}" placeholder="输入 user_id">
-      <button class="btn btn-sm" id="chat-history-btn">${icon('i-refresh')}加载历史</button>
+      <label class="chat-user" for="chat-user"><span>对话用户</span>
+        <input class="ba-input" type="text" id="chat-user" value="${esc(chatUserId)}" placeholder="输入 user_id">
+      </label>
+      <button class="ba-button ba-button--secondary ba-button--sm" id="chat-history-btn">${icon('i-refresh')}加载历史</button>
     </div>
     <div class="chat-relation" id="chat-relation"><span class="hint">当前关系：加载中…</span></div>
     <div class="chat-box" id="chat-box"></div>
     <div class="chat-inputbar">
-      <input type="text" id="chat-input" placeholder="给忆梦发一条消息…" autocomplete="off">
-      <button class="btn btn-primary" id="chat-send-btn">${icon('i-send')}发送</button>
+      <input class="ba-input" type="text" id="chat-input" placeholder="给忆梦发一条消息…" autocomplete="off">
+      <button class="ba-button" id="chat-send-btn">${icon('i-send')}发送</button>
     </div>
-  </div>`;
+  </section>`;
 
   const box = $('#chat-box', view);
   const input = $('#chat-input', view);
@@ -554,20 +572,20 @@ function inferFieldType(value) {
 
 function strListRowHTML(value) {
   return `<div class="list-row">
-    <input type="text" data-list-item value="${esc(value == null ? '' : value)}" aria-label="列表项">
-    <button type="button" class="btn btn-sm btn-danger" data-list-remove>删除</button>
+    <input class="ba-input" type="text" data-list-item value="${esc(value == null ? '' : value)}" aria-label="列表项">
+    <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-list-remove>删除</button>
   </div>`;
 }
 
 function strListHTML(path, items) {
   const rows = (Array.isArray(items) ? items : []).map(strListRowHTML).join('');
   return `<div class="list-editor" data-list="${esc(path)}">${rows}
-    <button type="button" class="btn btn-sm" data-list-add>添加一项</button>
+    <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-list-add>添加一项</button>
   </div>`;
 }
 
 function jsonEditorHTML(path, value) {
-  return `<textarea class="json" data-json="${esc(path)}" spellcheck="false">${esc(JSON.stringify(value === undefined ? null : value, null, 2))}</textarea>
+  return `<textarea class="ba-input json" data-json="${esc(path)}" spellcheck="false">${esc(JSON.stringify(value === undefined ? null : value, null, 2))}</textarea>
     <span class="label-hint">JSON 格式，修改需谨慎</span>`;
 }
 
@@ -587,24 +605,24 @@ function serverCardHTML(schema, server) {
   return `<div class="server-card" data-server-row>
     <div class="server-head">
       <span class="server-title">服务器 <b data-server-index></b></span>
-      <label class="auto-toggle"><input type="checkbox" data-sfield="enabled" ${server.enabled !== false ? 'checked' : ''}> ${label('enabled')}</label>
-      <button type="button" class="btn btn-sm btn-danger" data-server-remove>删除</button>
+      <label class="ba-switch"><input type="checkbox" data-sfield="enabled" ${server.enabled !== false ? 'checked' : ''}><span>${label('enabled')}</span></label>
+      <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-server-remove>删除</button>
     </div>
     <div class="server-grid">
       <label class="server-field"><span class="server-label">${label('name')}${hint('name')}</span>
-        <input type="text" data-sfield="name" value="${esc(server.name || '')}"></label>
+        <input class="ba-input" type="text" data-sfield="name" value="${esc(server.name || '')}"></label>
       <label class="server-field"><span class="server-label">${label('transport')}</span>
-        <select data-sfield="transport">${options}</select></label>
+        <select class="ba-input" data-sfield="transport">${options}</select></label>
       <label class="server-field"><span class="server-label">${label('timeout')}</span>
-        <input type="number" step="any" min="0" data-sfield="timeout" value="${esc(server.timeout == null ? 30 : server.timeout)}"></label>
+        <input class="ba-input" type="number" step="any" min="0" data-sfield="timeout" value="${esc(server.timeout == null ? 30 : server.timeout)}"></label>
       <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('command')}${hint('command')}</span>
-        <input type="text" data-sfield="command" value="${esc(server.command || '')}"></label>
+        <input class="ba-input" type="text" data-sfield="command" value="${esc(server.command || '')}"></label>
       <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('args')}${hint('args')}</span>
-        <textarea data-sfield="args" rows="3">${esc(args)}</textarea></label>
+        <textarea class="ba-input" data-sfield="args" rows="3">${esc(args)}</textarea></label>
       <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('env')}${hint('env')}</span>
-        <textarea data-sfield="env" rows="3">${esc(env)}</textarea></label>
+        <textarea class="ba-input" data-sfield="env" rows="3">${esc(env)}</textarea></label>
       <label class="server-field" data-remote-only${remoteHidden}><span class="server-label">${label('url')}${hint('url')}</span>
-        <input type="text" data-sfield="url" value="${esc(server.url || '')}"></label>
+        <input class="ba-input" type="text" data-sfield="url" value="${esc(server.url || '')}"></label>
     </div>
   </div>`;
 }
@@ -612,14 +630,14 @@ function serverCardHTML(schema, server) {
 function serversHTML(schema, path, servers) {
   const rows = (Array.isArray(servers) ? servers : []).map((s) => serverCardHTML(schema, s || {})).join('');
   return `<div class="servers" data-servers="${esc(path)}">${rows}
-    <button type="button" class="btn btn-sm" data-server-add>添加 MCP 服务器</button>
+    <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-server-add>添加 MCP 服务器</button>
   </div>`;
 }
 
 function groupMapHTML(schema, path, groups) {
   const entries = Object.entries(groups || {});
   if (!entries.length) {
-    return `<p class="hint">暂无逐群配置。如需单独设置某个群，可在配置文件的 [conversation.groups."群号"] 中添加。</p>`;
+    return `<p class="ba-help">暂无逐群配置。如需单独设置某个群，可在配置文件的 [conversation.groups."群号"] 中添加。</p>`;
   }
   return entries.map(([gid, group]) => {
     const cfg = group && typeof group === 'object' ? group : {};
@@ -636,13 +654,12 @@ function controlHTML(schema, path, value, type, id) {
   const spec = schema.fields[path] || {};
   const common = `data-path="${esc(path)}"`;
   if (type === 'bool') {
-    return { hasId: true, html: `<span class="switch">
+    return { hasId: true, html: `<span class="ba-switch">
       <input type="checkbox" id="${esc(id)}" ${common} data-vtype="bool" ${value ? 'checked' : ''}>
-      <span class="switch-track"></span><span class="switch-knob"></span>
     </span>` };
   }
   if (type === 'nullbool') {
-    return { hasId: true, html: `<select id="${esc(id)}" ${common} data-vtype="nullbool">
+    return { hasId: true, html: `<select class="ba-input" id="${esc(id)}" ${common} data-vtype="nullbool">
       <option value="" ${value == null ? 'selected' : ''}>跟随默认</option>
       <option value="true" ${value === true ? 'selected' : ''}>本群独立会话</option>
       <option value="false" ${value === false ? 'selected' : ''}>本群不独立</option>
@@ -652,7 +669,7 @@ function controlHTML(schema, path, value, type, id) {
     const attrs = [`step="${type === 'int' ? '1' : 'any'}"`];
     if (typeof spec.min === 'number') attrs.push(`min="${spec.min}"`);
     if (typeof spec.max === 'number') attrs.push(`max="${spec.max}"`);
-    return { hasId: true, html: `<input type="number" id="${esc(id)}" ${common}
+    return { hasId: true, html: `<input class="ba-input" type="number" id="${esc(id)}" ${common}
       data-vtype="num" data-ntype="${type}" ${attrs.join(' ')} value="${esc(value == null ? '' : value)}">` };
   }
   if (type === 'select') {
@@ -660,19 +677,19 @@ function controlHTML(schema, path, value, type, id) {
     const known = options.some((o) => o.value === value);
     const extra = known ? '' : `<option value="${esc(value)}" selected>${esc(value)}（当前值）</option>`;
     const body = options.map((o) => `<option value="${esc(o.value)}" ${o.value === value ? 'selected' : ''}>${esc(o.label || o.value)}</option>`).join('');
-    return { hasId: true, html: `<select id="${esc(id)}" ${common} data-vtype="str">${extra}${body}</select>` };
+    return { hasId: true, html: `<select class="ba-input" id="${esc(id)}" ${common} data-vtype="str">${extra}${body}</select>` };
   }
   if (type === 'text') {
-    return { hasId: true, html: `<textarea id="${esc(id)}" ${common} data-vtype="str" class="${path.endsWith('prompt') ? 'prompt' : ''}">${esc(value)}</textarea>` };
+    return { hasId: true, html: `<textarea class="ba-input${path.endsWith('prompt') ? ' prompt' : ''}" id="${esc(id)}" ${common} data-vtype="str">${esc(value)}</textarea>` };
   }
   if (type === 'secret') {
-    return { hasId: true, html: `<input type="password" id="${esc(id)}" ${common} data-vtype="str" autocomplete="off" value="${esc(value)}">` };
+    return { hasId: true, html: `<input class="ba-input" type="password" id="${esc(id)}" ${common} data-vtype="str" autocomplete="off" value="${esc(value)}">` };
   }
   if (type === 'strlist') return { hasId: false, html: strListHTML(path, value) };
   if (type === 'servers') return { hasId: false, html: serversHTML(schema, path, value) };
   if (type === 'group_map') return { hasId: false, html: groupMapHTML(schema, path, value) };
   if (type === 'json') return { hasId: false, html: jsonEditorHTML(path, value) };
-  return { hasId: true, html: `<input type="text" id="${esc(id)}" ${common} data-vtype="str" value="${esc(value)}">` };
+  return { hasId: true, html: `<input class="ba-input" type="text" id="${esc(id)}" ${common} data-vtype="str" value="${esc(value)}">` };
 }
 
 function fieldRowHTML(schema, path, value, overrideType) {
@@ -713,12 +730,12 @@ function configEntriesHTML(schema, basePath, obj) {
 }
 
 function configSectionHTML(schema, section, obj) {
-  return `<section class="card config-section" data-section="${esc(section.key)}" hidden>
-    <div class="card-head">
-      <h2>${esc(section.label)}</h2>
-      ${section.desc ? `<span class="section-desc">${esc(section.desc)}</span>` : ''}
+  return `<section class="ba-options-panel config-section" data-section="${esc(section.key)}" role="tabpanel" hidden>
+    <div class="ba-option-group">
+      <h3 class="ba-option-title">${esc(section.label)}</h3>
+      ${section.desc ? `<p class="ba-help section-desc">${esc(section.desc)}</p>` : ''}
+      ${configEntriesHTML(schema, section.key, obj)}
     </div>
-    <div class="card-body">${configEntriesHTML(schema, section.key, obj)}</div>
   </section>`;
 }
 
@@ -730,7 +747,9 @@ function renumberServers(root) {
 
 function showConfigSection(root, key) {
   configState.section = key;
-  $$('.config-nav-item', root).forEach((btn) => btn.classList.toggle('active', btn.dataset.target === key));
+  $$('.config-nav-item', root).forEach((btn) => {
+    btn.setAttribute('aria-selected', btn.dataset.target === key ? 'true' : 'false');
+  });
   if (configState.query.trim()) return;
   $$('.config-section', root).forEach((pane) => { pane.hidden = pane.dataset.section !== key; });
 }
@@ -754,6 +773,8 @@ function applyConfigFilter(root) {
   });
   const nav = $('#config-nav', root);
   if (nav) nav.hidden = searching;
+  const shell = $('.config-options', root);
+  if (shell) shell.classList.toggle('is-searching', searching);
   const counter = $('#config-search-count', root);
   if (counter) counter.textContent = searching ? `找到 ${count} 项设置` : '';
 }
@@ -914,27 +935,30 @@ async function renderConfig(view) {
 
     view.innerHTML = `
       <div class="config-root${configState.showKeys ? ' show-keys' : ''}" id="config-root">
-        <div class="card config-toolbar">
-          <div class="card-head">${icon('i-config', 'card-icon')}<h2>忆梦配置</h2>
+        <section class="ba-panel panel config-toolbar">
+          <header class="panel-head">${icon('i-config', 'panel-icon')}<h3>忆梦配置</h3>
             <div class="head-side">
               <span class="badge badge-warn" id="config-dirty" hidden>有未保存的修改</span>
-              <label class="auto-toggle"><input type="checkbox" id="config-show-keys" ${configState.showKeys ? 'checked' : ''}> 显示字段名</label>
-              <button class="btn" id="config-reload-btn">${icon('i-refresh')}重新载入</button>
-              <button class="btn btn-primary" id="config-save-btn">${icon('i-save')}保存配置</button>
+              <label class="ba-switch"><input type="checkbox" id="config-show-keys" ${configState.showKeys ? 'checked' : ''}><span>显示字段名</span></label>
+              <button class="ba-button ba-button--secondary" id="config-reload-btn">${icon('i-refresh')}重新载入</button>
+              <button class="ba-button" id="config-save-btn">${icon('i-save')}保存配置</button>
             </div>
-          </div>
-          <div class="card-body config-search">
-            <input type="search" id="config-search" placeholder="搜索设置项，例如：端口、记忆、免打扰" aria-label="搜索设置项" value="${esc(configState.query)}">
+          </header>
+          <div class="panel-body config-search">
+            <input class="ba-input" type="search" id="config-search" placeholder="搜索设置项，例如：端口、记忆、免打扰" aria-label="搜索设置项" value="${esc(configState.query)}">
             <span class="hint" id="config-search-count"></span>
           </div>
-          ${schemaOk ? '' : '<div class="card-body"><div class="error-banner">配置说明加载失败，暂时显示原始字段名。</div></div>'}
+          ${schemaOk ? '' : '<div class="panel-body"><div class="error-banner">配置说明加载失败，暂时显示原始字段名。</div></div>'}
           ${configNoticeHTML()}
-        </div>
-        <div class="config-layout">
-          <nav class="config-nav" id="config-nav" aria-label="配置分组">
-            ${sections.map((s) => `<button type="button" class="config-nav-item" data-target="${esc(s.key)}">${esc(s.label)}</button>`).join('')}
+        </section>
+        <div class="ba-options config-options">
+          <nav class="ba-options-nav config-nav" id="config-nav" aria-label="配置分组">
+            <div class="config-nav-inner" role="tablist" aria-label="配置分组">
+              ${sections.map((s) => `<button type="button" role="tab" class="ba-options-tab config-nav-item" data-target="${esc(s.key)}" aria-selected="false">${esc(s.label)}</button>`).join('')}
+            </div>
+            <svg class="ba-motifs" aria-hidden="true"><use href="ba/icons/navigation.svg#motifs"/></svg>
           </nav>
-          <div class="config-panes">
+          <div class="ba-options-pane config-panes">
             ${sections.map((s) => configSectionHTML(schemaData, s, config[s.key])).join('')}
           </div>
         </div>
@@ -1056,7 +1080,7 @@ function pluginCardHTML(p) {
   const error = p.error
     ? `<div class="plugin-error">${icon('i-alert')}<span>${esc(p.error)}</span></div>` : '';
   const actionBtn = (act, label, danger) => (
-    `<button class="btn btn-sm${danger ? ' btn-danger' : ''}" data-act="${act}" data-name="${esc(p.name)}">${label}</button>`
+    `<button class="ba-button ba-button--sm ${danger ? 'ba-button--white btn-danger' : 'ba-button--secondary'}" data-act="${act}" data-name="${esc(p.name)}">${label}</button>`
   );
   // 更新类按钮只在「有更新地址」或「有备份」时出现，避免点了才报错
   const hasSource = Boolean(p.update_url || p.source_url);
@@ -1070,19 +1094,19 @@ function pluginCardHTML(p) {
   const actions = p.builtin
     ? '<span class="hint">内置插件，随服务启动</span>'
     : `${Object.keys(PLUGIN_ACTIONS).map((act) => actionBtn(act, PLUGIN_ACTION_LABELS[act], act === 'uninstall')).join('')}${updateButtons}${updateHint}`;
-  return `<div class="card plugin-card">
+  return `<article class="ba-panel plugin-card">
     <div class="plugin-top">
-      ${icon('i-plugin', 'card-icon')}
+      ${icon('i-plugin', 'panel-icon')}
       <span class="plugin-name">${esc(p.name || '未命名插件')}</span>
       <span class="plugin-version">v${esc(p.version || '—')}</span>
       <span class="badge ${p.loaded ? 'badge-on' : 'badge-off'}">${state}</span>
     </div>
-    <div class="plugin-desc">${esc(p.description || '暂无描述')}</div>
+    <p class="plugin-desc">${esc(p.description || '暂无描述')}</p>
     <div class="plugin-perms">${perms}</div>
     <div class="plugin-counts">指令 ${counts.commands || 0} · 工具 ${counts.tools || 0} · 钩子 ${counts.hooks || 0} · 定时 ${counts.schedules || 0}</div>
     ${error}
     <div class="plugin-foot">${actions}</div>
-  </div>`;
+  </article>`;
 }
 
 function readFileAsBase64(file) {
@@ -1103,22 +1127,22 @@ async function renderPlugins(view) {
     const items = await getJSON('/api/plugins/manage');
     const list = Array.isArray(items) ? items : [];
     view.innerHTML = `
-      <div class="card">
-        <div class="card-body">
-          <div class="plugin-install-title">安装插件</div>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>安装插件</h3></header>
+        <div class="panel-body">
           <div class="plugin-install-row">
-            <label class="btn btn-sm">选择文件（.zip / .py）
+            <label class="ba-button ba-button--secondary ba-button--sm">选择文件（.zip / .py）
               <input type="file" id="plugin-file" accept=".zip,.py" hidden>
             </label>
-            <input class="plugin-url-input" id="plugin-url" placeholder="或填插件直链 URL（.zip / .py）">
-            <button class="btn btn-primary btn-sm" id="plugin-inspect">预览权限</button>
+            <input class="ba-input plugin-url-input" id="plugin-url" placeholder="或填插件直链 URL（.zip / .py）">
+            <button class="ba-button ba-button--sm" id="plugin-inspect">预览权限</button>
           </div>
-          <div class="hint">插件与主服务同进程运行，装上即拥有它声明的能力，请确认来源可信。</div>
+          <p class="ba-help">插件与主服务同进程运行，装上即拥有它声明的能力，请确认来源可信。</p>
           <div id="plugin-preview"></div>
         </div>
-      </div>
+      </section>
       ${list.length === 0
-        ? `<div class="card"><div class="card-body">${emptyBox('还没有安装任何插件')}</div></div>`
+        ? emptyBox('还没有安装任何插件')
         : `<div class="grid-plugins">${list.map(pluginCardHTML).join('')}</div>`}`;
 
     const fileInput = $('#plugin-file', view);
@@ -1139,11 +1163,11 @@ async function renderPlugins(view) {
         : '<span class="hint">未声明权限</span>';
       preview.innerHTML = `<div class="plugin-preview">
         <div class="plugin-preview-title">${esc(manifest.name)} v${esc(manifest.version || '—')}</div>
-        <div class="plugin-desc">${esc(manifest.description || '暂无描述')}</div>
+        <p class="plugin-desc">${esc(manifest.description || '暂无描述')}</p>
         <div class="plugin-perms">${perms}</div>
         <div class="plugin-foot">
-          <button class="btn btn-primary btn-sm" id="plugin-confirm">确认安装</button>
-          <button class="btn btn-sm" id="plugin-cancel">取消</button>
+          <button class="ba-button ba-button--sm" id="plugin-confirm">确认安装</button>
+          <button class="ba-button ba-button--secondary ba-button--sm" id="plugin-cancel">取消</button>
         </div>
       </div>`;
       $('#plugin-confirm', preview).addEventListener('click', async () => {
@@ -1214,20 +1238,17 @@ const LOG_LEVEL_CLASS = {
 
 async function renderLogs(view) {
   view.innerHTML = `
-  <div class="card">
+  <section class="ba-panel panel">
     <div class="log-tools">
-      <button class="btn btn-sm" id="log-refresh-btn">${icon('i-refresh')}刷新</button>
-      <label class="auto-toggle">
-        <span class="switch">
-          <input type="checkbox" id="log-auto"><span class="switch-track"></span><span class="switch-knob"></span>
-        </span>
-        自动刷新（10 秒）
+      <button class="ba-button ba-button--secondary ba-button--sm" id="log-refresh-btn">${icon('i-refresh')}刷新</button>
+      <label class="ba-switch">
+        <input type="checkbox" id="log-auto"><span>自动刷新（10 秒）</span>
       </label>
       <span class="spacer"></span>
       <span class="topbar-hint" id="log-count"></span>
     </div>
     <div id="log-body">${loadingBox('正在加载日志…')}</div>
-  </div>`;
+  </section>`;
 
   const body = $('#log-body', view);
 

@@ -1,0 +1,11 @@
+<!-- 蔚蓝档案风格底部导航图标（关于）。按同一套蓝白分区与描边手绘，原创几何。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="aboutBlue" x2=".85" y2="1"><stop stop-color="#a2efff"/><stop offset="1" stop-color="#36b7ed"/></linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="23" fill="white" stroke="#467a99" stroke-width="2"/>
+  <circle cx="32" cy="32" r="17" fill="url(#aboutBlue)"/>
+  <circle cx="32" cy="23" r="3.2" fill="#ffffff"/>
+  <path d="M28.5 30h7v13h-7z" fill="#ffffff"/>
+  <path d="M18 15a21 21 0 0 1 20-5" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity=".9"/>
+</svg>

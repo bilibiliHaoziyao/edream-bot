@@ -24,13 +24,12 @@ from PySide6.QtGui import (
     QDesktopServices,
     QIcon,
     QPainter,
+    QPalette,
     QPixmap,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
-    QButtonGroup,
-    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -39,12 +38,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
-    QPushButton,
     QSizePolicy,
     QStackedWidget,
-    QStyle,
     QSystemTrayIcon,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -63,14 +59,19 @@ from launcher.core.log_buffer import LogBuffer
 from launcher.core.paths import config_path
 from launcher.core.process import ServiceProcess
 from launcher.core.settings import LauncherSettings
-from launcher.gui import style
-from launcher.gui.widgets import ConfigForm, LogView, StatusCard
+from launcher.gui import ba, style
+from launcher.gui.ba import BaCheckBox, ElidedLabel, SectionTitle, SkewButton
+from launcher.gui.widgets import TOOLBAR_BUTTON_HEIGHT, ConfigForm, LogView, StatusCard
 
 PAGE_CONSOLE = 0
 PAGE_PANEL = 1
 PAGE_CONFIG = 2
 PAGE_LOG = 3
 PAGE_CORE = 4
+PAGE_ABOUT = 5
+
+BILIBILI_URL = "https://b23.tv/6UtmCB0"
+GITHUB_URL = "https://github.com/bilibiliHaoziyao/edream-bot"
 
 POLL_INTERVAL_MS = 500
 LOG_PREVIEW_LINES = 30
@@ -154,23 +155,8 @@ class _CoreWorker(QThread):
             self.failed.emit(str(exc) or type(exc).__name__)
 
 
-def _standard_icon(*names: str) -> QIcon:
-    """取当前样式提供的标准图标；名称缺失时返回空图标，由文字承担语义。"""
-    app = QApplication.instance()
-    if app is None:
-        return QIcon()
-    for name in names:
-        pixmap = getattr(QStyle.StandardPixmap, name, None)
-        if pixmap is None:
-            continue
-        icon = app.style().standardIcon(pixmap)
-        if not icon.isNull():
-            return icon
-    return QIcon()
-
-
 class MainWindow(QMainWindow):
-    """启动器窗口：侧栏导航 + 堆叠页面 + 系统托盘。"""
+    """启动器窗口：顶栏 + 堆叠页面 + 底部图标栏 + 系统托盘。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -240,73 +226,48 @@ class MainWindow(QMainWindow):
             return default_view()
 
     def _build_ui(self) -> None:
-        central = QWidget(self)
+        central = ba.BaBackground(self)
         central.setObjectName("contentRoot")
         self.setCentralWidget(central)
 
-        root = QHBoxLayout(central)
+        root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        sidebar = QFrame(central)
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(style.SIDEBAR_WIDTH)
-        sidebar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(16, 18, 16, 16)
-        side.setSpacing(6)
+        # 顶栏：全程序唯一的主标题标志（现场绘制），右侧是服务状态与最近一条消息
+        self._topbar = ba.TopBar(central)
+        top = QHBoxLayout(self._topbar)
+        top.setContentsMargins(36, 10, 36, 10)
+        top.setSpacing(18)
+        top.addWidget(
+            ba.brand_logo_label("慕寒", "忆梦", 72, self._topbar),
+            0,
+            Qt.AlignmentFlag.AlignVCenter,
+        )
+        top.addStretch(1)
 
-        brand = QLabel(style.APP_NAME)
-        brand.setObjectName("brandTitle")
-        brand.setWordWrap(True)
-        side.addWidget(brand)
+        # 最近一条消息右对齐贴在状态胶囊左侧，过长时省略并放进 tooltip
+        self._status_message = ElidedLabel("", self._topbar)
+        self._status_message.setObjectName("statusMessage")
+        top.addWidget(self._status_message, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        brand_sub = QLabel(f"v{style.APP_VERSION} · 本地服务管理")
-        brand_sub.setObjectName("brandSubtitle")
-        side.addWidget(brand_sub)
-
-        hint = QLabel("导航")
-        hint.setObjectName("sideHint")
-        side.addWidget(hint)
-
-        self._nav_buttons: list[tuple[QPushButton, int]] = []
-        nav_group = QButtonGroup(self)
-        nav_group.setExclusive(True)
-        for text, page in (
-            ("控制台", PAGE_CONSOLE),
-            ("配置", PAGE_CONFIG),
-            ("日志", PAGE_LOG),
-            ("核心", PAGE_CORE),
-        ):
-            button = QPushButton(text, sidebar)
-            button.setProperty("nav", "true")
-            button.setCheckable(True)
-            button.setMinimumHeight(style.NAV_BUTTON_HEIGHT)
-            button.clicked.connect(
-                lambda _checked=False, target=page: self._show_page(target)
-            )
-            nav_group.addButton(button)
-            side.addWidget(button)
-            self._nav_buttons.append((button, page))
-
-        side.addStretch(1)
-
-        divider = QFrame(sidebar)
-        divider.setObjectName("statusDivider")
-        divider.setFixedHeight(1)
-        side.addWidget(divider)
-
-        status_row = QHBoxLayout()
-        status_row.setContentsMargins(0, 8, 0, 0)
-        status_row.setSpacing(8)
-        self._status_dot = QFrame(sidebar)
+        pill = QFrame(self._topbar)
+        pill.setObjectName("statusPill")
+        pill_layout = QHBoxLayout(pill)
+        pill_layout.setContentsMargins(12, 5, 14, 5)
+        pill_layout.setSpacing(8)
+        self._status_dot = QFrame(pill)
         self._status_dot.setObjectName("statusDot")
         self._status_dot.setFixedSize(10, 10)
-        status_row.addWidget(self._status_dot)
-        self._side_status_label = QLabel("服务：已停止")
-        self._side_status_label.setObjectName("sideStatusText")
-        status_row.addWidget(self._side_status_label, 1)
-        side.addLayout(status_row)
+        pill_layout.addWidget(self._status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._side_status_label = QLabel("服务：已停止", pill)
+        self._side_status_label.setObjectName("statusText")
+        pill_layout.addWidget(self._side_status_label)
+        top.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._clear_status_message)
+        root.addWidget(self._topbar)
 
         content = QFrame(central)
         content.setObjectName("contentArea")
@@ -323,9 +284,25 @@ class MainWindow(QMainWindow):
         self._build_config_page()
         self._build_log_page()
         self._build_core_page()
+        self._build_about_page()
 
-        root.addWidget(sidebar)
         root.addWidget(content, 1)
+
+        # 主功能导航：底部图标栏；管理面板页自带 WebUI 外壳，隐藏启动器的顶栏与底栏
+        self._nav = ba.BottomNav(central)
+        for text, icon_name, page in (
+            ("控制台", "console", PAGE_CONSOLE),
+            ("配置", "config", PAGE_CONFIG),
+            ("日志", "logs", PAGE_LOG),
+            ("核心", "core", PAGE_CORE),
+            ("关于", "about", PAGE_ABOUT),
+        ):
+            item = self._nav.add_item(text, icon_name, page)
+            item.clicked.connect(
+                lambda _checked=False, target=page: self._show_page(target)
+            )
+        self._nav.finish()
+        root.addWidget(self._nav)
 
         self._toast_label = QLabel(central)
         self._toast_label.setObjectName("toastLabel")
@@ -341,11 +318,10 @@ class MainWindow(QMainWindow):
         self.show_page(PAGE_CONSOLE)
 
     def _page_header(self, page: QWidget, title: str, subtitle: str) -> None:
-        title_label = QLabel(title, page)
-        title_label.setObjectName("pageTitle")
+        page.layout().addWidget(SectionTitle(title, page))
         subtitle_label = QLabel(subtitle, page)
         subtitle_label.setObjectName("pageSubtitle")
-        page.layout().addWidget(title_label)
+        subtitle_label.setWordWrap(True)
         page.layout().addWidget(subtitle_label)
 
     def _build_console_page(self) -> None:
@@ -361,35 +337,41 @@ class MainWindow(QMainWindow):
         layout.setSpacing(14)
         self._page_header(page, "控制台", "管理 edream 服务，并打开内置管理面板。")
 
+        # 入口卡：左侧服务概览，右侧两排 30° 主按钮
+        self._status_card = StatusCard(page)
+        actions = QVBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(10)
         action_row = QHBoxLayout()
-        action_row.setSpacing(12)
-        self._start_button = QPushButton("启动服务", page)
-        self._start_button.setProperty("variant", "primary")
-        self._start_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
-        self._start_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        action_row.setSpacing(10)
+
+        self._start_button = SkewButton(
+            "启动服务", fill=style.BTN_CYAN, angle=style.ANGLE_CARD
         )
+        self._start_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
+        self._start_button.setMinimumWidth(150)
         self._start_button.clicked.connect(self._start_service)
 
-        self._stop_button = QPushButton("停止服务", page)
-        self._stop_button.setProperty("variant", "danger")
-        self._stop_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
-        self._stop_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        self._stop_button = SkewButton(
+            "停止服务", fill=style.BTN_WHITE, angle=style.ANGLE_CARD, danger=True
         )
+        self._stop_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
+        self._stop_button.setMinimumWidth(150)
         self._stop_button.clicked.connect(self._stop_service)
 
-        action_row.addWidget(self._start_button, 1)
-        action_row.addWidget(self._stop_button, 1)
-        layout.addLayout(action_row)
+        action_row.addWidget(self._start_button)
+        action_row.addWidget(self._stop_button)
+        actions.addLayout(action_row)
 
-        self._panel_button = QPushButton("打开管理面板", page)
-        self._panel_button.setProperty("variant", "secondary")
-        self._panel_button.setMinimumHeight(44)
+        self._panel_button = SkewButton(
+            "打开管理面板", fill=style.BTN_PALE, angle=style.ANGLE_CARD
+        )
+        self._panel_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._panel_button.clicked.connect(self._open_panel)
-        layout.addWidget(self._panel_button)
+        actions.addWidget(self._panel_button)
 
-        self._status_card = StatusCard(page)
+        card_layout = self._status_card.content_layout()
+        card_layout.addLayout(actions)
         layout.addWidget(self._status_card)
 
         self._preview = LogView(
@@ -414,29 +396,17 @@ class MainWindow(QMainWindow):
         bar.setContentsMargins(12, 8, 12, 8)
         bar.setSpacing(8)
 
-        back = QToolButton(toolbar)
-        back.setText("返回控制台")
-        back.setIcon(_standard_icon("SP_ArrowBack"))
-        back.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        back.clicked.connect(lambda _checked=False: self._show_page(PAGE_CONSOLE))
-
-        refresh = QToolButton(toolbar)
-        refresh.setText("刷新")
-        refresh.setIcon(_standard_icon("SP_BrowserReload"))
-        refresh.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        refresh.clicked.connect(lambda _checked=False: self._refresh_panel())
-
-        open_external = QToolButton(toolbar)
-        open_external.setText("在浏览器打开")
-        open_external.setIcon(_standard_icon("SP_ArrowUp"))
-        open_external.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        open_external.clicked.connect(
-            lambda _checked=False: self._open_panel_external()
-        )
-
-        bar.addWidget(back)
-        bar.addWidget(refresh)
-        bar.addWidget(open_external)
+        # 密集工具条用 0° 平直按钮
+        for text, slot in (
+            ("返回控制台", lambda: self._show_page(PAGE_CONSOLE)),
+            ("刷新", self._refresh_panel),
+            ("在浏览器打开", self._open_panel_external),
+        ):
+            button = SkewButton(
+                text, fill=style.BTN_PALE, angle=0, min_height=TOOLBAR_BUTTON_HEIGHT
+            )
+            button.clicked.connect(slot)
+            bar.addWidget(button)
         bar.addStretch(1)
 
         self._panel_stack = QStackedWidget(page)
@@ -464,10 +434,9 @@ class MainWindow(QMainWindow):
         self._overlay_detail.setMaximumWidth(420)
         self._overlay_detail.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        overlay_back = QPushButton("返回控制台", overlay)
-        overlay_back.setProperty("variant", "secondary")
+        overlay_back = SkewButton("返回控制台", fill=style.BTN_PALE)
         overlay_back.clicked.connect(lambda _checked=False: self._show_page(PAGE_CONSOLE))
-        overlay_back.setMaximumWidth(160)
+        overlay_back.setFixedWidth(170)
 
         overlay_layout.addWidget(self._overlay_title)
         overlay_layout.addWidget(self._overlay_detail)
@@ -510,9 +479,9 @@ class MainWindow(QMainWindow):
         hint.setWordWrap(True)
         footer.addWidget(hint, 1)
 
-        self._save_button = QPushButton("保存配置", page)
-        self._save_button.setProperty("variant", "primary")
-        self._save_button.setMinimumHeight(36)
+        self._save_button = SkewButton("保存配置", fill=style.BTN_CYAN)
+        self._save_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
+        self._save_button.setMinimumWidth(150)
         self._save_button.clicked.connect(self._save_config)
         footer.addWidget(self._save_button)
         layout.addLayout(footer)
@@ -554,7 +523,7 @@ class MainWindow(QMainWindow):
         )
 
         card = QFrame(page)
-        card.setObjectName("statusCard")
+        card.setObjectName("panel")
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(20, 16, 20, 16)
         card_layout.setSpacing(10)
@@ -578,14 +547,10 @@ class MainWindow(QMainWindow):
 
         action_row = QHBoxLayout()
         action_row.setSpacing(12)
-        self._core_install_button = QPushButton("下载核心", card)
-        self._core_install_button.setProperty("variant", "primary")
-        self._core_install_button.setMinimumHeight(40)
+        self._core_install_button = SkewButton("下载核心", fill=style.BTN_CYAN)
         self._core_install_button.clicked.connect(self._install_core)
 
-        self._core_check_button = QPushButton("检查更新", card)
-        self._core_check_button.setProperty("variant", "secondary")
-        self._core_check_button.setMinimumHeight(40)
+        self._core_check_button = SkewButton("检查更新", fill=style.BTN_PALE)
         self._core_check_button.clicked.connect(self._check_core_update)
 
         action_row.addWidget(self._core_install_button, 1)
@@ -607,14 +572,12 @@ class MainWindow(QMainWindow):
 
         options = QHBoxLayout()
         options.setSpacing(16)
-        self._direct_first_check = QCheckBox("优先直连 GitHub", page)
-        self._auto_update_check = QCheckBox("启动时自动检查核心更新", page)
+        self._direct_first_check = BaCheckBox("优先直连 GitHub", page)
+        self._auto_update_check = BaCheckBox("启动时自动检查核心更新", page)
         options.addWidget(self._direct_first_check)
         options.addWidget(self._auto_update_check)
         options.addStretch(1)
-        self._save_settings_button = QPushButton("保存下载源设置", page)
-        self._save_settings_button.setProperty("variant", "secondary")
-        self._save_settings_button.setMinimumHeight(36)
+        self._save_settings_button = SkewButton("保存下载源设置", fill=style.BTN_PALE)
         self._save_settings_button.clicked.connect(self._save_core_settings)
         options.addWidget(self._save_settings_button)
         layout.addLayout(options)
@@ -631,6 +594,85 @@ class MainWindow(QMainWindow):
 
         self._load_core_settings()
         self._refresh_core_page()
+
+    def _build_about_page(self) -> None:
+        page = QWidget()
+        page.setObjectName("page")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(
+            style.CONTENT_MARGIN_X,
+            style.CONTENT_MARGIN_Y,
+            style.CONTENT_MARGIN_X,
+            style.CONTENT_MARGIN_Y,
+        )
+        layout.setSpacing(14)
+        self._page_header(
+            page, "关于", "慕寒忆梦启动器：下载核心、托管服务、打开管理面板。"
+        )
+
+        card = QFrame(page)
+        card.setObjectName("panel")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(22, 18, 22, 18)
+        card_layout.setSpacing(10)
+        name = QLabel(style.APP_NAME, card)
+        name.setObjectName("panelTitle")
+        version = QLabel(f"版本 {style.APP_VERSION}", card)
+        version.setObjectName("cardLabel")
+        detail = QLabel(
+            "24 小时在线的 AI 陪伴伙伴。启动器是空壳：服务由「核心」页下载的核心包提供；"
+            "关系、主动回复、插件等进阶设置在管理面板里调整。",
+            card,
+        )
+        detail.setObjectName("fieldHint")
+        detail.setWordWrap(True)
+        card_layout.addWidget(name)
+        card_layout.addWidget(version)
+        card_layout.addWidget(detail)
+
+        links = QHBoxLayout()
+        links.setContentsMargins(0, 6, 0, 0)
+        links.setSpacing(12)
+        bilibili = SkewButton("打开 B站主页", fill=style.BTN_CYAN)
+        bilibili.setMinimumWidth(170)
+        bilibili.clicked.connect(lambda _checked=False: self._open_url(BILIBILI_URL))
+        github = SkewButton("打开 GitHub 仓库", fill=style.BTN_PALE)
+        github.setMinimumWidth(170)
+        github.clicked.connect(lambda _checked=False: self._open_url(GITHUB_URL))
+        links.addWidget(bilibili)
+        links.addWidget(github)
+        links.addStretch(1)
+        card_layout.addLayout(links)
+        layout.addWidget(card)
+
+        info = QFrame(page)
+        info.setObjectName("panel")
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(22, 18, 22, 18)
+        info_layout.setSpacing(10)
+        for caption_text, value_text in (
+            ("作者", "B站 UP 主 慕寒_Official"),
+            ("许可证", "GPL-3.0-or-later"),
+            ("界面", "蔚蓝档案（Blue Archive）风格 · 素材与图标来自 ba-frontend-style（MIT）"),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(16)
+            caption = QLabel(caption_text, info)
+            caption.setObjectName("cardLabel")
+            caption.setFixedWidth(56)
+            value = QLabel(value_text, info)
+            value.setObjectName("cardValue")
+            value.setWordWrap(True)
+            row.addWidget(caption, 0, Qt.AlignmentFlag.AlignTop)
+            row.addWidget(value, 1)
+            info_layout.addLayout(row)
+        layout.addWidget(info)
+        layout.addStretch(1)
+        self._stack.addWidget(page)
+
+    def _open_url(self, url: str) -> None:
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self._set_status("无法打开链接，请检查系统默认浏览器设置", error=True)
 
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -662,19 +704,17 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _make_tray_icon() -> QIcon:
-        """Qt 绘制的托盘图标：蓝底 + 三根白色信号条，不使用 emoji。"""
+        """Qt 绘制的托盘图标：藏青圆角底 + 三根青色信号条，不使用 emoji。"""
         pixmap = QPixmap(64, 64)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
 
-        painter.setBrush(QColor(style.PRIMARY))
-        painter.drawRoundedRect(
-            QRectF(4, 4, 56, 56), style.RADIUS_MD, style.RADIUS_MD
-        )
+        painter.setBrush(QColor(style.NAVY))
+        painter.drawRoundedRect(QRectF(4, 4, 56, 56), 12, 12)
 
-        painter.setBrush(QColor(style.PRIMARY_FG))
+        painter.setBrush(QColor(style.CYAN))
         painter.drawRoundedRect(QRectF(18, 32, 7, 14), 3.5, 3.5)
         painter.drawRoundedRect(QRectF(28.5, 22, 7, 24), 3.5, 3.5)
         painter.drawRoundedRect(QRectF(39, 28, 7, 18), 3.5, 3.5)
@@ -691,9 +731,11 @@ class MainWindow(QMainWindow):
     # ---------- 导航与面板 ----------
     def _show_page(self, index: int) -> None:
         self._stack.setCurrentIndex(index)
-        active_nav = PAGE_CONSOLE if index == PAGE_PANEL else index
-        for button, page in self._nav_buttons:
-            button.setChecked(page == active_nav)
+        # 管理面板页铺满窗口：WebUI 自带顶栏与底部图标栏，启动器不再叠一层
+        chrome = index != PAGE_PANEL
+        self._topbar.setVisible(chrome)
+        self._nav.setVisible(chrome)
+        self._nav.set_current(PAGE_CONSOLE if index == PAGE_PANEL else index)
 
         if index == PAGE_LOG:
             self._full_log.set_lines(self._logs.lines(LOG_FULL_LINES))
@@ -1071,7 +1113,11 @@ class MainWindow(QMainWindow):
         else:
             state = "已停止"
         dot_color = (
-            style.SUCCESS if running else style.DANGER if crashed else style.DOT_IDLE
+            style.DOT_RUNNING
+            if running
+            else style.BADGE_BAD
+            if crashed
+            else style.DOT_IDLE
         )
         self._status_dot.setStyleSheet(style.status_dot_qss(dot_color))
         self._status_dot.setToolTip(f"服务：{state}")
@@ -1101,19 +1147,31 @@ class MainWindow(QMainWindow):
         self._sync_panel_overlay()
 
     def _set_status(self, text: str, *, error: bool = False, timeout: int = 8000) -> None:
-        self.statusBar().setStyleSheet(style.statusbar_qss(error=error))
-        self.statusBar().showMessage(text, timeout)
+        """把最近一条消息写进顶栏：错误用红色文字，到时自动清空。"""
+        self._status_message.setText(text)
+        palette = self._status_message.palette()
+        palette.setColor(
+            QPalette.ColorRole.WindowText,
+            QColor(style.ERROR if error else style.MUTED),
+        )
+        self._status_message.setPalette(palette)
+        self._status_timer.start(timeout)
+
+    def _clear_status_message(self) -> None:
+        self._status_message.setText("")
 
     def _toast(self, text: str, *, error: bool = False) -> None:
         self._toast_label.setText(text)
         self._toast_label.setStyleSheet(style.toast_qss(error=error))
         self._toast_label.adjustSize()
         parent = self.centralWidget()
-        x = max(
-            12, parent.width() - self._toast_label.width() - style.TOAST_MARGIN
-        )
+        x = max(12, (parent.width() - self._toast_label.width()) // 2)
         y = max(
-            12, parent.height() - self._toast_label.height() - style.TOAST_MARGIN
+            12,
+            parent.height()
+            - style.NAV_HEIGHT
+            - self._toast_label.height()
+            - style.TOAST_MARGIN,
         )
         self._toast_label.move(x, y)
         self._toast_label.raise_()
@@ -1190,6 +1248,8 @@ def run_gui() -> int:
     app.setApplicationName(style.APP_NAME)
     app.setApplicationVersion(style.APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
+    app.setFont(style.ui_font())
+    app.setPalette(style.application_palette())
     app.setStyleSheet(style.application_qss())
 
     window = MainWindow()

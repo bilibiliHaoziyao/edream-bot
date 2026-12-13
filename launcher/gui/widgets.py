@@ -1,13 +1,15 @@
 """可复用 GUI 组件：状态卡、日志视图、配置表单。
 
-只依赖 PySide6 与 launcher.core；样式全部引用 style.py 的令牌/QSS。
+只依赖 PySide6 与 launcher.core；样式全部引用 style.py 的令牌/QSS，
+斜面与勾选框等自绘部件来自 launcher.gui.ba。
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QCheckBox,
+    QButtonGroup,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -33,22 +35,24 @@ from launcher.core.config_editor import (
     MCPServerConfig,
 )
 from launcher.gui import style
+from launcher.gui.ba import BaCheckBox, EntryCard, Motifs, SkewButton
+
+TOOLBAR_BUTTON_HEIGHT = 36
 
 
-class StatusCard(QFrame):
-    """控制台状态卡：服务状态 / 版本 / 端口 / WebUI 地址。"""
+class StatusCard(EntryCard):
+    """控制台入口卡：服务状态 / 版本 / 端口 / WebUI 地址，右侧由主窗口放操作按钮。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("statusCard")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(560)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
         title = QLabel("服务概览")
-        title.setObjectName("logTitle")
+        title.setObjectName("panelTitle")
         layout.addWidget(title)
 
         grid = QWidget(self)
@@ -87,6 +91,7 @@ class StatusCard(QFrame):
             self._values[key] = value
 
         layout.addWidget(grid)
+        self.content_layout().addLayout(layout, 1)
 
     def set_data(self, *, status: str, port: int, webui_address: str) -> None:
         """更新四个展示字段；版本由 style.py 统一给出。"""
@@ -125,13 +130,14 @@ class LogView(QFrame):
             header.addWidget(title)
             header.addStretch(1)
 
-            self._auto_scroll_check = QCheckBox("自动滚动")
+            self._auto_scroll_check = BaCheckBox("自动滚动")
             self._auto_scroll_check.setChecked(True)
             self._auto_scroll_check.toggled.connect(self.set_auto_scroll)
             header.addWidget(self._auto_scroll_check)
 
-            clear_button = QPushButton("清空视图")
-            clear_button.setProperty("variant", "secondary")
+            clear_button = SkewButton(
+                "清空视图", fill=style.BTN_PALE, angle=0, min_height=TOOLBAR_BUTTON_HEIGHT
+            )
             clear_button.clicked.connect(self.clear_view)
             header.addWidget(clear_button)
             layout.addLayout(header)
@@ -204,9 +210,10 @@ class MCPServerCard(QFrame):
         title.setObjectName("serverTitle")
         self._name = QLineEdit(self)
         self._name.setPlaceholderText("只能包含字母、数字、下划线、连字符")
-        self._enabled = QCheckBox("启用", self)
-        remove = QPushButton("删除", self)
-        remove.setProperty("variant", "danger")
+        self._enabled = BaCheckBox("启用", self)
+        remove = SkewButton(
+            "删除", fill=style.BTN_WHITE, angle=0, danger=True, min_height=TOOLBAR_BUTTON_HEIGHT
+        )
         remove.clicked.connect(lambda: self.remove_requested.emit(self))
         head.addWidget(title)
         head.addWidget(self._name, 1)
@@ -307,10 +314,11 @@ class MCPServersEditor(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(10)
 
-        self._add_button = QPushButton("添加 MCP 服务器", self)
-        self._add_button.setProperty("variant", "secondary")
+        self._add_button = SkewButton(
+            "添加 MCP 服务器", fill=style.BTN_PALE, angle=0, min_height=TOOLBAR_BUTTON_HEIGHT
+        )
         self._add_button.clicked.connect(self._on_add)
-        self._layout.addWidget(self._add_button)
+        self._layout.addWidget(self._add_button, 0, Qt.AlignmentFlag.AlignLeft)
 
     def load(self, servers: list[MCPServerConfig]) -> None:
         for card in list(self._cards):
@@ -351,35 +359,79 @@ class MCPServersEditor(QWidget):
 
 
 class ConfigForm(QWidget):
-    """启动器配置表单：控件与分组全部由 config_editor.FIELD_SPECS 生成。"""
+    """启动器配置表单：控件与分组全部由 config_editor.FIELD_SPECS 生成。
+
+    布局是分类设置外壳：左侧浅青分类栏，右侧浅灰内框里的白色分组。
+    所有分组的控件同时存在（隐藏的分组不占布局高度），所以 load / apply_to
+    与当前显示的分类无关。
+    """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._fields: dict[str, QWidget] = {}
+        self._groups: dict[str, QFrame] = {}
+        self._tabs: dict[str, QPushButton] = {}
 
-        root = QVBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        scroll = QScrollArea(self)
+        shell = QFrame(self)
+        shell.setObjectName("optionsShell")
+        shell_layout = QHBoxLayout(shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+
+        # 分类栏：窗口矮时自身可滚动（表单区另有一个滚动区）
+        nav_scroll = QScrollArea(shell)
+        nav_scroll.setObjectName("optionsNav")
+        nav_scroll.setWidgetResizable(True)
+        nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        nav_scroll.setFixedWidth(196)
+        nav_palette = nav_scroll.viewport().palette()
+        nav_palette.setColor(QPalette.ColorRole.Base, QColor(style.RAIL_BG))
+        nav_scroll.viewport().setPalette(nav_palette)
+
+        nav = QWidget(nav_scroll)
+        nav_layout = QVBoxLayout(nav)
+        nav_layout.setContentsMargins(0, 0, 0, 14)
+        nav_layout.setSpacing(0)
+        tab_group = QButtonGroup(self)
+        tab_group.setExclusive(True)
+
+        scroll = QScrollArea(shell)
         scroll.setObjectName("configScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # 表单随宽度伸缩，不横向滚动（高度可滚动的控件会让 Qt 多画一条无用的横条）
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         host = QWidget(scroll)
         host.setObjectName("configHost")
         host.setMinimumWidth(560)
-        form_layout = QVBoxLayout(host)
-        form_layout.setContentsMargins(22, 18, 22, 18)
-        form_layout.setSpacing(14)
+        pane = QVBoxLayout(host)
+        pane.setContentsMargins(10, 10, 10, 10)
+        pane.setSpacing(8)
 
         groups: dict[str, list[FieldSpec]] = {}
         for spec in FIELD_SPECS:
             groups.setdefault(spec.group, []).append(spec)
 
         for group_name, specs in groups.items():
-            self._add_group(form_layout, group_name)
-            form = self._new_form(form_layout)
+            group_layout = self._add_group(pane, group_name)
+            tab = QPushButton(group_name, nav)
+            tab.setObjectName("optionsTab")
+            tab.setCheckable(True)
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.clicked.connect(
+                lambda _checked=False, name=group_name: self._show_group(name)
+            )
+            tab_group.addButton(tab)
+            nav_layout.addWidget(tab)
+            self._tabs[group_name] = tab
+
+            form = self._new_form(group_layout)
             for spec in specs:
                 widget = self._build_widget(spec)
                 form.addRow(spec.label, widget)
@@ -391,37 +443,73 @@ class ConfigForm(QWidget):
             if group_name == MCP_GROUP:
                 caption = QLabel("MCP 服务器", self)
                 caption.setObjectName("cardLabel")
-                form_layout.addWidget(caption)
+                group_layout.addWidget(caption)
                 self._servers = MCPServersEditor(self)
-                form_layout.addWidget(self._servers)
+                group_layout.addWidget(self._servers)
                 servers_hint = QLabel(
                     "stdio 以子进程启动命令；sse / http 连接远程端点。保存后需重启服务。",
                     self,
                 )
                 servers_hint.setObjectName("fieldHint")
                 servers_hint.setWordWrap(True)
-                form_layout.addWidget(servers_hint)
+                group_layout.addWidget(servers_hint)
+            group_layout.addStretch(1)
 
-        hint = QLabel("密钥与令牌仅在本地配置中保存，输入框不回显内容。", self)
-        hint.setObjectName("fieldHint")
-        hint.setWordWrap(True)
-        form_layout.addWidget(hint)
-        form_layout.addStretch(1)
+        nav_layout.addStretch(1)
+        nav_layout.addWidget(Motifs(nav), 0, Qt.AlignmentFlag.AlignLeft)
 
+        nav_scroll.setWidget(nav)
         scroll.setWidget(host)
-        root.addWidget(scroll, 1)
+        shell_layout.addWidget(nav_scroll)
+        shell_layout.addWidget(scroll, 1)
+        root.addWidget(shell, 1)
 
-    @staticmethod
-    def _add_group(layout: QVBoxLayout, text: str) -> None:
-        label = QLabel(text)
-        label.setObjectName("groupTitle")
-        layout.addWidget(label)
+        self._show_group(next(iter(groups), ""))
+
+    def _add_group(self, layout: QVBoxLayout, text: str) -> QVBoxLayout:
+        """一个分类面板：浅灰内框 + 白色分组 + 青色竖条标题。"""
+        panel = QFrame(self)
+        panel.setObjectName("optionsPanel")
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(8, 8, 8, 8)
+        panel_layout.setSpacing(0)
+
+        group = QFrame(panel)
+        group.setObjectName("optionGroup")
+        group_layout = QVBoxLayout(group)
+        group_layout.setContentsMargins(18, 16, 18, 16)
+        group_layout.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        bar = QFrame(group)
+        bar.setObjectName("optionBar")
+        bar.setFixedSize(3, 18)
+        title = QLabel(text, group)
+        title.setObjectName("groupTitle")
+        head.addWidget(bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(title)
+        head.addStretch(1)
+        group_layout.addLayout(head)
+
+        panel_layout.addWidget(group)
+        layout.addWidget(panel)
+        self._groups[text] = panel
+        return group_layout
+
+    def _show_group(self, name: str) -> None:
+        for key, panel in self._groups.items():
+            panel.setVisible(key == name)
+            self._tabs[key].setChecked(key == name)
 
     @staticmethod
     def _new_form(layout: QVBoxLayout) -> QFormLayout:
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setLabelAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(10)
@@ -430,7 +518,7 @@ class ConfigForm(QWidget):
 
     def _build_widget(self, spec: FieldSpec) -> QWidget:
         if spec.kind == "bool":
-            widget: QWidget = QCheckBox(self)
+            widget: QWidget = BaCheckBox(self)
         elif spec.kind == "select":
             combo = QComboBox(self)
             for value, label in spec.options:

@@ -6,6 +6,7 @@ from edream.config import AppConfig, MemoryConfig
 from edream.core import AgentCore
 from edream.llm import MockProvider
 from edream.memory import HashingEmbedder, LongTermMemory, PersonaStore, ReflectionTask, UserProfileStore
+from edream.memory.reflect import MAX_PERSONA_NOTES_LEN, build_next_persona_prompt
 
 _GOOD_REPLY = json.dumps(
     {
@@ -177,3 +178,24 @@ async def test_agent_wiring_reflection_enabled_and_disabled(tmp_path):
     config_no_memory = AppConfig(memory=MemoryConfig(enabled=False))
     agent_no_memory = AgentCore(config=config_no_memory, llm=MockProvider(), profiles=profiles_off)
     assert agent_no_memory.reflection is None
+
+
+def test_long_base_persona_is_never_truncated():
+    """角色卡原文再长也原样保留：反思只往后追加，不做删减。"""
+    base = "基础人格" * 2000
+    merged = build_next_persona_prompt(base, "多聊星空与宇宙。")
+
+    assert merged.startswith(base)
+    assert "多聊星空与宇宙。" in merged
+
+
+def test_oldest_suggestions_are_dropped_before_the_base():
+    filler = "话" * 96  # 每条建议约 100 字，40 条远超记录区上限
+    merged = build_next_persona_prompt("基础人格", f"最旧的建议{filler}")
+    for index in range(40):
+        merged = build_next_persona_prompt(merged, f"建议{index}{filler}")
+
+    assert merged.startswith("基础人格")
+    assert "最旧的建议" not in merged
+    assert f"建议39{filler}" in merged
+    assert len(merged) <= len("基础人格") + MAX_PERSONA_NOTES_LEN + 32

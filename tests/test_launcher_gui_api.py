@@ -3,7 +3,7 @@
 背景：GUI 代码此前从未被测试实例化，打包后真实运行才暴露 QTextEdit/QPlainTextEdit
 的方法误用（setMaximumBlockCount / append / LineWrapMode 枚举）与无托盘环境下
 _tray_* action 未初始化。这些测试不 import PySide6，因此在任何 CI 环境都能跑，
-锁住这三类回归。
+锁住这几类回归；蔚蓝档案化之后另加关于页 B站 入口、导航图标与打包清单的契约。
 
 真实实例化验证由 launcher.yml 的 offscreen GUI 冒烟步骤覆盖。
 """
@@ -61,3 +61,24 @@ def test_start_service_ensures_webui_enabled_before_launch():
     start_call = "self._service.start(self._config_path)"
     assert ensure_call in src
     assert src.index(ensure_call) < src.index(start_call), "必须在拉起子进程之前确保 WebUI"
+
+
+def test_about_page_links_to_bilibili_homepage():
+    """关于页必须能跳到 B站主页（用户固定要求）。"""
+    src = _src("main_window.py")
+    assert 'BILIBILI_URL = "https://b23.tv/6UtmCB0"' in src
+    assert "_open_url(BILIBILI_URL)" in src
+
+
+def test_bottom_nav_icons_exist():
+    """底部图标栏的五张独立 SVG（QtSvg 不支持外部 symbol，必须拆开）。"""
+    for name in ("console", "config", "logs", "core", "about"):
+        assert (LAUNCHER_GUI / "assets" / "nav" / f"{name}.svg").is_file()
+
+
+def test_launcher_spec_bundles_ba_assets():
+    """打包清单必须带 QtSvg、BA 素材目录与导航图标，否则 exe 里背景与图标全空。"""
+    spec = (LAUNCHER_GUI.parent / "launcher.spec").read_text(encoding="utf-8")
+    assert '"PySide6.QtSvg"' in spec
+    assert 'os.path.join("edream", "webui", "ba")' in spec
+    assert 'os.path.join("launcher", "gui", "assets", "nav")' in spec

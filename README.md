@@ -7,13 +7,13 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：0.3.2 — 分段回复 + 新默认人格（忆梦 · 群友腔）✅
+## 当前状态：0.4.0 — 蔚蓝档案风格界面 + 平台接入热重载 + 角色卡默认人格 ✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | M0 | Agent Core：注意力队列 + 心跳调度 + 决策引擎 + LLM 抽象层 + 配置系统 + CLI | ✅ |
 | M1 | 三层记忆 + 情绪引擎 + QQ 双轨接入（官方 Bot 主线 / OneBot 扩展轨） | ✅ |
-| M2 | 自我进化（反思任务）+ B站视频投喂 + WebUI 管理面板（样式对齐 AstrBot） | ✅ |
+| M2 | 自我进化（反思任务）+ B站视频投喂 + WebUI 管理面板（0.4.0 起为蔚蓝档案风格） | ✅ |
 | M3 | 对话隔离（私聊/群共享/群内隔离）+ 好感信任关系系统 + 主动回复引擎 | ✅ |
 | M4 | 配置热更新（WebUI 在线改，区分热更/需重启）+ B站投喂 WBI 签名 + 发布工程 | ✅ |
 | M5 | 插件系统（可安装 / 可自编写 / 可更新回滚）✅；Agent 文档助手 ✅；MCP 客户端 ✅ | ✅ |
@@ -176,7 +176,7 @@ tool_timeout = 60.0
 
 | 位置 | 说明 |
 |---|---|
-| WebUI「配置」页 | 左侧 13 个中文分组导航 + 搜索框（按中文名 / 说明 / 字段名过滤）；每个字段有中文标签与说明，字段名默认隐藏、可开「显示字段名」；开关 / 数字 / 下拉 / 长文本按类型渲染；`mcp.servers` 与 `feed.keywords` 是可增删的列表编辑器，逐群配置保留三态；需重启的字段带「需重启」标记，保存后明确区分即时生效与需重启 |
+| WebUI「配置」页 | 左侧 14 个中文分组侧栏 + 搜索框（按中文名 / 说明 / 字段名过滤）；每个字段有中文标签与说明，字段名默认隐藏、可开「显示字段名」；开关 / 数字 / 下拉 / 长文本按类型渲染；`mcp.servers` 与 `feed.keywords` 是可增删的列表编辑器，逐群配置保留三态；需重启的字段带「需重启」标记，保存后明确区分即时生效与需重启（平台接入 `adapters.*` 自 0.4.0 起即时生效） |
 | 启动器「配置」页 | 语言模型 / 人格 / 长期记忆 / 情绪 / 平台接入 / 文档助手 / MCP 客户端 / 管理面板共 43 项 + MCP 服务器列表，每项带中文说明；保存前做配置校验，不合法不写盘 |
 
 WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置字段时补一条中文说明即可，漏登记会被测试拦下。
@@ -195,16 +195,29 @@ WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置�
 
 会话历史与长期记忆仍按整轮回复（各段用换行拼起来）记录，所以上下文不会因为分段而断裂。
 
-## 默认人格（0.3.2）
+## 默认人格（0.4.0）
 
-`persona.prompt` 的出厂值换成了「忆梦 · 群友腔」：短句、一句一条、直接、嘴硬、爱玩梗，公告腔用于真发广告 / 真做宣传；被问是不是 AI 时搪塞过去，不承认。
-风格学自真实群友「耗子药｜贺新春」的 6474 条本人消息，只提炼说话方式，不含任何真实个人信息；默认文本在 `edream/config/persona_default.py`，可在 WebUI「配置 → 人格」里随时改。
+`persona.prompt` 的出厂值是角色卡「忆梦 · 群友腔」的 prompt.txt 全文，未做删减：短句、一句一条、直接、嘴硬、爱玩梗，公告腔用于真发广告 / 真做宣传；被问是不是 AI 时搪塞过去，不承认。
+风格学自真实群友「耗子药｜贺新春」的 6474 条本人消息，只提炼说话方式，不含任何真实个人信息；默认文本在 `edream/config/persona_default.py`，可在 WebUI「配置 → 人格」里随时改。反思任务只往后追加建议，不会截断这份原文。
+
+## 界面风格（0.4.0）
+
+WebUI 管理面板与 Windows 启动器都换成了蔚蓝档案（Blue Archive）风格，业务逻辑、路由与接口契约不变。
+
+| 位置 | 说明 |
+|---|---|
+| WebUI | 白底顶栏 + 左侧三角拼片、网格场景背景与呼吸亮带；主标题标志「慕寒忆梦」现场绘制；底部图标栏导航（仪表盘 / 对话 / 配置 / 插件 / 日志）；斜面入口卡与按钮；配置页是浅青分类侧栏 + 浅灰内框的设置外壳；鼠标点击光效（ba-click-fx 原版引擎） |
+| 启动器 | 顶栏（主标题标志 + 服务状态 + 最近消息）、底部图标栏（控制台 / 配置 / 日志 / 核心 / 关于）、QPainter 自绘的斜面按钮 / 标题牌 / 入口卡、场景背景；「关于」页可跳转 B站主页与 GitHub |
+
+- 按钮只用青蓝 / 浅蓝 / 白 / 黄四种底色，错误与警告只用文字、图标、描边表达。
+- 素材与代码来源：[ba-frontend-style](https://github.com/Tommhy0/ba-frontend-style) v3.3.3（MIT）、[bluearchive-logo](https://github.com/nulla2011/bluearchive-logo)（MIT）、[ba-click-fx](https://github.com/CialloKing/ba-click-fx) 1.3.9（MIT），许可文件随 `edream/webui/ba/` 一起分发；不带任何字体文件，标题用系统字体绘制。
+- 限制：点击光效需要通过 HTTP 访问 WebUI（`file://` 下不初始化）；启动器是原生界面，没有移植粒子层，背景呼吸在窗口不可见时暂停。
 
 ## 开发
 
 ```bash
 pip install -e ".[dev,agent,mcp]"
-pytest -v                # 385 个单元测试
+pytest -v                # 410 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
@@ -222,8 +235,9 @@ pytest -v                # 385 个单元测试
 | 配置编辑 | 图形表单改语言模型 / 人格 / 记忆 / 情绪 / QQ / 文档助手 / MCP / 面板参数（含 MCP 服务器列表），每项带中文说明，密钥密码框不回显 |
 | 系统托盘 | 最小化到托盘、开机自启、托盘快捷启停 |
 | 环境自举 | 首次启动服务自动生成默认 `edream.toml`（位于 exe 同目录），并确保启用 WebUI |
+| 关于页 | 跳转 B站主页与 GitHub 仓库，列出作者、许可证与界面素材来源（0.4.0） |
 
-实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine，GPL-3.0）。源码在 `launcher/`，打包规格 `launcher/launcher.spec`（空壳）与 `launcher/core.spec`（核心包），Windows 构建 workflow 为 `.github/workflows/launcher.yml`（打 tag `v*` 自动构建 `edream-launcher.exe` 与 `edream-core-win64.zip` 并附到 Release）。Linux / macOS 用户请直接使用命令行方式。
+实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine + QtSvg，GPL-3.0），0.4.0 起界面为蔚蓝档案风格。源码在 `launcher/`，打包规格 `launcher/launcher.spec`（空壳）与 `launcher/core.spec`（核心包），Windows 构建 workflow 为 `.github/workflows/launcher.yml`（打 tag `v*` 自动构建 `edream-launcher.exe` 与 `edream-core-win64.zip` 并附到 Release）。Linux / macOS 用户请直接使用命令行方式。
 
 > 启动器配置与 QQ 风控免责声明同上：项目只做标准协议客户端，不分发、不内置任何 QQ 协议端。
 
