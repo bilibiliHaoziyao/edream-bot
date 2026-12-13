@@ -20,6 +20,8 @@ def main() -> int:
 
     from PySide6.QtWidgets import QApplication
 
+    from edream.config.loader import MCPServerConfig
+    from launcher.core.config_editor import default_view
     from launcher.gui.main_window import MainWindow
     from launcher.gui.widgets import ConfigForm, LogView, StatusCard
 
@@ -27,7 +29,7 @@ def main() -> int:
 
     # 逐个构造可复用组件（覆盖 compact / 完整两种日志视图）。
     StatusCard()
-    ConfigForm()
+    form = ConfigForm()
     for kwargs in ({"tail_limit": 5}, {"compact": True, "with_controls": False, "tail_limit": 5}):
         view = LogView(**kwargs)
         view.set_lines(["line-1", "line-2"])
@@ -35,6 +37,27 @@ def main() -> int:
         view.set_auto_scroll(False)
         view.append_line("line-4")
         view.clear_view()
+
+    # 配置表单往返：填入 → 读回，覆盖全部控件类型与 MCP 服务器卡片。
+    filled = default_view()
+    filled.mcp_servers = [
+        MCPServerConfig(name="files", command="npx", args=["-y", "srv"], env={"TOKEN": "abc"}),
+        MCPServerConfig(name="remote", transport="sse", url="http://127.0.0.1:9000/sse", timeout=12.0),
+    ]
+    form.load(filled)
+    if form.apply_to(default_view()) != filled:
+        raise AssertionError("config form roundtrip mismatch")
+    # 新增的空卡片必须被拒绝，而不是写出一个没有名称的服务器。
+    form._servers._on_add()
+    try:
+        form.apply_to(default_view())
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("blank MCP server card should be rejected")
+    form._servers.load([])
+    if form.apply_to(default_view()).mcp_servers:
+        raise AssertionError("MCP server cards should be cleared")
 
     # 复现崩溃路径：run_gui -> MainWindow.__init__ -> _build_ui -> _build_console_page。
     window = MainWindow()

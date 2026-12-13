@@ -53,6 +53,7 @@ from launcher.core import paths, readiness
 from launcher.core.bootstrap import CoreManager
 from launcher.core.config_editor import (
     ConfigView,
+    default_view,
     ensure_webui_enabled,
     load_config,
     save_config,
@@ -234,18 +235,7 @@ class MainWindow(QMainWindow):
             return load_config(self._config_path)
         except Exception as exc:  # 配置文件异常时仍允许打开 GUI 修改配置
             self._init_error = f"读取配置失败：{exc}"
-            return ConfigView(
-                provider="mock",
-                base_url="https://api.openai.com/v1",
-                api_key="",
-                model="gpt-4o-mini",
-                persona_name="忆梦",
-                webui_host="127.0.0.1",
-                webui_port=6185,
-                webui_token="",
-                qq_official_enabled=False,
-                qq_onebot_enabled=False,
-            )
+            return default_view()
 
     def _build_ui(self) -> None:
         central = QWidget(self)
@@ -501,7 +491,11 @@ class MainWindow(QMainWindow):
             style.CONTENT_MARGIN_Y,
         )
         layout.setSpacing(14)
-        self._page_header(page, "配置", "修改服务参数后保存；运行中的服务需要重启。")
+        self._page_header(
+            page,
+            "配置",
+            "常用设置都在这里，保存后需重启服务；关系、主动回复、会话隔离等进阶项在管理面板的配置页调整。",
+        )
 
         self._config_form = ConfigForm(page)
         layout.addWidget(self._config_form, 1)
@@ -892,7 +886,11 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._set_status(f"读取配置失败：{exc}", error=True)
             return
-        self._config_form.apply_to(updated)
+        try:
+            self._config_form.apply_to(updated)
+        except ValueError as exc:
+            self._set_status(str(exc), error=True)
+            return
         if not updated.webui_host:
             self._set_status("监听地址不能为空", error=True)
             return

@@ -49,7 +49,7 @@ function toast(msg, kind = 'success') {
   const div = document.createElement('div');
   div.className = `toast toast-${kind}`;
   div.setAttribute('role', 'status');
-  div.innerHTML = `${icon(kind === 'error' ? 'i-alert' : 'i-check')}<span>${esc(msg)}</span>`;
+  div.innerHTML = `${icon(kind === 'success' ? 'i-check' : 'i-alert')}<span>${esc(msg)}</span>`;
   host.appendChild(div);
   setTimeout(() => {
     div.classList.add('hide');
@@ -511,162 +511,524 @@ async function renderChat(view) {
 
 /* ---------------- 视图 3：配置 ---------------- */
 
-const GROUP_LABELS = {
-  llm: 'LLM', core: '核心', persona: '人格', memory: '记忆',
-  emotion: '情绪', adapters: '适配器', webui: 'WebUI',
-  conversation: '对话隔离', relation: '关系', proactive: '主动回复',
-  groups: '逐群配置', tier_boundaries: '关系档位边界', tiers: '主动间隔档位',
-};
-const FIELD_LABELS = {
-  provider: '提供商', base_url: 'API 地址', api_key: 'API Key', model: '模型',
-  temperature: '温度', max_tokens: '最大 Token', timeout: '超时（秒）',
-  heartbeat_interval: '心跳间隔（秒）', attention_queue_maxsize: '注意力队列上限',
-  decision_batch_size: '决策批大小', short_term_window: '短期对话窗口',
-  name: '名称', prompt: '人格提示词', enabled: '启用', top_k: '检索条数',
-  db_path: '数据库路径', embedder: '向量方案', llm_fallback: 'LLM 兜底精判',
-  threshold: '强度阈值', app_id: 'App ID', secret: 'Secret', token: 'Token',
-  webhook_port: 'Webhook 端口', webhook_path: 'Webhook 路径',
-  ws_url: 'WS 地址', access_token: 'AccessToken', reconnect_interval: '重连间隔（秒）',
+/* 配置说明来自 config_schema.json：分组顺序、中文标签、控件类型、取值范围、
+   是否需重启都在那里声明；这里只负责渲染与回填，字段没登记时退化为原始字段名。 */
+const CONFIG_SCHEMA_URL = 'config_schema.json';
+const configState = { section: '', query: '', showKeys: false, notice: null };
 
-  /* 对话隔离 */
-  private_isolated: '私聊独立会话', default_group_isolated: '群聊默认隔离',
-  default_group_context_window: '群聊默认上下文窗口',
-  isolated: '本群独立会话', context_window: '上下文窗口',
-  /* 关系 */
-  affinity_weight: '好感权重', trust_weight: '信任权重', initial_score: '初始分数',
-  llm_scoring: 'LLM 打分', disclose_private_memory: '允许披露他人记忆',
-  delta_limit: '单次分数变动上限', scoring_cooldown_seconds: '打分冷却（秒）',
-  scoring_timeout_seconds: '打分超时（秒）',
-  stranger: '陌生', familiar: '熟悉', close: '亲近', bestie: '挚友',
-  /* 主动回复 */
-  check_interval_seconds: '检查间隔（秒）',
-  quiet_hours_start: '私聊免打扰开始（时）', quiet_hours_end: '私聊免打扰结束（时）',
-  unanswered_pause_after: '私聊无回应暂停阈值',
-  group_interval_multiplier: '群聊间隔倍率',
-  group_quiet_hours_start: '群聊免打扰开始（时）', group_quiet_hours_end: '群聊免打扰结束（时）',
-  group_unanswered_pause_after: '群聊无回应暂停阈值',
-  min_score_to_activate: '主动触发最低分',
-  min_gap_seconds: '最小投递间隔（秒）',
-  compose_timeout_seconds: '主动内容生成超时（秒）',
-  allow_official_group_push: '允许官方群推送',
-  /* 记忆增补 */
-  max_recall_rows: '全局检索行数上限', recall_window_days: '全局检索预筛窗口（天）',
-};
-const FIELD_HINTS = {
-  provider: 'mock = 离线测试，openai_compat = OpenAI 兼容 API',
-  api_key: '仅本地保存，随配置提交到后端',
-  threshold: '0 ~ 1，规则命中强度超过该值时触发兜底精判',
-  temperature: '0 ~ 2',
-  llm_fallback: '开启后强情绪消息会再交给 LLM 精判一次',
-  min_score_to_activate: '低于此分不主动，与关系档位共用边界',
-  tiers: '单位秒，0 表示不主动',
-  affinity_weight: '0 ~ 1，与信任权重之和须为 1',
-  trust_weight: '0 ~ 1，与好感权重之和须为 1',
-  context_window: '大于 0 且不超过 500',
-  quiet_hours_start: '0 ~ 23，与结束值相等表示不设免打扰',
-};
-
-function fieldInput(path, value) {
-  const type = typeof value;
-  /* 逐群 isolated 可为 null（跟随默认），用三态下拉避免把 null 存成字符串 */
-  if (value === null && /(^|\.)groups\.\d+\.isolated$/.test(path)) {
-    return `<select data-path="${esc(path)}" data-vtype="nullbool" aria-label="${esc(path)}">
-      <option value="" selected>跟随默认</option>
-      <option value="true">本群独立会话</option>
-      <option value="false">本群不独立</option>
-    </select>`;
-  }
-  if (type === 'boolean') {
-    return `<span class="switch">
-      <input type="checkbox" data-path="${esc(path)}" data-vtype="bool" ${value ? 'checked' : ''} aria-label="${esc(path)}">
-      <span class="switch-track"></span><span class="switch-knob"></span>
-    </span>`;
-  }
-  if (type === 'number') {
-    return `<input type="number" step="any" data-path="${esc(path)}" data-vtype="num"
-      value="${esc(value)}" aria-label="${esc(path)}">`;
-  }
-  const isLong = String(value).length > 60 || path.endsWith('prompt');
-  if (isLong) {
-    return `<textarea data-path="${esc(path)}" data-vtype="str" class="prompt" aria-label="${esc(path)}">${esc(value)}</textarea>`;
-  }
-  const isSecret = /key|secret|token/i.test(path);
-  return `<input type="${isSecret ? 'password' : 'text'}" data-path="${esc(path)}" data-vtype="str"
-    value="${esc(value)}" aria-label="${esc(path)}" ${isSecret ? 'placeholder="留空保持不变则原样提交"' : ''}>`;
+function emptyConfigSchema() {
+  return { sections: [], groups: {}, fields: {}, serverFields: {}, keyLabels: {} };
 }
 
-function configGroupHTML(obj, basePath, depth) {
-  return Object.entries(obj || {}).map(([key, value]) => {
-    const path = basePath ? `${basePath}.${key}` : key;
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      /* groups 子对象的键是群号，直接显示出来便于核对 */
-      const title = (/(^|\.)groups$/.test(basePath) && /^\d+$/.test(key))
-        ? `群 ${key}`
-        : (GROUP_LABELS[key] || key);
-      const groupHint = FIELD_HINTS[key];
-      return `<div class="subgroup">
-        <div class="subgroup-title">${esc(title)}${groupHint ? `<span class="label-hint">${esc(groupHint)}</span>` : ''}</div>
-        ${configGroupHTML(value, path, depth + 1)}
-      </div>`;
-    }
-    const hint = FIELD_HINTS[key];
-    return `<div class="field">
-      <label class="field-label" for="f-${esc(path.replace(/\./g, '-'))}">
-        ${esc(FIELD_LABELS[key] || key)}
-        <code>${esc(path)}</code>
-        ${hint ? `<span class="label-hint">${esc(hint)}</span>` : ''}
-      </label>
-      <div>${fieldInput(path, value)}</div>
+async function loadConfigSchema() {
+  const data = await getJSON(CONFIG_SCHEMA_URL);
+  return {
+    sections: Array.isArray(data && data.sections) ? data.sections : [],
+    groups: (data && data.groups) || {},
+    fields: (data && data.fields) || {},
+    serverFields: (data && data.server_fields) || {},
+    keyLabels: (data && data.key_labels) || {},
+  };
+}
+
+function fieldMeta(schema, path) {
+  const spec = schema.fields[path] || {};
+  const key = path.split('.').pop();
+  return {
+    spec,
+    key,
+    type: spec.type || '',
+    label: spec.label || schema.keyLabels[key] || key,
+    hint: spec.hint || '',
+  };
+}
+
+function inferFieldType(value) {
+  if (typeof value === 'boolean') return 'bool';
+  if (typeof value === 'number') return Number.isInteger(value) ? 'int' : 'float';
+  if (typeof value === 'string') return value.length > 80 ? 'text' : 'str';
+  return 'json';
+}
+
+function strListRowHTML(value) {
+  return `<div class="list-row">
+    <input type="text" data-list-item value="${esc(value == null ? '' : value)}" aria-label="列表项">
+    <button type="button" class="btn btn-sm btn-danger" data-list-remove>删除</button>
+  </div>`;
+}
+
+function strListHTML(path, items) {
+  const rows = (Array.isArray(items) ? items : []).map(strListRowHTML).join('');
+  return `<div class="list-editor" data-list="${esc(path)}">${rows}
+    <button type="button" class="btn btn-sm" data-list-add>添加一项</button>
+  </div>`;
+}
+
+function jsonEditorHTML(path, value) {
+  return `<textarea class="json" data-json="${esc(path)}" spellcheck="false">${esc(JSON.stringify(value === undefined ? null : value, null, 2))}</textarea>
+    <span class="label-hint">JSON 格式，修改需谨慎</span>`;
+}
+
+function serverCardHTML(schema, server) {
+  const meta = schema.serverFields || {};
+  const label = (field) => esc((meta[field] && meta[field].label) || field);
+  const hint = (field) => ((meta[field] && meta[field].hint)
+    ? `<span class="label-hint">${esc(meta[field].hint)}</span>` : '');
+  const transport = server.transport || 'stdio';
+  const options = ((meta.transport && meta.transport.options) || [])
+    .map((o) => `<option value="${esc(o.value)}" ${o.value === transport ? 'selected' : ''}>${esc(o.label || o.value)}</option>`)
+    .join('');
+  const stdioHidden = transport === 'stdio' ? '' : ' hidden';
+  const remoteHidden = transport === 'stdio' ? ' hidden' : '';
+  const args = Array.isArray(server.args) ? server.args.join('\n') : '';
+  const env = Object.entries(server.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
+  return `<div class="server-card" data-server-row>
+    <div class="server-head">
+      <span class="server-title">服务器 <b data-server-index></b></span>
+      <label class="auto-toggle"><input type="checkbox" data-sfield="enabled" ${server.enabled !== false ? 'checked' : ''}> ${label('enabled')}</label>
+      <button type="button" class="btn btn-sm btn-danger" data-server-remove>删除</button>
+    </div>
+    <div class="server-grid">
+      <label class="server-field"><span class="server-label">${label('name')}${hint('name')}</span>
+        <input type="text" data-sfield="name" value="${esc(server.name || '')}"></label>
+      <label class="server-field"><span class="server-label">${label('transport')}</span>
+        <select data-sfield="transport">${options}</select></label>
+      <label class="server-field"><span class="server-label">${label('timeout')}</span>
+        <input type="number" step="any" min="0" data-sfield="timeout" value="${esc(server.timeout == null ? 30 : server.timeout)}"></label>
+      <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('command')}${hint('command')}</span>
+        <input type="text" data-sfield="command" value="${esc(server.command || '')}"></label>
+      <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('args')}${hint('args')}</span>
+        <textarea data-sfield="args" rows="3">${esc(args)}</textarea></label>
+      <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('env')}${hint('env')}</span>
+        <textarea data-sfield="env" rows="3">${esc(env)}</textarea></label>
+      <label class="server-field" data-remote-only${remoteHidden}><span class="server-label">${label('url')}${hint('url')}</span>
+        <input type="text" data-sfield="url" value="${esc(server.url || '')}"></label>
+    </div>
+  </div>`;
+}
+
+function serversHTML(schema, path, servers) {
+  const rows = (Array.isArray(servers) ? servers : []).map((s) => serverCardHTML(schema, s || {})).join('');
+  return `<div class="servers" data-servers="${esc(path)}">${rows}
+    <button type="button" class="btn btn-sm" data-server-add>添加 MCP 服务器</button>
+  </div>`;
+}
+
+function groupMapHTML(schema, path, groups) {
+  const entries = Object.entries(groups || {});
+  if (!entries.length) {
+    return `<p class="hint">暂无逐群配置。如需单独设置某个群，可在配置文件的 [conversation.groups."群号"] 中添加。</p>`;
+  }
+  return entries.map(([gid, group]) => {
+    const cfg = group && typeof group === 'object' ? group : {};
+    const base = `${path}.${gid}`;
+    return `<div class="subgroup">
+      <div class="subgroup-title">群 ${esc(gid)}</div>
+      ${fieldRowHTML(schema, `${base}.isolated`, cfg.isolated == null ? null : cfg.isolated, 'nullbool')}
+      ${fieldRowHTML(schema, `${base}.context_window`, cfg.context_window, 'int')}
     </div>`;
   }).join('');
 }
 
+function controlHTML(schema, path, value, type, id) {
+  const spec = schema.fields[path] || {};
+  const common = `data-path="${esc(path)}"`;
+  if (type === 'bool') {
+    return { hasId: true, html: `<span class="switch">
+      <input type="checkbox" id="${esc(id)}" ${common} data-vtype="bool" ${value ? 'checked' : ''}>
+      <span class="switch-track"></span><span class="switch-knob"></span>
+    </span>` };
+  }
+  if (type === 'nullbool') {
+    return { hasId: true, html: `<select id="${esc(id)}" ${common} data-vtype="nullbool">
+      <option value="" ${value == null ? 'selected' : ''}>跟随默认</option>
+      <option value="true" ${value === true ? 'selected' : ''}>本群独立会话</option>
+      <option value="false" ${value === false ? 'selected' : ''}>本群不独立</option>
+    </select>` };
+  }
+  if (type === 'int' || type === 'float') {
+    const attrs = [`step="${type === 'int' ? '1' : 'any'}"`];
+    if (typeof spec.min === 'number') attrs.push(`min="${spec.min}"`);
+    if (typeof spec.max === 'number') attrs.push(`max="${spec.max}"`);
+    return { hasId: true, html: `<input type="number" id="${esc(id)}" ${common}
+      data-vtype="num" data-ntype="${type}" ${attrs.join(' ')} value="${esc(value == null ? '' : value)}">` };
+  }
+  if (type === 'select') {
+    const options = Array.isArray(spec.options) ? spec.options : [];
+    const known = options.some((o) => o.value === value);
+    const extra = known ? '' : `<option value="${esc(value)}" selected>${esc(value)}（当前值）</option>`;
+    const body = options.map((o) => `<option value="${esc(o.value)}" ${o.value === value ? 'selected' : ''}>${esc(o.label || o.value)}</option>`).join('');
+    return { hasId: true, html: `<select id="${esc(id)}" ${common} data-vtype="str">${extra}${body}</select>` };
+  }
+  if (type === 'text') {
+    return { hasId: true, html: `<textarea id="${esc(id)}" ${common} data-vtype="str" class="${path.endsWith('prompt') ? 'prompt' : ''}">${esc(value)}</textarea>` };
+  }
+  if (type === 'secret') {
+    return { hasId: true, html: `<input type="password" id="${esc(id)}" ${common} data-vtype="str" autocomplete="off" value="${esc(value)}">` };
+  }
+  if (type === 'strlist') return { hasId: false, html: strListHTML(path, value) };
+  if (type === 'servers') return { hasId: false, html: serversHTML(schema, path, value) };
+  if (type === 'group_map') return { hasId: false, html: groupMapHTML(schema, path, value) };
+  if (type === 'json') return { hasId: false, html: jsonEditorHTML(path, value) };
+  return { hasId: true, html: `<input type="text" id="${esc(id)}" ${common} data-vtype="str" value="${esc(value)}">` };
+}
+
+function fieldRowHTML(schema, path, value, overrideType) {
+  const meta = fieldMeta(schema, path);
+  const type = overrideType || meta.type || inferFieldType(value);
+  const id = `f-${path.replace(/[^\w]+/g, '-')}`;
+  const control = controlHTML(schema, path, value, type, id);
+  const wide = ['strlist', 'servers', 'group_map', 'json'].includes(type);
+  const tag = control.hasId ? 'label' : 'div';
+  const forAttr = control.hasId ? ` for="${esc(id)}"` : '';
+  const search = `${meta.label} ${meta.hint} ${path}`.toLowerCase();
+  return `<div class="field${wide ? ' field-wide' : ''}" data-field="${esc(path)}" data-search="${esc(search)}">
+    <${tag} class="field-label"${forAttr}>
+      <span class="label-text">${esc(meta.label)}</span>
+      ${meta.spec.restart ? '<span class="badge badge-warn" title="修改后需要重启服务才会生效">需重启</span>' : ''}
+      <code class="field-key">${esc(path)}</code>
+      ${meta.hint ? `<span class="label-hint">${esc(meta.hint)}</span>` : ''}
+    </${tag}>
+    <div class="field-control">${control.html}</div>
+  </div>`;
+}
+
+function configEntriesHTML(schema, basePath, obj) {
+  return Object.entries(obj || {}).map(([key, value]) => {
+    const path = basePath ? `${basePath}.${key}` : key;
+    const spec = schema.fields[path] || {};
+    if (Array.isArray(value)) return fieldRowHTML(schema, path, value, spec.type || 'json');
+    if (value && typeof value === 'object') {
+      if (spec.type === 'group_map') return fieldRowHTML(schema, path, value, 'group_map');
+      const group = schema.groups[path] || {};
+      return `<div class="subgroup">
+        <div class="subgroup-title">${esc(group.label || key)}${group.desc ? `<span class="label-hint">${esc(group.desc)}</span>` : ''}</div>
+        ${configEntriesHTML(schema, path, value)}
+      </div>`;
+    }
+    return fieldRowHTML(schema, path, value);
+  }).join('');
+}
+
+function configSectionHTML(schema, section, obj) {
+  return `<section class="card config-section" data-section="${esc(section.key)}" hidden>
+    <div class="card-head">
+      <h2>${esc(section.label)}</h2>
+      ${section.desc ? `<span class="section-desc">${esc(section.desc)}</span>` : ''}
+    </div>
+    <div class="card-body">${configEntriesHTML(schema, section.key, obj)}</div>
+  </section>`;
+}
+
+function renumberServers(root) {
+  $$('[data-servers]', root).forEach((box) => {
+    $$('[data-server-index]', box).forEach((tag, index) => { tag.textContent = String(index + 1); });
+  });
+}
+
+function showConfigSection(root, key) {
+  configState.section = key;
+  $$('.config-nav-item', root).forEach((btn) => btn.classList.toggle('active', btn.dataset.target === key));
+  if (configState.query.trim()) return;
+  $$('.config-section', root).forEach((pane) => { pane.hidden = pane.dataset.section !== key; });
+}
+
+function applyConfigFilter(root) {
+  const query = configState.query.trim().toLowerCase();
+  const searching = query !== '';
+  let count = 0;
+  $$('.config-section', root).forEach((pane) => {
+    let visible = 0;
+    $$('.field', pane).forEach((field) => {
+      const hit = !searching || (field.dataset.search || '').includes(query);
+      field.hidden = !hit;
+      if (hit) visible += 1;
+    });
+    $$('.subgroup', pane).forEach((group) => {
+      group.hidden = !$$('.field', group).some((field) => !field.hidden);
+    });
+    pane.hidden = searching ? visible === 0 : pane.dataset.section !== configState.section;
+    count += visible;
+  });
+  const nav = $('#config-nav', root);
+  if (nav) nav.hidden = searching;
+  const counter = $('#config-search-count', root);
+  if (counter) counter.textContent = searching ? `找到 ${count} 项设置` : '';
+}
+
+function setConfigDirty(root, dirty) {
+  const badge = $('#config-dirty', root);
+  if (badge) badge.hidden = !dirty;
+  if (dirty) {
+    configState.notice = null;
+    const notice = $('#config-notice', root);
+    if (notice) notice.innerHTML = '';
+  }
+}
+
+function toggleServerTransport(row) {
+  const select = $('[data-sfield="transport"]', row);
+  if (!select) return;
+  const stdio = select.value === 'stdio';
+  $$('[data-stdio-only]', row).forEach((el) => { el.hidden = !stdio; });
+  $$('[data-remote-only]', row).forEach((el) => { el.hidden = stdio; });
+}
+
+function readServerRows(box, errors) {
+  const servers = [];
+  const names = new Set();
+  $$('[data-server-row]', box).forEach((row, index) => {
+    const order = index + 1;
+    const get = (field) => $(`[data-sfield="${field}"]`, row);
+    const name = get('name').value.trim();
+    if (!name) { errors.push(`第 ${order} 个 MCP 服务器没有填写名称`); return; }
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(name)) {
+      errors.push(`第 ${order} 个 MCP 服务器的名称「${name}」不合法：只能包含字母、数字、下划线、连字符`);
+      return;
+    }
+    if (names.has(name)) { errors.push(`MCP 服务器名称「${name}」重复`); return; }
+    names.add(name);
+
+    const rawTimeout = String(get('timeout').value).trim();
+    const timeout = Number(rawTimeout);
+    if (rawTimeout === '' || !Number.isFinite(timeout)) {
+      errors.push(`MCP 服务器「${name}」的超时需要填写数字`);
+      return;
+    }
+    const env = {};
+    get('env').value.split('\n').forEach((line) => {
+      const text = line.trim();
+      if (!text) return;
+      const eq = text.indexOf('=');
+      if (eq <= 0) {
+        errors.push(`MCP 服务器「${name}」的环境变量「${text}」格式应为 KEY=VALUE`);
+        return;
+      }
+      env[text.slice(0, eq).trim()] = text.slice(eq + 1);
+    });
+    servers.push({
+      name,
+      enabled: get('enabled').checked,
+      transport: get('transport').value,
+      command: get('command').value.trim(),
+      args: get('args').value.split('\n').map((s) => s.trim()).filter((s) => s !== ''),
+      env,
+      url: get('url').value.trim(),
+      timeout,
+    });
+  });
+  return servers;
+}
+
+function collectConfig(root, schema, base) {
+  const out = JSON.parse(JSON.stringify(base));
+  const errors = [];
+  const setPath = (path, value) => {
+    const parts = path.split('.');
+    let node = out;
+    for (let i = 0; i < parts.length - 1; i += 1) node = node ? node[parts[i]] : undefined;
+    const key = parts[parts.length - 1];
+    if (node && typeof node === 'object' && key in node) node[key] = value;
+  };
+
+  $$('[data-path]', root).forEach((input) => {
+    const path = input.dataset.path;
+    const label = fieldMeta(schema, path).label;
+    const vtype = input.dataset.vtype;
+    if (vtype === 'bool') { setPath(path, input.checked); return; }
+    if (vtype === 'nullbool') { setPath(path, input.value === '' ? null : input.value === 'true'); return; }
+    if (vtype === 'num') {
+      const raw = String(input.value).trim();
+      const num = Number(raw);
+      if (raw === '' || !Number.isFinite(num)) { errors.push(`「${label}」需要填写数字`); return; }
+      if (input.dataset.ntype === 'int' && !Number.isInteger(num)) { errors.push(`「${label}」必须是整数`); return; }
+      setPath(path, num);
+      return;
+    }
+    setPath(path, input.value);
+  });
+
+  $$('[data-list]', root).forEach((box) => {
+    const path = box.dataset.list;
+    const items = $$('[data-list-item]', box).map((el) => el.value.trim());
+    if (items.some((item) => item === '')) {
+      errors.push(`「${fieldMeta(schema, path).label}」里有空项，请填写或删除`);
+      return;
+    }
+    setPath(path, items);
+  });
+
+  $$('[data-json]', root).forEach((box) => {
+    const path = box.dataset.json;
+    try {
+      setPath(path, JSON.parse(box.value));
+    } catch (e) {
+      errors.push(`「${fieldMeta(schema, path).label}」不是合法的 JSON`);
+    }
+  });
+
+  $$('[data-servers]', root).forEach((box) => {
+    setPath(box.dataset.servers, readServerRows(box, errors));
+  });
+
+  return { out, errors };
+}
+
+function configNoticeHTML() {
+  const notice = configState.notice;
+  const body = notice
+    ? `<div class="notice notice-${notice.kind}">${icon(notice.kind === 'success' ? 'i-check' : 'i-alert')}
+    <span>${esc(notice.text)}</span></div>`
+    : '';
+  return `<div id="config-notice" class="config-notice">${body}</div>`;
+}
+
+function restartNotice(schema, paths) {
+  const labels = paths.map((path) => fieldMeta(schema, path).label);
+  const head = labels.slice(0, 12).join('、');
+  const tail = labels.length > 12 ? ` 等 ${labels.length} 项` : '';
+  return { kind: 'warn', text: `已保存，以下设置重启服务后生效：${head}${tail}` };
+}
+
 async function renderConfig(view) {
   const load = async () => {
-    const config = await getJSON('/api/config');
+    const [config, schema] = await Promise.all([
+      getJSON('/api/config'),
+      loadConfigSchema().catch(() => null),
+    ]);
     if (!config || typeof config !== 'object') throw new Error('配置数据格式异常');
+    const schemaOk = schema !== null;
+    const schemaData = schema || emptyConfigSchema();
+
+    const declared = schemaData.sections.filter((s) => s && config[s.key]);
+    const declaredKeys = new Set(declared.map((s) => s.key));
+    const sections = declared.concat(
+      Object.keys(config).filter((key) => !declaredKeys.has(key))
+        .map((key) => ({ key, label: key, desc: '' })),
+    );
+    if (!sections.some((s) => s.key === configState.section)) {
+      configState.section = sections.length ? sections[0].key : '';
+    }
+
     view.innerHTML = `
-      <div class="card">
-        <div class="card-head">${icon('i-config', 'card-icon')}<h2>忆梦配置</h2>
-          <div class="head-side">
-            <button class="btn btn-primary" id="config-save-btn">${icon('i-save')}保存配置</button>
+      <div class="config-root${configState.showKeys ? ' show-keys' : ''}" id="config-root">
+        <div class="card config-toolbar">
+          <div class="card-head">${icon('i-config', 'card-icon')}<h2>忆梦配置</h2>
+            <div class="head-side">
+              <span class="badge badge-warn" id="config-dirty" hidden>有未保存的修改</span>
+              <label class="auto-toggle"><input type="checkbox" id="config-show-keys" ${configState.showKeys ? 'checked' : ''}> 显示字段名</label>
+              <button class="btn" id="config-reload-btn">${icon('i-refresh')}重新载入</button>
+              <button class="btn btn-primary" id="config-save-btn">${icon('i-save')}保存配置</button>
+            </div>
+          </div>
+          <div class="card-body config-search">
+            <input type="search" id="config-search" placeholder="搜索设置项，例如：端口、记忆、免打扰" aria-label="搜索设置项" value="${esc(configState.query)}">
+            <span class="hint" id="config-search-count"></span>
+          </div>
+          ${schemaOk ? '' : '<div class="card-body"><div class="error-banner">配置说明加载失败，暂时显示原始字段名。</div></div>'}
+          ${configNoticeHTML()}
+        </div>
+        <div class="config-layout">
+          <nav class="config-nav" id="config-nav" aria-label="配置分组">
+            ${sections.map((s) => `<button type="button" class="config-nav-item" data-target="${esc(s.key)}">${esc(s.label)}</button>`).join('')}
+          </nav>
+          <div class="config-panes">
+            ${sections.map((s) => configSectionHTML(schemaData, s, config[s.key])).join('')}
           </div>
         </div>
-        <div class="card-body">${configGroupHTML(config, '', 0)}</div>
         <div id="config-error"></div>
       </div>`;
 
-    $('#config-save-btn', view).addEventListener('click', async (e0) => {
-      const btn = e0.currentTarget;
-      btn.disabled = true;
-      $('#config-error', view).innerHTML = '';
-      /* 按字段声明类型回填到原对象结构 */
-      const out = JSON.parse(JSON.stringify(config));
-      let changed = 0;
-      $$('[data-path]', view).forEach((input) => {
-        const path = input.dataset.path.split('.');
-        let node = out;
-        for (let i = 0; i < path.length - 1; i++) node = node[path[i]];
-        const key = path[path.length - 1];
-        let val;
-        if (input.dataset.vtype === 'bool') val = input.checked;
-        else if (input.dataset.vtype === 'num') val = Number(input.value);
-        else if (input.dataset.vtype === 'nullbool') val = input.value === '' ? null : input.value === 'true';
-        else val = input.value;
-        if (node && key in node) {
-          node[key] = val;
-          changed++;
-        }
-      });
-      try {
-        await sendJSON('PUT', '/api/config', out);
-        toast(`配置已保存（${changed} 项）`);
-      } catch (err) {
-        $('#config-error', view).innerHTML = `<div class="inline-error">${esc(err.message)}</div>`;
-        toast(`保存失败：${err.message}`, 'error');
-      } finally {
-        btn.disabled = false;
+    const root = $('#config-root', view);
+    renumberServers(root);
+    showConfigSection(root, configState.section);
+    applyConfigFilter(root);
+
+    const save = async () => {
+      const errorBox = $('#config-error', root);
+      const { out, errors } = collectConfig(root, schemaData, config);
+      if (errors.length) {
+        errorBox.innerHTML = `<div class="inline-error"><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>`;
+        toast(`有 ${errors.length} 项设置需要修正`, 'error');
+        return;
       }
+      errorBox.innerHTML = '';
+      const btn = $('#config-save-btn', root);
+      btn.disabled = true;
+      let resp;
+      try {
+        resp = await sendJSON('PUT', '/api/config', out);
+      } catch (err) {
+        errorBox.innerHTML = `<div class="inline-error">${esc(err.message)}</div>`;
+        toast(`保存失败：${err.message}`, 'error');
+        btn.disabled = false;
+        return;
+      }
+      btn.disabled = false;
+      const reloaded = (resp && resp.reloaded) || [];
+      const restart = (resp && resp.restart_required) || [];
+      setConfigDirty(root, false);
+      if (resp && resp.saved === false) {
+        configState.notice = { kind: 'error', text: '配置已生效，但写入配置文件失败，请检查磁盘权限后重试。' };
+        toast('配置已生效，但写入配置文件失败', 'error');
+      } else if (restart.length) {
+        configState.notice = restartNotice(schemaData, restart);
+        toast(`配置已保存：${reloaded.length} 项即时生效，${restart.length} 项需重启服务`, 'warn');
+      } else {
+        configState.notice = null;
+        toast(`配置已保存，${reloaded.length} 项已即时生效`);
+      }
+      try {
+        await load();
+      } catch (err) {
+        toast(`配置已保存，但刷新页面失败：${err.message}`, 'warn');
+      }
+    };
+
+    root.addEventListener('click', (event) => {
+      const target = event.target.closest('button');
+      if (!target || !root.contains(target)) return;
+      if (target.id === 'config-save-btn') { save(); return; }
+      if (target.id === 'config-reload-btn') {
+        load().catch((err) => toast(`重新载入失败：${err.message}`, 'error'));
+        return;
+      }
+      if (target.dataset.target) { showConfigSection(root, target.dataset.target); return; }
+      if (target.hasAttribute('data-list-add')) {
+        target.insertAdjacentHTML('beforebegin', strListRowHTML(''));
+      } else if (target.hasAttribute('data-list-remove')) {
+        target.closest('.list-row').remove();
+      } else if (target.hasAttribute('data-server-add')) {
+        target.insertAdjacentHTML('beforebegin', serverCardHTML(schemaData, { transport: 'stdio', timeout: 30 }));
+        renumberServers(root);
+      } else if (target.hasAttribute('data-server-remove')) {
+        target.closest('[data-server-row]').remove();
+        renumberServers(root);
+      } else {
+        return;
+      }
+      setConfigDirty(root, true);
+    });
+
+    root.addEventListener('input', (event) => {
+      if (event.target.id === 'config-search') {
+        configState.query = event.target.value;
+        applyConfigFilter(root);
+        return;
+      }
+      setConfigDirty(root, true);
+    });
+
+    root.addEventListener('change', (event) => {
+      if (event.target.id === 'config-show-keys') {
+        configState.showKeys = event.target.checked;
+        root.classList.toggle('show-keys', configState.showKeys);
+        return;
+      }
+      if (event.target.dataset && event.target.dataset.sfield === 'transport') {
+        toggleServerTransport(event.target.closest('[data-server-row]'));
+      }
+      setConfigDirty(root, true);
     });
   };
   try {

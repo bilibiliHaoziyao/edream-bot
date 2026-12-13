@@ -1,0 +1,271 @@
+{
+  "sections": [
+    { "key": "llm", "label": "语言模型", "desc": "模型接口、密钥与生成参数" },
+    { "key": "persona", "label": "人格", "desc": "忆梦的名字与自我设定" },
+    { "key": "memory", "label": "长期记忆", "desc": "记忆库、向量方案与反思任务" },
+    { "key": "emotion", "label": "情绪", "desc": "情绪识别与模型兜底精判" },
+    { "key": "relation", "label": "关系", "desc": "好感 / 信任打分与档位门槛" },
+    { "key": "proactive", "label": "主动回复", "desc": "主动关怀的间隔、免打扰与各档位节奏" },
+    { "key": "conversation", "label": "会话隔离", "desc": "私聊 / 群聊的上下文分片与逐群配置" },
+    { "key": "core", "label": "核心运行", "desc": "心跳、注意力队列与工具输出处理" },
+    { "key": "feed", "label": "视频投喂", "desc": "B 站视频推荐的关键词、频率与 Cookie" },
+    { "key": "agent", "label": "文档助手", "desc": "沙箱工作区读写与文档生成（默认关闭）" },
+    { "key": "mcp", "label": "MCP 客户端", "desc": "把外部 MCP 服务器的工具暴露给模型（默认关闭）" },
+    { "key": "adapters", "label": "平台接入", "desc": "QQ 官方机器人与 OneBot 适配器（默认关闭）" },
+    { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" }
+  ],
+  "groups": {
+    "adapters.qq_official": { "label": "QQ 官方机器人", "desc": "q.qq.com 开放平台 Bot" },
+    "adapters.qq_onebot": { "label": "OneBot v11 接入", "desc": "反向 WebSocket 连接" },
+    "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
+    "proactive.tiers": { "label": "各档位主动间隔", "desc": "单位：秒，0 表示该档位不主动" },
+    "conversation.groups": { "label": "逐群配置", "desc": "为指定群号单独设置隔离与上下文窗口" }
+  },
+  "fields": {
+    "llm.provider": {
+      "label": "接口协议",
+      "type": "select",
+      "restart": true,
+      "hint": "mock 为离线测试，不联网；openai_compat 适配 OpenAI、Ollama 等兼容接口",
+      "options": [
+        { "value": "mock", "label": "离线测试（mock）" },
+        { "value": "openai_compat", "label": "OpenAI 兼容接口" }
+      ]
+    },
+    "llm.base_url": {
+      "label": "接口地址",
+      "type": "str",
+      "restart": true,
+      "hint": "需带 /v1；Ollama 示例：http://127.0.0.1:11434/v1"
+    },
+    "llm.api_key": {
+      "label": "API 密钥",
+      "type": "secret",
+      "restart": true,
+      "hint": "仅保存在本地配置文件，不会外传"
+    },
+    "llm.model": { "label": "模型名称", "type": "str", "hint": "例如 gpt-4o-mini、qwen3" },
+    "llm.temperature": {
+      "label": "采样温度",
+      "type": "float",
+      "min": 0,
+      "max": 2,
+      "hint": "0 ~ 2，越高回复越发散"
+    },
+    "llm.max_tokens": { "label": "单次最大生成长度", "type": "int", "min": 1, "hint": "单位：Token" },
+    "llm.timeout": { "label": "请求超时", "type": "float", "min": 0, "restart": true, "hint": "单位：秒" },
+
+    "persona.name": { "label": "人格名称", "type": "str", "hint": "忆梦对外使用的名字" },
+    "persona.prompt": {
+      "label": "人格设定",
+      "type": "text",
+      "hint": "忆梦的自我设定，会作为系统提示词参与每次回复"
+    },
+
+    "memory.enabled": { "label": "启用长期记忆", "type": "bool", "restart": true },
+    "memory.top_k": { "label": "每次检索条数", "type": "int", "min": 1, "hint": "每次召回取最相关的几条记忆" },
+    "memory.db_path": { "label": "记忆库路径", "type": "str", "restart": true, "hint": "SQLite 文件路径，支持 ~" },
+    "memory.embedder": {
+      "label": "向量方案",
+      "type": "select",
+      "restart": true,
+      "hint": "本地哈希向量离线可用；OpenAI 方案需要可用的接口地址与密钥",
+      "options": [
+        { "value": "hashing", "label": "本地哈希向量（离线可用）" },
+        { "value": "openai", "label": "OpenAI 兼容向量接口" }
+      ]
+    },
+    "memory.embedding_model": {
+      "label": "向量模型",
+      "type": "str",
+      "restart": true,
+      "hint": "向量方案选 OpenAI 时生效"
+    },
+    "memory.reflect_interval_hours": {
+      "label": "反思间隔",
+      "type": "float",
+      "restart": true,
+      "hint": "单位：小时，≤ 0 表示关闭反思任务"
+    },
+    "memory.reflect_recent_count": {
+      "label": "每轮反思取用条数",
+      "type": "int",
+      "min": 1,
+      "restart": true,
+      "hint": "每次反思回顾的近期记忆条数"
+    },
+    "memory.max_recall_rows": {
+      "label": "全局检索行数上限",
+      "type": "int",
+      "min": 1,
+      "hint": "记忆总量超过该值后按时间窗预筛，避免全表扫描"
+    },
+    "memory.recall_window_days": {
+      "label": "全局检索时间窗",
+      "type": "int",
+      "min": 1,
+      "hint": "单位：天，超限时只检索该窗口内的记忆"
+    },
+
+    "emotion.enabled": { "label": "启用情绪引擎", "type": "bool" },
+    "emotion.llm_fallback": {
+      "label": "模型兜底精判",
+      "type": "bool",
+      "hint": "开启后强情绪消息会再交给模型判断一次"
+    },
+    "emotion.threshold": {
+      "label": "兜底触发阈值",
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "hint": "0 ~ 1，规则命中强度超过该值才触发兜底"
+    },
+
+    "relation.enabled": { "label": "启用关系系统", "type": "bool", "restart": true },
+    "relation.affinity_weight": {
+      "label": "好感权重",
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "hint": "0 ~ 1，与信任权重之和须为 1"
+    },
+    "relation.trust_weight": {
+      "label": "信任权重",
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "hint": "0 ~ 1，与好感权重之和须为 1"
+    },
+    "relation.initial_score": { "label": "初始分数", "type": "float", "min": 0, "max": 100, "hint": "新用户的好感 / 信任起始分" },
+    "relation.llm_scoring": { "label": "模型打分", "type": "bool", "hint": "关闭后只用规则打分" },
+    "relation.disclose_private_memory": {
+      "label": "允许披露他人记忆",
+      "type": "bool",
+      "hint": "关闭后不会在群聊中提及他人的私聊内容"
+    },
+    "relation.delta_limit": {
+      "label": "单次分数变动上限",
+      "type": "float",
+      "min": 0,
+      "max": 20,
+      "hint": "0 ~ 20，防止一次对话大幅改变关系"
+    },
+    "relation.scoring_cooldown_seconds": { "label": "打分冷却", "type": "float", "min": 0, "hint": "单位：秒，同一用户两次打分的最小间隔" },
+    "relation.scoring_timeout_seconds": { "label": "打分超时", "type": "float", "min": 0, "max": 30, "hint": "单位：秒" },
+    "relation.tier_boundaries.familiar": { "label": "熟悉门槛", "type": "float", "min": 0, "max": 100, "hint": "综合分达到该值进入「熟悉」" },
+    "relation.tier_boundaries.close": { "label": "亲近门槛", "type": "float", "min": 0, "max": 100, "hint": "综合分达到该值进入「亲近」" },
+    "relation.tier_boundaries.bestie": { "label": "挚友门槛", "type": "float", "min": 0, "max": 100, "hint": "综合分达到该值进入「挚友」" },
+
+    "proactive.enabled": { "label": "启用主动回复", "type": "bool", "restart": true },
+    "proactive.check_interval_seconds": { "label": "检查间隔", "type": "float", "min": 60, "hint": "单位：秒，不小于 60" },
+    "proactive.quiet_hours_start": { "label": "私聊免打扰开始", "type": "int", "min": 0, "max": 23, "hint": "0 ~ 23 点" },
+    "proactive.quiet_hours_end": { "label": "私聊免打扰结束", "type": "int", "min": 0, "max": 23, "hint": "与开始值相同表示不设免打扰" },
+    "proactive.unanswered_pause_after": { "label": "私聊无回应暂停阈值", "type": "int", "min": 1, "hint": "连续多少次主动无回应后暂停" },
+    "proactive.group_interval_multiplier": { "label": "群聊间隔倍率", "type": "float", "min": 1, "hint": "群聊主动间隔 = 私聊间隔 × 倍率" },
+    "proactive.group_quiet_hours_start": { "label": "群聊免打扰开始", "type": "int", "min": 0, "max": 23, "hint": "0 ~ 23 点" },
+    "proactive.group_quiet_hours_end": { "label": "群聊免打扰结束", "type": "int", "min": 0, "max": 23, "hint": "与开始值相同表示不设免打扰" },
+    "proactive.group_unanswered_pause_after": { "label": "群聊无回应暂停阈值", "type": "int", "min": 1, "hint": "连续多少次主动无回应后暂停" },
+    "proactive.min_score_to_activate": {
+      "label": "主动触发最低分",
+      "type": "float",
+      "min": 0,
+      "max": 100,
+      "hint": "综合分低于该值不主动，且不得低于「熟悉」门槛"
+    },
+    "proactive.min_gap_seconds": { "label": "最小投递间隔", "type": "float", "min": 0, "hint": "单位：秒，两次主动消息的最小间隔" },
+    "proactive.compose_timeout_seconds": { "label": "主动内容生成超时", "type": "float", "min": 0, "max": 30, "hint": "单位：秒" },
+    "proactive.allow_official_group_push": { "label": "允许官方群推送", "type": "bool" },
+    "proactive.tiers.stranger": { "label": "陌生档间隔", "type": "int", "min": 0, "hint": "必须为 0，陌生档不主动" },
+    "proactive.tiers.familiar": { "label": "熟悉档间隔", "type": "int", "min": 0 },
+    "proactive.tiers.close": { "label": "亲近档间隔", "type": "int", "min": 0 },
+    "proactive.tiers.bestie": { "label": "挚友档间隔", "type": "int", "min": 0 },
+
+    "conversation.enabled": { "label": "启用会话隔离", "type": "bool", "hint": "关闭后所有对话共用同一个上下文" },
+    "conversation.private_isolated": { "label": "私聊独立会话", "type": "bool", "hint": "每个私聊对象单独维护上下文" },
+    "conversation.default_group_isolated": { "label": "群聊默认隔离", "type": "bool", "hint": "未单独配置的群按此设置处理" },
+    "conversation.default_group_context_window": { "label": "群聊默认上下文窗口", "type": "int", "min": 1, "max": 500, "hint": "1 ~ 500 条消息" },
+    "conversation.groups": {
+      "label": "逐群配置",
+      "type": "group_map",
+      "restart": false,
+      "hint": "群号来自配置文件；没有配置任何群时此处为空"
+    },
+
+    "core.heartbeat_interval": { "label": "心跳间隔", "type": "float", "min": 0, "restart": true, "hint": "单位：秒，Agent 主循环的轮询节奏" },
+    "core.attention_queue_maxsize": { "label": "注意力队列上限", "type": "int", "min": 1, "restart": true, "hint": "待处理事件队列的最大长度" },
+    "core.decision_batch_size": { "label": "单次决策批量", "type": "int", "min": 1, "hint": "每轮心跳最多处理的事件数" },
+    "core.short_term_window": { "label": "短期对话窗口", "type": "int", "min": 1, "restart": true, "hint": "送入模型的最近消息条数" },
+    "core.max_tool_output_chars": { "label": "工具输出长度上限", "type": "int", "hint": "工具输出回喂模型的最大字符数，≤ 0 表示不截断" },
+    "core.sanitize_tool_output": { "label": "工具输出脱敏", "type": "bool", "hint": "开启后工具输出进模型前做编号 / 时间兜底处理" },
+
+    "feed.interval_minutes": { "label": "自动投喂间隔", "type": "int", "min": 0, "hint": "单位：分钟，≤ 0 表示关闭自动投喂" },
+    "feed.keywords": { "label": "兴趣关键词", "type": "strlist", "hint": "用户没有偏好时使用的兜底关键词" },
+    "feed.max_push": { "label": "单次推送条数", "type": "int", "min": 1 },
+    "feed.cookie": { "label": "B 站 Cookie", "type": "secret", "hint": "例如 SESSDATA=...；留空为游客模式" },
+
+    "agent.enabled": { "label": "启用文档助手", "type": "bool", "restart": true, "hint": "开启后模型可读写沙箱工作区并生成文档" },
+    "agent.workspace": { "label": "沙箱工作区", "type": "str", "restart": true, "hint": "所有文件操作都限制在该目录内" },
+    "agent.allow_write": { "label": "允许写入", "type": "bool", "restart": true, "hint": "关闭后只能读取，不能创建或修改文件" },
+    "agent.max_tool_rounds": { "label": "单轮工具调用上限", "type": "int", "min": 1, "restart": true },
+    "agent.max_read_chars": { "label": "单次读取字符上限", "type": "int", "min": 1, "restart": true },
+    "agent.max_file_bytes": { "label": "单个文件大小上限", "type": "int", "min": 1, "restart": true, "hint": "单位：字节" },
+    "agent.max_list_entries": { "label": "列目录条数上限", "type": "int", "min": 1, "restart": true },
+
+    "mcp.enabled": { "label": "启用 MCP 客户端", "type": "bool", "restart": true },
+    "mcp.servers": {
+      "label": "MCP 服务器",
+      "type": "servers",
+      "restart": true,
+      "hint": "stdio 以子进程启动命令；sse / http 连接远程端点"
+    },
+    "mcp.tool_timeout": { "label": "工具调用超时", "type": "float", "min": 0, "restart": true, "hint": "单位：秒" },
+
+    "adapters.qq_official.enabled": { "label": "启用 QQ 官方机器人", "type": "bool", "restart": true },
+    "adapters.qq_official.app_id": { "label": "App ID", "type": "str", "restart": true },
+    "adapters.qq_official.secret": { "label": "App Secret", "type": "secret", "restart": true },
+    "adapters.qq_official.token": {
+      "label": "Access Token",
+      "type": "secret",
+      "restart": true,
+      "hint": "留空则用 App ID + Secret 自动获取并刷新"
+    },
+    "adapters.qq_official.webhook_port": { "label": "Webhook 端口", "type": "int", "min": 1, "max": 65535, "restart": true },
+    "adapters.qq_official.webhook_path": { "label": "Webhook 路径", "type": "str", "restart": true },
+
+    "adapters.qq_onebot.enabled": { "label": "启用 OneBot 适配器", "type": "bool", "restart": true },
+    "adapters.qq_onebot.ws_url": { "label": "WS 地址", "type": "str", "restart": true, "hint": "OneBot v11 反向 WebSocket 地址" },
+    "adapters.qq_onebot.access_token": { "label": "Access Token", "type": "secret", "restart": true },
+    "adapters.qq_onebot.reconnect_interval": { "label": "重连间隔", "type": "float", "min": 0, "restart": true, "hint": "单位：秒" },
+
+    "webui.enabled": { "label": "启用管理面板", "type": "bool", "restart": true, "hint": "关闭后本面板将无法访问" },
+    "webui.host": {
+      "label": "监听地址",
+      "type": "str",
+      "restart": true,
+      "hint": "127.0.0.1 仅本机可访问；0.0.0.0 允许局域网访问"
+    },
+    "webui.port": { "label": "端口", "type": "int", "min": 1, "max": 65535, "restart": true },
+    "webui.token": { "label": "访问令牌", "type": "secret", "restart": true, "hint": "留空则不鉴权" }
+  },
+  "key_labels": {
+    "isolated": "本群独立会话",
+    "context_window": "本群上下文窗口"
+  },
+  "server_fields": {
+    "name": { "label": "名称", "hint": "只能包含字母、数字、下划线、连字符，且不能重复" },
+    "enabled": { "label": "启用" },
+    "transport": {
+      "label": "传输方式",
+      "options": [
+        { "value": "stdio", "label": "stdio（本地子进程）" },
+        { "value": "sse", "label": "sse（HTTP-SSE 端点）" },
+        { "value": "http", "label": "http（Streamable HTTP 端点）" }
+      ]
+    },
+    "command": { "label": "命令", "hint": "stdio 方式必填，例如 npx" },
+    "args": { "label": "参数", "hint": "每行一个参数" },
+    "env": { "label": "环境变量", "hint": "每行一个，格式 KEY=VALUE" },
+    "url": { "label": "端点地址", "hint": "sse / http 方式必填" },
+    "timeout": { "label": "超时（秒）" }
+  }
+}

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 APP_NAME = "慕寒忆梦 · 启动器"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 
 # 窗口与布局刻度
 WINDOW_WIDTH = 1100
@@ -303,7 +303,7 @@ QLabel#fieldHint {{
     color: {TEXT_MUTED};
 }}
 
-QLineEdit, QSpinBox {{
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background: {SURFACE};
     color: {TEXT};
     border: 1px solid {BORDER_STRONG};
@@ -312,8 +312,37 @@ QLineEdit, QSpinBox {{
     min-height: 18px;
 }}
 
-QLineEdit:focus, QSpinBox:focus {{
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     border-color: {PRIMARY};
+}}
+
+QComboBox::drop-down {{
+    border: 0;
+    width: 22px;
+}}
+
+QPlainTextEdit#configText {{
+    background: {SURFACE};
+    color: {TEXT};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: {RADIUS_SM}px;
+    padding: 6px 10px;
+}}
+
+QPlainTextEdit#configText:focus {{
+    border-color: {PRIMARY};
+}}
+
+QFrame#serverCard {{
+    background: {SURFACE_MUTED};
+    border: 1px solid {BORDER};
+    border-radius: {RADIUS_SM}px;
+}}
+
+QLabel#serverTitle {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {TEXT};
 }}
 
 /* WebView 面板 */
