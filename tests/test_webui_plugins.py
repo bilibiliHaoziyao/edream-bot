@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 
 import httpx
@@ -170,6 +171,79 @@ async def test_chat_returns_command_reply(tmp_path):
         resp = await client.post("/api/chat", json={"user_id": "u1", "message": "/greet 张三"})
     assert resp.status_code == 200
     assert resp.json()["reply"] == "hi"
+
+
+async def test_check_update_and_update_endpoints(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    app = create_webui_app(agent, agent._config, plugin_manager=manager)
+
+    routes = {
+        "https://example.com/greeter-1.2.3.py": (
+            "greeter-1.2.3.py",
+            PLUGIN_SOURCE.encode("utf-8"),
+        ),
+        "https://example.com/greeter-1.3.0.py": (
+            "greeter-1.3.0.py",
+            PLUGIN_SOURCE.replace("1.2.3", "1.3.0").encode("utf-8"),
+        ),
+    }
+    routes["https://example.com/greeter.json"] = (
+        "greeter.json",
+        json.dumps(
+            {"name": "greeter", "version": "1.2.3", "url": "https://example.com/greeter-1.2.3.py"}
+        ).encode(),
+    )
+
+    async def fake_download(url: str) -> tuple[str, bytes]:
+        return routes[url]
+
+    manager._download = fake_download  # type: ignore[method-assign]
+
+    async with make_client(app) as client:
+        installed = await client.post(
+            "/api/plugins/install",
+            json={"url": "https://example.com/greeter.json", "confirm": True},
+        )
+        assert installed.json()["plugin"]["version"] == "1.2.3"
+
+        routes["https://example.com/greeter.json"] = (
+            "greeter.json",
+            json.dumps(
+                {
+                    "name": "greeter",
+                    "version": "1.3.0",
+                    "url": "https://example.com/greeter-1.3.0.py",
+                }
+            ).encode(),
+        )
+        checked = await client.post("/api/plugins/greeter/check-update")
+        assert checked.status_code == 200
+        assert checked.json()["update"]["has_update"] is True
+
+        updated = await client.post("/api/plugins/greeter/update")
+        assert updated.status_code == 200
+        assert updated.json()["status"] == "updated"
+        assert updated.json()["plugin"]["version"] == "1.3.0"
+
+        rolled = await client.post("/api/plugins/greeter/rollback")
+        assert rolled.json()["status"] == "rolled_back"
+        assert rolled.json()["plugin"]["version"] == "1.2.3"
+
+        # 远端清单与本地一致时，更新要明确报错而不是静默重装
+        routes["https://example.com/greeter.json"] = (
+            "greeter.json",
+            json.dumps(
+                {
+                    "name": "greeter",
+                    "version": "1.2.3",
+                    "url": "https://example.com/greeter-1.2.3.py",
+                }
+            ).encode(),
+        )
+        stale = await client.post("/api/plugins/greeter/update")
+        assert stale.status_code == 400
+        assert "已是最新" in stale.json()["detail"]
 
 
 async def test_endpoints_404_without_manager(tmp_path):

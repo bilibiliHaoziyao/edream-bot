@@ -36,6 +36,7 @@ from edream.plugins.manifest import (
     read_manifest_from_bytes,
 )
 from edream.plugins.registry import CommandEntry, PluginRegistry
+from edream.plugins.version import is_newer
 
 logger = logging.getLogger("edream.plugins")
 
@@ -43,6 +44,7 @@ DEFAULT_TIMEOUT = 15.0
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 STATE_FILENAME = "state.json"
 DATA_DIRNAME = ".data"
+BACKUP_DIRNAME = ".backup"
 
 
 def default_plugins_dir(config_path: str | Path | None) -> Path:
@@ -53,6 +55,16 @@ def default_plugins_dir(config_path: str | Path | None) -> Path:
         cwd_candidate = Path.cwd() / DEFAULT_CONFIG_FILENAME
         base = cwd_candidate.parent if cwd_candidate.is_file() else Path.home() / ".edream"
     return base / "plugins"
+
+
+def _version_sort_key(version: str) -> tuple[int, int, int, str]:
+    """备份目录排序键：解析不出语义化版本时退化为字符串比较。"""
+    from edream.plugins.version import parse_version
+
+    parsed = parse_version(version)
+    if parsed is None:
+        return (0, 0, 0, version)
+    return (parsed.major, parsed.minor, parsed.patch, parsed.pre)
 
 
 @dataclass
@@ -78,6 +90,7 @@ class PluginManager:
         self._load_errors: dict[str, str] = {}
         self._ctxs: dict[str, PluginContext] = {}
         self._disabled: set[str] = set()
+        self._sources: dict[str, str] = {}  # 插件名 -> 安装来源 URL（用于检查更新）
         self._tasks: list[asyncio.Task[None]] = []
         self._timeout = timeout
         self._started = False
@@ -102,14 +115,27 @@ class PluginManager:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             self._disabled = set()
+            self._sources = {}
             return
         self._disabled = {str(name) for name in data.get("disabled", [])}
+        self._sources = {
+            str(name): str(url)
+            for name, url in (data.get("sources") or {}).items()
+            if str(url).strip()
+        }
 
     def _save_state(self) -> None:
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
             self.state_path.write_text(
-                json.dumps({"disabled": sorted(self._disabled)}, ensure_ascii=False, indent=2),
+                json.dumps(
+                    {
+                        "disabled": sorted(self._disabled),
+                        "sources": dict(sorted(self._sources.items())),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
         except OSError:
@@ -467,7 +493,9 @@ class PluginManager:
         filename, data = await self._download(url)
         return self.inspect_bytes(filename, data), data, filename
 
-    async def install_bytes(self, filename: str, data: bytes, *, load: bool = True) -> dict[str, Any]:
+    async def install_bytes(
+        self, filename: str, data: bytes, *, load: bool = True, source_url: str = ""
+    ) -> dict[str, Any]:
         name = Path(filename).name
         manifest = read_manifest_from_bytes(name, data)
         await self.unload(manifest.name)
@@ -486,6 +514,8 @@ class PluginManager:
             target = self._dir / f"{manifest.name}.py"
             target.write_bytes(data)
         self._disabled.discard(manifest.name)
+        if source_url:
+            self._sources[manifest.name] = source_url
         self._save_state()
         self._records[manifest.name] = PluginRecord(manifest=load_manifest(target))
         if load:
@@ -493,8 +523,18 @@ class PluginManager:
         return self.describe(manifest.name)
 
     async def install_url(self, url: str, *, load: bool = True) -> dict[str, Any]:
+        """从链接安装；链接指向发布清单 JSON 时按清单里的 url 取插件包。
+
+        安装来源统一记为传入的 ``url``，这样后续检查更新能回到同一份清单。
+        """
         filename, data = await self._download(url)
-        return await self.install_bytes(filename, data, load=load)
+        if filename.lower().endswith(".json"):
+            meta = self._parse_update_manifest(url, data)
+            package_url = str(meta.get("url") or "").strip()
+            if not package_url.lower().startswith(("http://", "https://")):
+                raise PluginError(f"更新清单 {url} 缺少可下载的 url")
+            filename, data = await self._download(package_url)
+        return await self.install_bytes(filename, data, load=load, source_url=url)
 
     async def install_path(self, path: Path, *, load: bool = True) -> dict[str, Any]:
         path = Path(path)
@@ -531,6 +571,7 @@ class PluginManager:
                 source.unlink(missing_ok=True)
         self._records.pop(name, None)
         self._disabled.discard(name)
+        self._sources.pop(name, None)
         self._save_state()
 
     async def _download(self, url: str) -> tuple[str, bytes]:
@@ -546,9 +587,154 @@ class PluginManager:
         if len(data) > MAX_DOWNLOAD_BYTES:
             raise PluginError(f"文件超过 {MAX_DOWNLOAD_BYTES // 1024 // 1024}MB 上限")
         filename = Path(url.split("?")[0]).name or "plugin.zip"
-        if not filename.endswith((".zip", ".py")):
+        if not filename.endswith((".zip", ".py", ".json")):
             filename = "plugin.zip"
         return filename, data
+
+    # ---------- 更新 / 回滚 ----------
+
+    def update_source(self, name: str) -> str:
+        """更新地址：清单里的 update_url 优先，其次是安装时记下的来源 URL。"""
+        record = self._records.get(name) or self._builtins.get(name)
+        if record is None:
+            raise PluginError(f"插件 {name} 不存在")
+        if record.manifest.builtin:
+            raise PluginError("内置插件随主程序更新，不支持单独更新")
+        return record.manifest.update_url or self._sources.get(name, "")
+
+    @staticmethod
+    def _parse_update_manifest(url: str, data: bytes) -> dict[str, Any]:
+        try:
+            meta = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PluginError(f"更新清单 {url} 不是合法 JSON: {exc}") from exc
+        if not isinstance(meta, dict) or not str(meta.get("version") or "").strip():
+            raise PluginError(f"更新清单 {url} 缺少 version 字段")
+        return meta
+
+    async def _fetch_remote(self, url: str) -> tuple[dict[str, Any], bytes | None, str]:
+        """拉取更新来源，只读清单不执行任何代码。
+
+        地址指向 ``.json`` 时视为发布清单（``{name, version, url, notes}``），只下载
+        这份小清单；指向 ``.zip`` / ``.py`` 时下载插件包并用 AST/tomllib 读清单。
+        """
+        filename, data = await self._download(url)
+        if filename.lower().endswith(".json"):
+            return self._parse_update_manifest(url, data), None, filename
+        manifest = read_manifest_from_bytes(filename, data)
+        return manifest.to_dict(), data, filename
+
+    async def _resolve_update(self, name: str) -> tuple[dict[str, Any], bytes | None, str, str]:
+        """返回（远端清单, 插件包字节或 None, 文件名, 下载地址）；不下载清单外的包。"""
+        url = self.update_source(name)
+        if not url:
+            raise PluginError(
+                f"插件 {name} 没有更新地址：在 plugin.toml 写 update_url，或从 URL 安装"
+            )
+        meta, data, filename = await self._fetch_remote(url)
+        remote_name = str(meta.get("name") or "").strip()
+        if remote_name and remote_name != name:
+            raise PluginError(f"更新来源里的插件名 {remote_name} 与 {name} 不一致")
+        return meta, data, filename, str(meta.get("url") or url).strip()
+
+    async def check_update(self, name: str) -> dict[str, Any]:
+        """检查更新：只拉清单比版本，不安装、不执行代码。"""
+        record = self._records.get(name) or self._builtins.get(name)
+        if record is None:
+            raise PluginError(f"插件 {name} 不存在")
+        current = record.manifest.version
+        meta, _data, _filename, download_url = await self._resolve_update(name)
+        latest = str(meta.get("version") or "0.0.0")
+        return {
+            "name": name,
+            "current": current,
+            "latest": latest,
+            "has_update": is_newer(latest, current),
+            "download_url": download_url,
+            "notes": str(meta.get("notes") or ""),
+            "permissions": list(meta.get("permissions") or []),
+        }
+
+    async def update(
+        self, name: str, *, force: bool = False, backup: bool = True
+    ) -> dict[str, Any]:
+        """更新到远端最新版；默认先把旧版备份到 ``.backup/<名>/<版本>`` 以便回滚。"""
+        record = self._records.get(name)
+        if record is None:
+            raise PluginError(f"插件 {name} 未安装")
+        current = record.manifest.version
+        meta, data, filename, download_url = await self._resolve_update(name)
+        latest = str(meta.get("version") or "0.0.0")
+        if not force and not is_newer(latest, current):
+            raise PluginError(f"插件 {name} 已是最新（本地 {current}，远端 {latest}）")
+        if data is None:
+            if not download_url.lower().startswith(("http://", "https://")):
+                raise PluginError(f"更新清单缺少可下载的 url: {download_url!r}")
+            filename, data = await self._download(download_url)
+            package = read_manifest_from_bytes(filename, data)
+            if package.name != name:
+                raise PluginError(f"更新包里的插件名 {package.name} 与 {name} 不一致")
+            if not force and not is_newer(package.version, current):
+                raise PluginError(
+                    f"更新包版本 {package.version} 不比本地 {current} 新"
+                )
+        backup_path = self._backup(name, current) if backup else ""
+        installed = await self.install_bytes(
+            filename, data, load=True, source_url=self.update_source(name)
+        )
+        logger.info("插件 %s 已更新: %s -> %s", name, current, installed["version"])
+        return {
+            "previous": current,
+            "backup": backup_path,
+            "plugin": installed,
+        }
+
+    def _backup(self, name: str, version: str) -> str:
+        record = self._records.get(name)
+        source = record.manifest.source if record is not None else None
+        if source is None or not source.exists():
+            return ""
+        target = self._dir / BACKUP_DIRNAME / name / (version or "0.0.0")
+        try:
+            if target.exists():
+                shutil.rmtree(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target)
+            else:
+                target.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target / source.name)
+        except OSError as exc:
+            raise PluginError(f"备份插件 {name} 失败: {exc}") from exc
+        return str(target)
+
+    def backups(self, name: str) -> list[str]:
+        """可回滚的版本列表，新的在前。"""
+        base = self._dir / BACKUP_DIRNAME / name
+        if not base.is_dir():
+            return []
+        versions = [item.name for item in base.iterdir() if item.is_dir()]
+        return sorted(versions, key=_version_sort_key, reverse=True)
+
+    async def rollback(self, name: str, version: str = "") -> dict[str, Any]:
+        """回滚到备份版本（默认最近一次备份）。"""
+        available = self.backups(name)
+        if not available:
+            raise PluginError(f"插件 {name} 没有可回滚的备份")
+        target_version = version or available[0]
+        if target_version not in available:
+            raise PluginError(f"插件 {name} 没有 {target_version} 的备份")
+        base = self._dir / BACKUP_DIRNAME / name / target_version
+        entries = [item for item in base.iterdir() if not item.name.startswith(".")]
+        if len(entries) == 1 and entries[0].is_file():
+            source: Path = entries[0]
+        elif (base / "plugin.toml").is_file():
+            source = base
+        else:
+            raise PluginError(f"备份 {target_version} 已损坏")
+        installed = await self.install_path(source, load=True)
+        logger.info("插件 %s 已回滚到 %s", name, installed["version"])
+        return {"restored": target_version, "plugin": installed}
 
     # ---------- 展示 ----------
 
@@ -564,6 +750,8 @@ class PluginManager:
             "error": record.error,
             "counts": self._registry.count_for(name) if record.loaded else _ZERO_COUNTS,
             "source": "builtin" if manifest.builtin else str(manifest.source or ""),
+            "source_url": self._sources.get(name, ""),
+            "backups": self.backups(name) if not manifest.builtin else [],
         }
 
     def list_plugins(self) -> list[dict[str, Any]]:
@@ -577,12 +765,15 @@ class PluginManager:
                     "author": "",
                     "api_version": 0,
                     "permissions": [],
+                    "update_url": "",
                     "builtin": False,
                     "enabled": False,
                     "loaded": False,
                     "error": error,
                     "counts": dict(_ZERO_COUNTS),
                     "source": "",
+                    "source_url": "",
+                    "backups": [],
                 }
             )
         return sorted(items, key=lambda item: (not item["builtin"], item["name"]))

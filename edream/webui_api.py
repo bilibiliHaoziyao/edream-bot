@@ -433,6 +433,14 @@ def create_webui_app(
             elif action == "uninstall":
                 await manager.uninstall(name)
                 return {"status": "ok", "name": name}
+            elif action == "check-update":
+                return {"status": "ok", "update": await manager.check_update(name)}
+            elif action == "update":
+                result = await manager.update(name)
+                return {"status": "updated", **result}
+            elif action == "rollback":
+                result = await manager.rollback(name)
+                return {"status": "rolled_back", **result}
             else:
                 raise HTTPException(status_code=404, detail=f"未知操作 {action}")
         except PluginError as exc:

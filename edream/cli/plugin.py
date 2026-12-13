@@ -81,6 +81,18 @@ def build_plugin_parser(sub: argparse._SubParsersAction) -> None:
         parser = actions.add_parser(action, help=help_text)
         parser.add_argument("name")
 
+    check = actions.add_parser("check-update", help="检查插件更新（只读清单，不执行插件代码）")
+    check.add_argument("name", nargs="?", default="", help="留空则检查全部已安装插件")
+
+    update = actions.add_parser("update", help="更新插件到最新版（先备份旧版）")
+    update.add_argument("name")
+    update.add_argument("--force", action="store_true", help="远端版本不比本地新时也重装")
+    update.add_argument("--no-backup", action="store_true", help="不备份旧版本")
+
+    rollback = actions.add_parser("rollback", help="回滚到更新前的备份版本")
+    rollback.add_argument("name")
+    rollback.add_argument("--version", default="", help="指定备份版本（默认最近一次）")
+
     new = actions.add_parser("new", help="生成插件骨架")
     new.add_argument("name")
     new.add_argument("--dir", default=None, help="输出目录（默认插件目录）")
@@ -161,6 +173,47 @@ async def run_plugin(args: argparse.Namespace) -> int:
         if command in ("enable", "disable"):
             await getattr(manager, command)(args.name, load=False)
             print(f"已{'启用' if command == 'enable' else '禁用'} {args.name}")
+            return 0
+
+        if command == "check-update":
+            names = [args.name] if args.name else [
+                item["name"] for item in manager.list_plugins() if not item["builtin"]
+            ]
+            if not names:
+                print("（没有可检查更新的用户插件）")
+                return 0
+            outdated = 0
+            for name in names:
+                try:
+                    info = await manager.check_update(name)
+                except PluginError as exc:
+                    print(f"- {name}: 无法检查（{exc}）")
+                    continue
+                if info["has_update"]:
+                    outdated += 1
+                    print(f"- {name}: {info['current']} → {info['latest']}（有更新）")
+                    if info["notes"]:
+                        print(f"    {info['notes']}")
+                else:
+                    print(f"- {name}: {info['current']}（已是最新）")
+            if outdated:
+                print(f"共 {outdated} 个插件可更新，用 `edream plugin update <名字>` 更新。")
+            return 0
+
+        if command == "update":
+            result = await manager.update(
+                args.name, force=args.force, backup=not args.no_backup
+            )
+            print(
+                f"已更新 {args.name}: {result['previous']} → {result['plugin']['version']}"
+            )
+            if result["backup"]:
+                print(f"旧版已备份: {result['backup']}")
+            return 0
+
+        if command == "rollback":
+            result = await manager.rollback(args.name, args.version)
+            print(f"已回滚 {args.name} 到 {result['restored']}（当前 {result['plugin']['version']}）")
             return 0
 
         if command == "new":

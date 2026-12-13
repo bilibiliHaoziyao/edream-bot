@@ -47,6 +47,7 @@ class PluginManifest:
     api_version: int = PLUGIN_API_VERSION
     entry: str = "__init__"
     permissions: tuple[str, ...] = ()
+    update_url: str = ""
     source: Path | None = None
     builtin: bool = False
 
@@ -62,6 +63,7 @@ class PluginManifest:
             "author": self.author,
             "api_version": self.api_version,
             "permissions": list(self.permissions),
+            "update_url": self.update_url,
             "builtin": self.builtin,
         }
 
@@ -98,6 +100,10 @@ def parse_manifest(
     if not _ENTRY_RE.match(entry):
         raise PluginError(f"entry 不合法: {entry!r}（应为模块名，如 __init__ 或 tools.weather）")
 
+    update_url = str(data.get("update_url") or "").strip()
+    if update_url and not update_url.lower().startswith(("http://", "https://")):
+        raise PluginError(f"update_url 只支持 http/https 链接: {update_url!r}")
+
     return PluginManifest(
         name=name,
         version=str(data.get("version") or "0.0.0"),
@@ -106,6 +112,7 @@ def parse_manifest(
         api_version=api_version,
         entry=entry,
         permissions=permissions,
+        update_url=update_url,
         source=source,
         builtin=builtin,
     )

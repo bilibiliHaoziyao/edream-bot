@@ -6,6 +6,7 @@ from edream.plugins.feed_video import BilibiliClient, FeedDedupStore, FeedVideoP
 from edream.plugins.manager import PluginManager, default_plugins_dir
 from edream.plugins.manifest import PluginError, PluginManifest, load_manifest
 from edream.plugins.registry import PluginRegistry
+from edream.plugins.version import compare_versions, is_newer, parse_version
 
 __all__ = [
     "BilibiliClient",
@@ -19,6 +20,9 @@ __all__ = [
     "PluginManager",
     "PluginManifest",
     "PluginRegistry",
+    "compare_versions",
     "default_plugins_dir",
+    "is_newer",
     "load_manifest",
+    "parse_version",
 ]
