@@ -248,22 +248,17 @@
     },
     "mcp.tool_timeout": { "label": "工具调用超时", "type": "float", "min": 0, "restart": true, "hint": "单位：秒" },
 
-    "adapters.qq_official.enabled": { "label": "启用 QQ 官方机器人", "type": "bool", "restart": true },
-    "adapters.qq_official.app_id": { "label": "App ID", "type": "str", "restart": true },
-    "adapters.qq_official.secret": { "label": "App Secret", "type": "secret", "restart": true },
-    "adapters.qq_official.token": {
-      "label": "Access Token",
-      "type": "secret",
-      "restart": true,
-      "hint": "留空则用 App ID + Secret 自动获取并刷新"
-    },
-    "adapters.qq_official.webhook_port": { "label": "Webhook 端口", "type": "int", "min": 1, "max": 65535, "restart": true },
-    "adapters.qq_official.webhook_path": { "label": "Webhook 路径", "type": "str", "restart": true },
+    "adapters.qq_official.enabled": {"label": "启用 QQ 官方机器人", "type": "bool"},
+    "adapters.qq_official.app_id": {"label": "App ID", "type": "str"},
+    "adapters.qq_official.secret": {"label": "App Secret", "type": "secret"},
+    "adapters.qq_official.token": {"label": "Access Token", "type": "secret", "hint": "留空则用 App ID + Secret 自动获取并刷新"},
+    "adapters.qq_official.webhook_port": {"label": "Webhook 端口", "type": "int", "min": 1, "max": 65535},
+    "adapters.qq_official.webhook_path": {"label": "Webhook 路径", "type": "str"},
 
-    "adapters.qq_onebot.enabled": { "label": "启用 OneBot 适配器", "type": "bool", "restart": true },
-    "adapters.qq_onebot.ws_url": { "label": "WS 地址", "type": "str", "restart": true, "hint": "OneBot v11 反向 WebSocket 地址" },
-    "adapters.qq_onebot.access_token": { "label": "Access Token", "type": "secret", "restart": true },
-    "adapters.qq_onebot.reconnect_interval": { "label": "重连间隔", "type": "float", "min": 0, "restart": true, "hint": "单位：秒" },
+    "adapters.qq_onebot.enabled": {"label": "启用 OneBot 适配器", "type": "bool"},
+    "adapters.qq_onebot.ws_url": {"label": "WS 地址", "type": "str", "hint": "OneBot v11 反向 WebSocket 地址"},
+    "adapters.qq_onebot.access_token": {"label": "Access Token", "type": "secret"},
+    "adapters.qq_onebot.reconnect_interval": {"label": "重连间隔", "type": "float", "min": 0, "hint": "单位：秒"},
 
     "webui.enabled": { "label": "启用管理面板", "type": "bool", "restart": true, "hint": "关闭后本面板将无法访问" },
     "webui.host": {

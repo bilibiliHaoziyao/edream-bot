@@ -83,6 +83,7 @@ class AgentCore(AgentDeliveryMixin):
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._reply_handlers: dict[str, ReplyHandler] = {}
+        self._adapter_supervisor: Any | None = None
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
         self.persona_store = persona_store
@@ -144,6 +145,9 @@ class AgentCore(AgentDeliveryMixin):
                 segmented=self._config.reply.segmented,
                 max_segments=self._config.reply.max_segments,
             )
+        adapter_keys = [key for key in keys if key.startswith("adapters.")]
+        if adapter_keys and self._adapter_supervisor is not None:
+            self._spawn(self._adapter_supervisor.apply(adapter_keys))
         if any(key.startswith("emotion.") for key in keys):
             if self._config.emotion.enabled:
                 fallback = (
@@ -158,6 +162,17 @@ class AgentCore(AgentDeliveryMixin):
             self.relation_engine.set_tier_boundaries(self._config.relation.tier_boundaries)
         logger.info("运行时配置已热更: %s", ",".join(sorted(keys)))
 
+    def _spawn(self, coro: Any) -> None:
+        """把热更产生的异步收尾挂到当前事件循环；没有循环时只记日志，不阻塞调用方。"""
+        try:
+            task = asyncio.create_task(coro)
+        except RuntimeError:
+            coro.close()
+            logger.warning("当前没有运行中的事件循环，平台接入变更未应用")
+            return
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
     @property
     def persona_prompt(self) -> str:
         return self._config.persona.prompt
@@ -168,6 +183,14 @@ class AgentCore(AgentDeliveryMixin):
 
     def register_reply_handler(self, platform: str, handler: ReplyHandler) -> None:
         self._reply_handlers[platform] = handler
+
+    def unregister_reply_handler(self, platform: str) -> None:
+        """平台接入停掉后摘掉出站通道，避免把回复发给已经停掉的 adapter。"""
+        self._reply_handlers.pop(platform, None)
+
+    def attach_adapter_supervisor(self, supervisor: Any) -> None:
+        """接入平台托管：adapters.* 热更后由它按平台启停 / 重建。"""
+        self._adapter_supervisor = supervisor
 
     def attach_plugin_manager(self, manager: Any) -> None:
         """接入插件管理器：工具进决策引擎，指令与钩子由心跳路径驱动。"""

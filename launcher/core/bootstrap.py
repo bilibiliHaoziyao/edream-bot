@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import sys
 import zipfile
@@ -56,16 +57,53 @@ def asset_url(tag: str) -> str:
     return f"https://github.com/{REPO}/releases/download/{tag}/{CORE_ASSET}"
 
 
+def _latest_via_api(timeout: float) -> str:
+    """GitHub API：最准，但未登录时经常被限流或连不上。"""
+    data = downloader.fetch_json(
+        f"https://api.github.com/repos/{REPO}/releases/latest", timeout=timeout
+    )
+    return str(data.get("tag_name") or "").strip()
+
+
+def _latest_via_redirect(timeout: float) -> str:
+    """`/releases/latest` 会 302 到具体 tag 页，比 API 更容易连通。"""
+    final = downloader.fetch_final_url(f"https://github.com/{REPO}/releases/latest", timeout=timeout)
+    match = re.search(r"/releases/tag/([^/?#]+)", final)
+    return match.group(1) if match else ""
+
+
+def _latest_via_atom(timeout: float) -> str:
+    """Release 的 Atom 订阅：第一条就是最新发布的版本。"""
+    text = downloader.fetch_text(f"https://github.com/{REPO}/releases.atom", timeout=timeout)
+    match = re.search(r"/releases/tag/([^\"'<>]+)", text)
+    return match.group(1) if match else ""
+
+
+def detect_latest(timeout: float = 8.0) -> tuple[str, str]:
+    """查最新 Release tag，返回 ``(tag, 错误原因)``；全部探测失败时 tag 为空。
+
+    三个来源依次尝试：API → releases/latest 重定向 → Atom 订阅。只用其中一个时，
+    启动器会把「查不到」误当成「已是最新」，于是永远停在启动器自带版本。
+    """
+    errors: list[str] = []
+    for name, probe in (
+        ("api", _latest_via_api),
+        ("redirect", _latest_via_redirect),
+        ("atom", _latest_via_atom),
+    ):
+        try:
+            tag = probe(timeout).strip()
+        except downloader.DownloadError as exc:
+            errors.append(f"{name}: {exc}")
+            continue
+        if tag:
+            return tag, ""
+    return "", "；".join(errors) or "无法查询最新版本"
+
+
 def latest_tag(timeout: float = 8.0) -> str:
-    """查 GitHub 最新 Release tag；查不到就退回启动器自带的版本。"""
-    try:
-        data = downloader.fetch_json(
-            f"https://api.github.com/repos/{REPO}/releases/latest", timeout=timeout
-        )
-    except downloader.DownloadError as exc:
-        logger.warning("查询最新版本失败，改用内置版本 %s: %s", pinned_tag(), exc)
-        return pinned_tag()
-    tag = str(data.get("tag_name") or "").strip()
+    """查 GitHub 最新 Release tag；全部查不到才退回启动器自带的版本。"""
+    tag, _error = detect_latest(timeout)
     return tag or pinned_tag()
 
 
@@ -143,7 +181,11 @@ class CoreManager:
         installed = self.is_ready()
         if not check_remote:
             return CoreStatus(installed=installed, version=version)
-        tag = latest_tag()
+        tag, error = detect_latest()
+        if not tag:
+            # 查不到就老实说查不到，不能把「探测失败」显示成「已是最新」
+            logger.warning("查询最新版本失败: %s", error)
+            return CoreStatus(installed=installed, version=version, error=error)
         return CoreStatus(
             installed=installed,
             version=version,
@@ -162,7 +204,15 @@ class CoreManager:
     ) -> dict:
         """下载并切换到指定 tag 的核心包；返回 ``{tag, version, url, bytes}``。"""
         say = report or (lambda _message: None)
-        target_tag = tag or latest_tag()
+        if tag:
+            target_tag = tag
+        else:
+            detected, error = detect_latest()
+            if detected:
+                target_tag = detected
+            else:
+                target_tag = pinned_tag()
+                say(f"无法查询最新版本（{error}），改用启动器自带版本 {target_tag}")
         url = asset_url(target_tag)
         candidates = downloader.candidate_urls(
             url, self._settings.mirrors, direct_first=self._settings.direct_first

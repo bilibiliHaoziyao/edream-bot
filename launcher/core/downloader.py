@@ -141,3 +141,21 @@ def fetch_json(url: str, timeout: float = 10.0) -> dict:
     if not isinstance(data, dict):
         raise DownloadError(f"{url} 返回的不是 JSON 对象")
     return data
+
+
+def fetch_text(url: str, timeout: float = 10.0) -> str:
+    """取纯文本响应（Atom 订阅等）；失败统一抛 DownloadError。"""
+    try:
+        with urllib.request.urlopen(_request(url), timeout=timeout) as response:
+            return response.read().decode("utf-8", errors="replace")
+    except Exception as exc:  # noqa: BLE001 — 网络异常统一成 DownloadError
+        raise DownloadError(f"{url} 请求失败: {exc}") from exc
+
+
+def fetch_final_url(url: str, timeout: float = 10.0) -> str:
+    """跟随重定向并返回最终地址（`/releases/latest` 会跳到具体 tag）。"""
+    try:
+        with urllib.request.urlopen(_request(url), timeout=timeout) as response:
+            return str(response.geturl() or url)
+    except Exception as exc:  # noqa: BLE001 — 网络异常统一成 DownloadError
+        raise DownloadError(f"{url} 请求失败: {exc}") from exc

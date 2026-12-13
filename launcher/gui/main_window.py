@@ -141,6 +141,7 @@ class _CoreWorker(QThread):
                         "latest": status.latest,
                         "tag": status.tag,
                         "needs_update": status.needs_update,
+                        "error": status.error,
                     }
                 )
                 return
@@ -200,6 +201,7 @@ class MainWindow(QMainWindow):
         self._core = CoreManager()
         self._core_worker: _CoreWorker | None = None
         self._core_latest = ""
+        self._core_error = ""
         self._core_version = ""
 
         self._build_ui()
@@ -950,6 +952,8 @@ class MainWindow(QMainWindow):
             text = f"核心状态：已安装 v{version or '未知'}"
             if self._core_latest and self._core_latest != version:
                 text += f"，发现新版本 v{self._core_latest}"
+            elif self._core_error:
+                text += "；暂时查不到最新版本，可稍后点「检查更新」"
         else:
             text = "核心状态：尚未下载。点击「下载核心」获取运行所需的全部组件。"
         self._core_status_label.setText(text)
@@ -1013,16 +1017,21 @@ class MainWindow(QMainWindow):
     def _on_core_done(self, mode: str, payload: dict) -> None:
         if mode == "check":
             self._core_latest = str(payload.get("latest") or "")
+            self._core_error = str(payload.get("error") or "")
             if payload.get("needs_update"):
                 self._set_status(
                     f"发现新核心 v{self._core_latest}（当前 v{payload.get('version')}）"
                 )
+            elif self._core_error:
+                # 查不到最新版本时不能显示「已是最新」，否则用户会一直停在旧核心
+                self._set_status(f"无法查询最新核心版本：{self._core_error}", error=True)
             elif payload.get("installed"):
                 self._set_status("核心已是最新")
             else:
                 self._set_status("尚未下载核心，请点击「下载核心」", error=True)
             return
         self._core_latest = ""
+        self._core_error = ""
         self._core_message.setText(
             f"核心 v{payload.get('version')} 已就绪（来源 {payload.get('url')}）"
         )

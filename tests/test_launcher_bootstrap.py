@@ -156,15 +156,97 @@ def test_asset_url_and_pinned_tag():
     assert bootstrap.CORE_ASSET == "edream-core-win64.zip"
 
 
-def test_latest_tag_falls_back_to_pinned(monkeypatch):
-    def boom(url, timeout=10.0):
-        raise downloader.DownloadError("api 不可达")
+def _boom(_timeout: float):
+    raise downloader.DownloadError("不可达")
 
-    monkeypatch.setattr(downloader, "fetch_json", boom)
+
+def test_detect_latest_tries_api_then_redirect_then_atom(monkeypatch):
+    calls: list[str] = []
+
+    def api(timeout: float) -> str:
+        calls.append("api")
+        raise downloader.DownloadError("api 被限流")
+
+    def redirect(timeout: float) -> str:
+        calls.append("redirect")
+        return "v9.9.9"
+
+    def atom(timeout: float) -> str:
+        calls.append("atom")
+        return "v0.0.1"
+
+    monkeypatch.setattr(bootstrap, "_latest_via_api", api)
+    monkeypatch.setattr(bootstrap, "_latest_via_redirect", redirect)
+    monkeypatch.setattr(bootstrap, "_latest_via_atom", atom)
+
+    assert bootstrap.detect_latest() == ("v9.9.9", "")
+    assert calls == ["api", "redirect"]  # 命中即止，不再问 Atom
+    assert bootstrap.latest_tag() == "v9.9.9"
+
+
+def test_latest_tag_falls_back_to_pinned_when_all_probes_fail(monkeypatch):
+    for name in ("_latest_via_api", "_latest_via_redirect", "_latest_via_atom"):
+        monkeypatch.setattr(bootstrap, name, _boom)
+
+    tag, error = bootstrap.detect_latest()
+    assert tag == ""
+    assert "不可达" in error
     assert bootstrap.latest_tag() == bootstrap.pinned_tag()
 
-    monkeypatch.setattr(downloader, "fetch_json", lambda url, timeout=10.0: {"tag_name": "v9.9.9"})
-    assert bootstrap.latest_tag() == "v9.9.9"
+
+def test_latest_via_redirect_and_atom_parse_tag(monkeypatch):
+    monkeypatch.setattr(
+        downloader,
+        "fetch_final_url",
+        lambda url, timeout=10.0: "https://github.com/x/y/releases/tag/v1.2.3",
+    )
+    monkeypatch.setattr(
+        downloader,
+        "fetch_text",
+        lambda url, timeout=10.0: (
+            '<feed><entry><link href="https://github.com/x/y/releases/tag/v2.0.0"/></entry>'
+            '<entry><link href="https://github.com/x/y/releases/tag/v1.9.0"/></entry></feed>'
+        ),
+    )
+    assert bootstrap._latest_via_redirect(1.0) == "v1.2.3"
+    assert bootstrap._latest_via_atom(1.0) == "v2.0.0"  # 订阅第一条就是最新
+
+
+def test_fetch_text_and_final_url(monkeypatch):
+    class FakeResponse:
+        def __init__(self, payload: bytes, final: str) -> None:
+            self._payload = payload
+            self._final = final
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def geturl(self) -> str:
+            return self._final
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        downloader.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: FakeResponse("你好".encode("utf-8"), "https://x/releases/tag/v1"),
+    )
+    assert downloader.fetch_text("https://x") == "你好"
+    assert downloader.fetch_final_url("https://x") == "https://x/releases/tag/v1"
+
+    monkeypatch.setattr(
+        downloader.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: (_ for _ in ()).throw(OSError("reset")),
+    )
+    with pytest.raises(downloader.DownloadError):
+        downloader.fetch_text("https://x")
+    with pytest.raises(downloader.DownloadError):
+        downloader.fetch_final_url("https://x")
 
 
 def test_install_extracts_and_switches(tmp_path, monkeypatch):
@@ -207,13 +289,37 @@ def test_update_replaces_old_core(tmp_path, monkeypatch):
 
 
 def test_status_reports_remote_version(tmp_path, monkeypatch):
-    monkeypatch.setattr(bootstrap, "latest_tag", lambda: "v0.4.0")
+    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("v0.4.0", ""))
     manager = CoreManager(LauncherSettings(), root=tmp_path)
     status = manager.status(check_remote=True)
     assert status.installed is False
     assert status.latest == "0.4.0"
     assert status.tag == "v0.4.0"
     assert status.needs_update is False  # 没装就不算「需要更新」
+
+
+def test_status_reports_error_when_remote_unreachable(tmp_path, monkeypatch):
+    """查不到最新版本时必须带错误原因，不能把探测失败当成「已是最新」。"""
+    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("", "api 被限流"))
+    manager = CoreManager(LauncherSettings(), root=tmp_path)
+    status = manager.status(check_remote=True)
+    assert status.latest == ""
+    assert status.error == "api 被限流"
+    assert status.needs_update is False
+
+
+def test_install_warns_and_uses_pinned_when_remote_unreachable(tmp_path, monkeypatch):
+    exe_name = "edream.exe" if paths.sys.platform == "win32" else "edream"
+    pinned = bootstrap.pinned_tag()
+    routes = {bootstrap.asset_url(pinned): make_core_zip("9.9.9", exe_name=exe_name)}
+    serve_downloads(monkeypatch, routes)
+    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("", "api 被限流"))
+
+    manager = CoreManager(LauncherSettings(mirrors=[]), root=tmp_path)
+    messages: list[str] = []
+    result = manager.install(report=messages.append)
+    assert result["tag"] == pinned
+    assert any("无法查询最新版本" in message for message in messages)
 
 
 def test_install_rejects_unsafe_zip(tmp_path, monkeypatch):

@@ -63,22 +63,40 @@ def test_restart_required_fields_not_applied_but_saved():
             "llm": {"provider": "openai_compat", "base_url": "https://api.example.com/v1", "api_key": "k"},
             "memory": {"db_path": "/tmp/other.db"},
             "webui": {"port": 7000},
-            "adapters": {"qq_onebot": {"enabled": True, "ws_url": "ws://10.0.0.1:3001"}},
         }
     )
     assert result.reloaded == []
     assert set(result.restart_required) == {
         "llm.provider", "llm.base_url", "llm.api_key",
-        "memory.db_path", "webui.port", "adapters.qq_onebot.enabled", "adapters.qq_onebot.ws_url",
+        "memory.db_path", "webui.port",
     }
     # 运行时对象不被污染
     assert config.llm.provider == "mock"
     assert config.memory.db_path == "~/.edream/memory.db"
     assert config.webui.port == 6185
-    assert config.adapters.qq_onebot.enabled is False
     # 落盘配置含需重启字段的新值（重启后生效）
     assert result.saved_config["llm"]["provider"] == "openai_compat"
+
+
+def test_adapter_fields_are_hot_and_applied_in_place():
+    """平台接入改完即生效：热更就地写入，由 AdapterSupervisor 在运行中启停 / 重建。"""
+    config = AppConfig()
+    result = config.apply_runtime_patch(
+        {"adapters": {"qq_onebot": {"enabled": True, "ws_url": "ws://10.0.0.1:3001"}}}
+    )
+    assert result.restart_required == []
+    assert set(result.reloaded) == {"adapters.qq_onebot.enabled", "adapters.qq_onebot.ws_url"}
+    assert config.adapters.qq_onebot.enabled is True
+    assert config.adapters.qq_onebot.ws_url == "ws://10.0.0.1:3001"
     assert result.saved_config["adapters"]["qq_onebot"]["ws_url"] == "ws://10.0.0.1:3001"
+
+
+def test_adapter_enable_still_validates_required_fields():
+    """热更不等于跳过校验：启用官方 Bot 缺 app_id / secret 照样拒绝，且不污染内存对象。"""
+    config = AppConfig()
+    with pytest.raises(ValueError):
+        config.apply_runtime_patch({"adapters": {"qq_official": {"enabled": True}}})
+    assert config.adapters.qq_official.enabled is False
 
 
 def test_invalid_patch_does_not_pollute_memory_object():

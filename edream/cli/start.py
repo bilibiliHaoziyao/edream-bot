@@ -14,6 +14,7 @@ from edream import __version__
 from edream.adapters.base import QQAdapter
 from edream.adapters.official import QQOfficialAdapter
 from edream.adapters.onebot import OneBotAdapter
+from edream.adapters.supervisor import AdapterSupervisor
 from edream.agent_tools import AgentToolset
 from edream.config import AppConfig
 from edream.core.agent import AgentCore
@@ -61,7 +62,9 @@ async def run_start(args: argparse.Namespace) -> int:
     profiles = UserProfileStore(config.memory.db_path)
     persona_store = PersonaStore(config.memory.db_path)
     agent = AgentCore(config=config, llm=provider, profiles=profiles, persona_store=persona_store)
-    adapters = build_adapters(config, agent)
+    supervisor = AdapterSupervisor(config, agent)
+    agent.attach_adapter_supervisor(supervisor)
+    adapters = supervisor.adapters  # 活列表：配置热更后原地增删，WebUI 状态读它
 
     host = PluginHost(
         agent=agent,
@@ -111,7 +114,7 @@ async def run_start(args: argparse.Namespace) -> int:
         print(f"长期记忆: 已启用（embedder={config.memory.embedder}）")
     else:
         print("长期记忆: 未启用")
-    if not adapters:
+    if not (config.adapters.qq_official.enabled or config.adapters.qq_onebot.enabled):
         print("未启用任何平台 adapter（qq_official / qq_onebot），仅运行大脑心跳。")
         print("提示：在 edream.toml 的 [adapters.qq_official] 或 [adapters.qq_onebot] 中配置 enabled = true")
     loaded = [item for item in manager.list_plugins() if item["loaded"]]
@@ -162,8 +165,7 @@ async def run_start(args: argparse.Namespace) -> int:
                 pass
 
     await agent.start()
-    for adapter in adapters:
-        await adapter.start()
+    await supervisor.start_all()
     await manager.start()
     if webui_server is not None:
         webui_task = asyncio.create_task(webui_server.serve())
@@ -185,11 +187,7 @@ async def run_start(args: argparse.Namespace) -> int:
         await manager.stop()
         if mcp_manager is not None:
             await mcp_manager.stop()
-        for adapter in adapters:
-            try:
-                await adapter.stop()
-            except Exception:  # noqa: BLE001 — 退出阶段逐个清理，不让单个失败中断收尾
-                logger.exception("adapter %s 停止失败", type(adapter).__name__)
+        await supervisor.stop_all()
         await agent.stop()
         await provider.close()
         profiles.close()

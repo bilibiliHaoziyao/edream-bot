@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要附到哪个 Release tag（默认 v0.3.2）"
+        description: "要附到哪个 Release tag（默认 v0.4.0）"
         required: false
-        default: "v0.3.2"
+        default: "v0.4.0"
 
 jobs:
   # 核心包：Python + edream + 全部依赖（含 Agent / MCP），打成 zip 供启动器下载

@@ -3,8 +3,9 @@
 分层约定：
 - 热更字段：运行时对象被各组件按引用持有（AgentCore/RelationEngine/ProactiveEngine/
   FeedVideoPlugin 等），逐字段就地赋值即可在下次读取时生效。
-- 需重启字段：构造期捕获的连接参数（provider 实例、db_path、端口、adapter 连接等），
-  只落盘不热更，响应里告知调用方需重启。
+- 需重启字段：构造期捕获、且没有运行时托管的连接参数（provider 实例、db_path、端口等），
+  只落盘不热更，响应里告知调用方需重启。平台接入（adapters.*）由 AdapterSupervisor
+  在运行中启停 / 重建，不属于需重启字段。
 """
 
 from __future__ import annotations
@@ -93,18 +94,20 @@ def _diff_config(old: "AppConfig", new: "AppConfig") -> list[tuple[str, Any]]:
 
 
 def _is_restart_field(path: str) -> bool:
-    # agent.* / mcp.* 的工具集在启动时装配，热更改了也不会在本次运行生效
+    # agent.* / mcp.* 的工具集在启动时装配，热更改了也不会在本次运行生效；
+    # adapters.* 交给 AdapterSupervisor 在运行中启停 / 重建，所以可以热更
     return (
-        path.startswith("adapters.")
-        or path.startswith("agent.")
+        path.startswith("agent.")
         or path.startswith("mcp.")
         or path in _RESTART_REQUIRED_FIELDS
     )
 
 
 def _apply_hot_field(config: "AppConfig", path: str, value: Any) -> None:
-    section_name, _, field_name = path.partition(".")
-    obj = getattr(config, section_name)
+    *parents, field_name = path.split(".")
+    obj: Any = config
+    for part in parents:
+        obj = getattr(obj, part)
     if field_name == "groups" and isinstance(obj, ConversationConfig):
         # 群会话配置须保持 dataclass 实例（运行时按属性读取）
         obj.groups.clear()
