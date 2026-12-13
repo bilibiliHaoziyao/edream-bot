@@ -47,6 +47,8 @@ logger = logging.getLogger("edream.plugins")
 
 DEFAULT_TIMEOUT = 15.0
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+# 定时任务间隔下限（秒）：防止插件用过小的间隔把事件循环占满
+MIN_SCHEDULE_INTERVAL = 0.05
 MAX_REDIRECTS = 5
 _REDIRECT_STATUS = (301, 302, 303, 307, 308)
 STATE_FILENAME = "state.json"
@@ -492,14 +494,16 @@ class PluginManager:
                 record.instance = None
 
     async def _run_schedule(self, entry) -> None:
+        # 间隔下限：插件写 0.001 秒也不会把事件循环跑满（循环占用 CPU、心跳被饿死）
+        interval = max(float(entry.interval), MIN_SCHEDULE_INTERVAL)
         while True:
-            await asyncio.sleep(entry.interval)
+            await asyncio.sleep(interval)
             ctx = self._ctxs.get(entry.plugin)
             if ctx is None:
                 return
             try:
                 await asyncio.wait_for(
-                    entry.handler(ctx), timeout=max(self._timeout, entry.interval)
+                    entry.handler(ctx), timeout=max(self._timeout, interval)
                 )
             except asyncio.CancelledError:
                 raise

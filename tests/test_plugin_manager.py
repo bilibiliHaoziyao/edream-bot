@@ -348,11 +348,14 @@ async def test_hyphen_and_underscore_plugins_do_not_share_module(tmp_path):
 # ---------- 定时任务生命周期 ----------
 
 SCHEDULE_PY = (
+    # 计数放在模块级：不在每次 tick 里做文件 IO。
+    # Windows 上高频 open(append) 会把事件循环卡死在系统调用里（CI 实测挂 13 分钟），
+    # 重载后模块会被重新导入，新模块的 TICKS 天然与旧任务区分开。
+    "TICKS = []\n"
     "def setup(ctx):\n"
     "    async def tick(_c):\n"
-    "        with open(ctx.data_dir / 'ticks', 'a', encoding='utf-8') as fh:\n"
-    "            fh.write('x')\n"
-    "    ctx.schedule(0.01, tick, name='tick')\n"
+    "        TICKS.append(1)\n"
+    "    ctx.schedule(0.05, tick, name='tick')\n"
 )
 
 
@@ -371,24 +374,26 @@ async def test_schedule_tasks_follow_plugin_lifecycle(tmp_path):
     write_schedule_plugin(manager.plugins_dir)
     await manager.load_all()
     await manager.start()
-    ticks = manager.plugins_dir / ".data" / "ticker" / "ticks"
     assert "ticker" in manager._tasks
+    ticks = sys.modules[manager._records["ticker"].module_name].TICKS
 
-    await asyncio.sleep(0.05)
-    assert ticks.is_file() and ticks.read_text(encoding="utf-8")
+    await asyncio.sleep(0.2)
+    assert ticks, "定时任务没有跑起来"
 
     # 卸载必须取消任务，reload 后旧任务不能变幽灵
     await manager.unload("ticker")
     assert "ticker" not in manager._tasks
-    frozen = ticks.read_text(encoding="utf-8")
-    await asyncio.sleep(0.05)
-    assert ticks.read_text(encoding="utf-8") == frozen
+    frozen = len(ticks)
+    await asyncio.sleep(0.2)
+    assert len(ticks) == frozen, "卸载后旧任务还在写"
 
     # 运行期重新加载：start() 之后注册的 schedule 要补建任务
     await manager.load("ticker")
     assert manager._tasks.get("ticker")
-    await asyncio.sleep(0.05)
-    assert len(ticks.read_text(encoding="utf-8")) > len(frozen)
+    new_ticks = sys.modules[manager._records["ticker"].module_name].TICKS
+    assert new_ticks is not ticks, "重载应当重新导入模块"
+    await asyncio.sleep(0.2)
+    assert new_ticks, "重载后的定时任务没有跑起来"
 
     await manager.stop()
     assert manager._tasks == {}
