@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from edream.async_utils import run_with_timeout
 from edream.config import DEFAULT_CONFIG_FILENAME
 from edream.plugins.context import HookResult, PluginContext, PluginHost
 from edream.plugins.manifest import (
@@ -413,7 +414,7 @@ class PluginManager:
             if entry.plugin != plugin:
                 continue
             try:
-                await asyncio.wait_for(entry.handler(ctx), timeout=self._timeout)
+                await run_with_timeout(entry.handler(ctx), timeout=self._timeout)
             except Exception:  # noqa: BLE001
                 logger.exception("插件 %s 的 stop 钩子异常", plugin)
 
@@ -448,7 +449,7 @@ class PluginManager:
             if ctx is None:
                 continue
             try:
-                await asyncio.wait_for(entry.handler(ctx), timeout=self._timeout)
+                await run_with_timeout(entry.handler(ctx), timeout=self._timeout)
             except Exception:  # noqa: BLE001
                 logger.exception("插件 %s 的 start 钩子异常", entry.plugin)
         for entry in self._registry.schedules():
@@ -502,7 +503,7 @@ class PluginManager:
             if ctx is None:
                 return
             try:
-                await asyncio.wait_for(
+                await run_with_timeout(
                     entry.handler(ctx), timeout=max(self._timeout, interval)
                 )
             except asyncio.CancelledError:
@@ -527,7 +528,7 @@ class PluginManager:
         if entry is None:
             return f"工具 {call.name} 不存在或已停用"
         try:
-            result = await asyncio.wait_for(
+            result = await run_with_timeout(
                 entry.handler(call.arguments, event), timeout=self._timeout
             )
         except asyncio.TimeoutError:
@@ -543,7 +544,7 @@ class PluginManager:
         if ctx is None:
             return f"（插件 {entry.plugin} 已停用）"
         try:
-            result = await asyncio.wait_for(
+            result = await run_with_timeout(
                 entry.handler(ctx, event, args), timeout=self._timeout
             )
         except asyncio.TimeoutError:
@@ -579,7 +580,7 @@ class PluginManager:
             if ctx is None:
                 continue
             try:
-                result = await asyncio.wait_for(entry.handler(ctx, event), timeout=self._timeout)
+                result = await run_with_timeout(entry.handler(ctx, event), timeout=self._timeout)
             except Exception:  # noqa: BLE001 — 钩子异常不阻断消息
                 logger.exception("插件 %s 的 message 钩子异常", entry.plugin)
                 continue
@@ -600,7 +601,7 @@ class PluginManager:
             if ctx is None:
                 continue
             try:
-                result = await asyncio.wait_for(
+                result = await run_with_timeout(
                     entry.handler(ctx, event, reply), timeout=self._timeout
                 )
             except Exception:  # noqa: BLE001

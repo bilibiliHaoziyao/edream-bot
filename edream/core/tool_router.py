@@ -5,6 +5,7 @@
 """
 
 from __future__ import annotations
+from edream.async_utils import run_with_timeout
 
 import asyncio
 import logging
@@ -62,7 +63,7 @@ class ToolRouter:
                 timeout = float(getattr(source, "tool_timeout", DEFAULT_TOOL_TIMEOUT))
                 if timeout <= 0:
                     timeout = DEFAULT_TOOL_TIMEOUT
-                result = await asyncio.wait_for(runner(call, event), timeout=timeout)
+                result = await run_with_timeout(runner(call, event), timeout=timeout)
             except asyncio.TimeoutError:
                 logger.warning("工具 %s（来源 %s）超时", call.name, _source_name(source))
                 return f"工具 {call.name} 执行超时"

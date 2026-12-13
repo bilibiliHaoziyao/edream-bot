@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
+from edream.async_utils import run_with_timeout
 from edream.config import RelationConfig
 from edream.llm.base import LLMProvider, Message
 from edream.memory.profile import DEFAULT_PROFILE, UserProfileStore
@@ -238,7 +239,7 @@ class RelationScorer:
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
         try:
-            reply = await asyncio.wait_for(
+            reply = await run_with_timeout(
                 self._llm.chat(messages, temperature=0.0, max_tokens=128),
                 timeout=self._config.scoring_timeout_seconds,
             )

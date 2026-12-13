@@ -10,6 +10,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from edream.async_utils import run_with_timeout
 from edream.core.relation import RelationTier
 from edream.llm.base import LLMProvider, Message
 from edream.memory.store import MemoryHit
@@ -147,7 +148,7 @@ class PrivacySanitizer:
             {"role": "user", "content": segment},
         ]
         try:
-            text = await asyncio.wait_for(
+            text = await run_with_timeout(
                 self._llm.chat(messages, temperature=0.0, max_tokens=256),
                 timeout=self._timeout_s,
             )

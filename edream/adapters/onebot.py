@@ -15,6 +15,7 @@ from typing import Any
 
 import websockets
 
+from edream.async_utils import run_with_timeout
 from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget, clamp_inbound
 from edream.config import QQOneBotConfig
 from edream.core.agent import AgentCore
@@ -206,7 +207,7 @@ class OneBotAdapter(QQAdapter):
         self._pending[echo] = future
         try:
             await ws.send(json.dumps(payload, ensure_ascii=False))
-            result = await asyncio.wait_for(future, timeout=_API_TIMEOUT)
+            result = await run_with_timeout(future, timeout=_API_TIMEOUT)
         finally:
             self._pending.pop(echo, None)
         status = result.get("status")

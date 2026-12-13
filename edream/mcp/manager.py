@@ -19,6 +19,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
+from edream.async_utils import run_with_timeout
 from edream.config.loader import MCPConfig, MCPServerConfig
 
 logger = logging.getLogger("edream.mcp")
@@ -154,8 +155,8 @@ class MCPManager:
             read, write = await self._open_transport(server, stack)
             session = self._sdk["ClientSession"](read, write)
             session = await stack.enter_async_context(session)
-            await asyncio.wait_for(session.initialize(), timeout=server.timeout)
-            listed = await asyncio.wait_for(session.list_tools(), timeout=server.timeout)
+            await run_with_timeout(session.initialize(), timeout=server.timeout)
+            listed = await run_with_timeout(session.list_tools(), timeout=server.timeout)
         except BaseException:
             try:
                 await stack.aclose()
@@ -249,7 +250,7 @@ class MCPManager:
             return f"MCP server {server_name} 未连接"
         arguments = call.arguments if isinstance(call.arguments, dict) else {}
         try:
-            result = await asyncio.wait_for(
+            result = await run_with_timeout(
                 connection.session.call_tool(original, arguments),
                 timeout=self._config.tool_timeout,
             )

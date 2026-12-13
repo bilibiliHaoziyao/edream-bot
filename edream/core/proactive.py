@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from edream.async_utils import run_with_timeout
 from edream.config import ProactiveConfig
 from edream.core.conversation import SessionKey, parse_session_key
 from edream.core.decision import DecisionEngine
@@ -279,7 +280,7 @@ class ProactiveEngine:
             {"role": "user", "content": "\n".join(user_parts)},
         ]
         try:
-            text = await asyncio.wait_for(
+            text = await run_with_timeout(
                 self._agent._llm.chat(messages, temperature=0.9, max_tokens=256),
                 timeout=self._config.compose_timeout_seconds,
             )
