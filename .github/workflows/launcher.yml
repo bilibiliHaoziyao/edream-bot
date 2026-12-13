@@ -89,7 +89,7 @@ jobs:
         run: python -m pytest (Get-ChildItem tests/test_launcher_*.py | ForEach-Object { $_.FullName }) -q
 
       - name: GUI 构造冒烟（真实实例化，早于打包拦截控件 API 误用）
-        run: python launcher/gui_smoke.py
+        run: python -m launcher.gui_smoke
         env:
           QT_QPA_PLATFORM: offscreen
 
