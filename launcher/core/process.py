@@ -25,6 +25,8 @@ class ServiceProcess:
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
             "text": True,
+            "encoding": "utf-8",  # 核心包统一输出 UTF-8，不能按父进程 locale 解码
+            "errors": "replace",
             "bufsize": 1,
         }
         if sys.platform == "win32":

@@ -85,7 +85,8 @@ jobs:
           pip install pytest
 
       - name: 校验启动器单测（打包前门禁）
-        run: python -m pytest tests/test_launcher_*.py -q
+        shell: pwsh
+        run: python -m pytest (Get-ChildItem tests/test_launcher_*.py | ForEach-Object { $_.FullName }) -q
 
       - name: GUI 构造冒烟（真实实例化，早于打包拦截控件 API 误用）
         run: python launcher/gui_smoke.py

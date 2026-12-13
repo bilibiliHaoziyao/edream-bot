@@ -106,7 +106,26 @@ async def run_chat(args: argparse.Namespace) -> int:
     return 0
 
 
+def ensure_unicode_stdio() -> None:
+    """Windows 控制台默认 cp1252/cp437，直接 print 中文会抛 UnicodeEncodeError。
+
+    统一把标准输出/错误改成 UTF-8（不可改时退化为 replace），冻结包里同样生效。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    ensure_unicode_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "version" or args.command is None:
