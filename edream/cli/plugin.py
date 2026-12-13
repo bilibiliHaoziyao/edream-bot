@@ -136,10 +136,13 @@ async def run_plugin(args: argparse.Namespace) -> int:
             for item in items:
                 state = "启用" if item["enabled"] else "禁用"
                 flag = f"  ⚠ {item['error']}" if item["error"] else ""
+                kind = " [AstrBot]" if item.get("kind") == "astrbot" else ""
+                unsupported = item.get("unsupported") or []
+                extra = f"  未转译: {', '.join(unsupported)}" if unsupported else ""
                 print(
-                    f"- {item['name']} v{item['version']} [{state}] "
+                    f"- {item['name']} v{item['version']} [{state}]{kind} "
                     f"权限={','.join(item['permissions']) or '无'} "
-                    f"{item['description']}{flag}"
+                    f"{item['description']}{flag}{extra}"
                 )
             return 0
 

@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：0.4.1 — 全仓安全与逻辑修复（WebUI 鉴权与密钥掩码、QQ 官方签名、插件沙箱、启动器核心校验）✅
+## 当前状态：0.4.2 — AstrBot 插件生态兼容（转译层 + 插件页分两栏）✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -143,13 +143,23 @@ tool_timeout = 60.0
 |---|---|
 | 指令 | `/指令 参数` 直接执行，不进 LLM |
 | AI 工具 | 模型自主调用（function calling） |
-| 事件钩子 | `message` / `reply` / `start` / `stop` |
+| 事件钩子 | `message` / `reply` / `start` / `stop` / `llm_request`（0.4.2，调用 LLM 前改写请求） |
 | 定时任务 | 按秒间隔在后台运行 |
 
 - **安装**：WebUI 插件页上传 `.zip` / `.py` 或填直链 URL（先预览权限声明，再确认安装）；CLI `edream plugin install <路径或URL>`
 - **自己写**：`edream plugin new 名字` 生成骨架，改完重启即可生效；完整手册见 [docs/PLUGIN-SPEC.md](docs/PLUGIN-SPEC.md)
 - **更新（0.3.0）**：在 `plugin.toml` 写 `update_url`（发布清单 JSON 或插件包直链），或从 URL 安装；`edream plugin check-update` 只读清单比版本，`update` 先备份旧版再装新版，`rollback` 一键回退
 - **安全**：插件与主服务同进程运行，权限声明是告知而非沙箱——只装你信任的插件
+
+## AstrBot 插件兼容（0.4.2）
+
+插件页分成「原生插件」和「AstrBot 插件」两栏，安装方式相同（上传 `.zip` 或填直链），后端按清单文件自动识别：有 `metadata.yaml` 的按 AstrBot 插件处理，经转译层加载。
+
+- **能跑的**：`@filter.command`（含别名与按类型注解解析参数）、`@filter.llm_tool`（schema 取自函数注释的 `Args:` 段）、`@filter.event_message_type` / `regex` / `permission_type` / `platform_adapter_type`、`@filter.on_llm_request`、`@filter.on_decorating_result`、`@filter.on_astrbot_loaded`、`terminate()`，以及 `event.plain_result` / `chain_result` / `set_result` / `send` / `request_llm` 与 `context` 的常用方法。
+- **管理员**：`plugins.astrbot.admins` 里的用户 id 视为 AstrBot 管理员（控制台始终算管理员），标了「仅管理员」的指令只对他们生效。
+- **没转译的**：`command_group` / `custom_filter` / `after_message_sent` / 各类 `on_agent_*` 等不执行也不报错，会列在插件卡片的「未转译的处理器」里；`get_db()` / `register_web_api()` / 自定义 Provider / 文转图 / 流式发送调用时抛 `NotImplementedError`。
+- **限制**：富媒体组件（图片 / 语音 / 视频 / @）转成占位符；插件自带的 `_conf_schema.json` 配置项未接入；AstrBot 插件不支持在线更新。
+- 完整对照表见 [docs/PLUGIN-SPEC.md](docs/PLUGIN-SPEC.md) 第 8 节。
 
 ## Agent 文档助手（0.3.0，默认关闭）
 
@@ -217,7 +227,7 @@ WebUI 管理面板与 Windows 启动器都换成了蔚蓝档案（Blue Archive�
 
 ```bash
 pip install -e ".[dev,agent,mcp]"
-pytest -v                # 630 个单元测试
+pytest -v                # 649 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。

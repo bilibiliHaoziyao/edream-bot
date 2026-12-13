@@ -13,7 +13,8 @@
     { "key": "agent", "label": "文档助手", "desc": "沙箱工作区读写与文档生成（默认关闭）" },
     { "key": "mcp", "label": "MCP 客户端", "desc": "把外部 MCP 服务器的工具暴露给模型（默认关闭）" },
     { "key": "adapters", "label": "平台接入", "desc": "QQ 官方机器人与 OneBot 适配器（默认关闭）" },
-    { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" }
+    { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" },
+    { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" }
   ],
   "groups": {
     "adapters.qq_official": { "label": "QQ 官方机器人", "desc": "q.qq.com 开放平台 Bot" },
@@ -269,7 +270,9 @@
       "hint": "127.0.0.1 仅本机可访问；0.0.0.0 允许局域网访问"
     },
     "webui.port": { "label": "端口", "type": "int", "min": 1, "max": 65535, "restart": true },
-    "webui.token": { "label": "访问令牌", "type": "secret", "hint": "留空则不鉴权（仅限本机回环访问）；修改后立即生效" }
+    "webui.token": { "label": "访问令牌", "type": "secret", "hint": "留空则不鉴权（仅限本机回环访问）；修改后立即生效" },
+
+    "plugins.astrbot.admins": { "label": "AstrBot 管理员", "type": "strlist", "hint": "AstrBot 插件里标了「仅管理员」的指令只对这些用户 id 生效；控制台（对话页 / CLI）始终算管理员" }
   },
   "key_labels": {
     "isolated": "本群独立会话",

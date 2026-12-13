@@ -608,7 +608,11 @@ def create_webui_app(
     @app.get("/api/plugins", dependencies=[Depends(auth)])
     async def plugins_list() -> list[dict[str, Any]]:
         return [
-            {"name": p.name, "enabled": bool(p.enabled), "description": p.description}
+            {
+                "name": str(getattr(p, "name", "")),
+                "enabled": bool(getattr(p, "enabled", True)),
+                "description": str(getattr(p, "description", "")),
+            }
             for p in plugins
         ]
 
@@ -616,7 +620,7 @@ def create_webui_app(
     async def feed_trigger(body: FeedTriggerIn) -> dict[str, Any]:
         if not body.user_id.strip():
             raise HTTPException(status_code=400, detail="user_id 不能为空")
-        plugin = next((p for p in plugins if p.name == "feed_video"), None)
+        plugin = next((p for p in plugins if getattr(p, "name", "") == "feed_video"), None)
         if plugin is None:
             raise HTTPException(status_code=404, detail="插件 feed_video 未启用")
         pushed = await plugin.feed(body.user_id, force=True)  # type: ignore[attr-defined]

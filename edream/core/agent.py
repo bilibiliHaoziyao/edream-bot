@@ -215,6 +215,9 @@ class AgentCore(AgentDeliveryMixin):
     def attach_plugin_manager(self, manager: Any) -> None:
         """接入插件管理器：工具进决策引擎，指令与钩子由心跳路径驱动。"""
         self._plugins = manager
+        self.decision_engine.set_llm_request_hook(
+            getattr(manager, "run_llm_request_hooks", None)
+        )
         self.attach_tool_router(ToolRouter([manager]))
 
     def attach_tool_router(self, router: Any) -> None:

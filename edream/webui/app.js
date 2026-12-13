@@ -1285,24 +1285,33 @@ const PLUGIN_ACTION_LABELS = { enable: '启用', disable: '停用', reload: '重
 
 function pluginCardHTML(p) {
   const counts = p.counts || {};
+  const isAstrBot = p.kind === 'astrbot';
   const perms = (p.permissions || []).length
     ? p.permissions.map((x) => `<span class="badge badge-off">${esc(x)}</span>`).join(' ')
     : '<span class="hint">未声明权限</span>';
   const state = p.loaded ? '已加载' : (p.enabled ? '未加载' : '已停用');
   const error = p.error
     ? `<div class="plugin-error">${icon('i-alert')}<span>${esc(p.error)}</span></div>` : '';
+  // 转译层没接的 AstrBot 处理器：如实列出来，别让用户以为它们在跑
+  const unsupported = (p.unsupported || []).length
+    ? `<div class="plugin-error">${icon('i-alert')}<span>未转译的处理器：${esc(p.unsupported.join('、'))}</span></div>` : '';
   const actionBtn = (act, label, danger) => (
     `<button class="ba-button ba-button--sm ${danger ? 'ba-button--white btn-danger' : 'ba-button--secondary'}" data-act="${act}" data-name="${esc(p.name)}">${label}</button>`
   );
-  // 更新类按钮只在「有更新地址」或「有备份」时出现，避免点了才报错
-  const hasSource = Boolean(p.update_url || p.source_url);
+  // 更新类按钮只在「有更新地址」或「有备份」时出现，避免点了才报错；
+  // AstrBot 插件的 repo 是仓库主页而不是发布清单，在线更新一定失败，所以不显示
+  const hasSource = !isAstrBot && Boolean(p.update_url || p.source_url);
+  const rollbackButton = (p.backups || []).length ? actionBtn('rollback', '回滚') : '';
   const updateButtons = [
     hasSource ? actionBtn('check-update', '检查更新') : '',
     hasSource ? actionBtn('update', '更新') : '',
-    (p.backups || []).length ? actionBtn('rollback', '回滚') : '',
+    rollbackButton,
   ].join('');
   const updateHint = (!p.builtin && !hasSource)
-    ? '<span class="hint">未配置更新地址（plugin.toml 的 update_url 或从 URL 安装）</span>' : '';
+    ? (isAstrBot
+      ? '<span class="hint">AstrBot 插件暂不支持在线更新，重新安装即可</span>'
+      : '<span class="hint">未配置更新地址（plugin.toml 的 update_url 或从 URL 安装）</span>')
+    : '';
   const actions = p.builtin
     ? '<span class="hint">内置插件，随服务启动</span>'
     : `${Object.keys(PLUGIN_ACTIONS).map((act) => actionBtn(act, PLUGIN_ACTION_LABELS[act], act === 'uninstall')).join('')}${updateButtons}${updateHint}`;
@@ -1311,12 +1320,14 @@ function pluginCardHTML(p) {
       ${icon('i-plugin', 'panel-icon')}
       <span class="plugin-name">${esc(p.name || '未命名插件')}</span>
       <span class="plugin-version">v${esc(p.version || '—')}</span>
+      ${isAstrBot ? '<span class="badge badge-off">AstrBot</span>' : ''}
       <span class="badge ${p.loaded ? 'badge-on' : 'badge-off'}">${state}</span>
     </div>
     <p class="plugin-desc">${esc(p.description || '暂无描述')}</p>
     <div class="plugin-perms">${perms}</div>
     <div class="plugin-counts">指令 ${esc(counts.commands || 0)} · 工具 ${esc(counts.tools || 0)} · 钩子 ${esc(counts.hooks || 0)} · 定时 ${esc(counts.schedules || 0)}</div>
     ${error}
+    ${unsupported}
     <div class="plugin-foot">${actions}</div>
   </article>`;
 }
@@ -1344,6 +1355,18 @@ async function renderPlugins(view) {
   const load = async () => {
     const items = await getJSON('/api/plugins/manage');
     const list = Array.isArray(items) ? items : [];
+    const nativeList = list.filter((item) => item.kind !== 'astrbot');
+    const astrbotList = list.filter((item) => item.kind === 'astrbot');
+    const pluginSection = (title, hint, group, emptyText) => `
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>${title}</h3></header>
+        <div class="panel-body">
+          <p class="ba-help">${hint}</p>
+          ${group.length === 0
+            ? emptyBox(emptyText)
+            : `<div class="grid-plugins">${group.map(pluginCardHTML).join('')}</div>`}
+        </div>
+      </section>`;
     view.innerHTML = `
       <section class="ba-panel panel">
         <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>安装插件</h3></header>
@@ -1355,13 +1378,12 @@ async function renderPlugins(view) {
             <input class="ba-input plugin-url-input" id="plugin-url" placeholder="或填插件直链 URL（.zip / .py）">
             <button class="ba-button ba-button--sm" id="plugin-inspect">预览权限</button>
           </div>
-          <p class="ba-help">插件与主服务同进程运行，装上即拥有它声明的能力，请确认来源可信。</p>
+          <p class="ba-help">插件与主服务同进程运行，装上即拥有它声明的能力，请确认来源可信。原生包用 plugin.toml 清单；AstrBot 插件用 metadata.yaml，后端会自动识别并经转译层加载。</p>
           <div id="plugin-preview"></div>
         </div>
       </section>
-      ${list.length === 0
-        ? emptyBox('还没有安装任何插件')
-        : `<div class="grid-plugins">${list.map(pluginCardHTML).join('')}</div>`}`;
+      ${pluginSection('原生插件', '忆梦原生插件：plugin.toml 清单 + setup(ctx) 入口', nativeList, '还没有安装原生插件')}
+      ${pluginSection('AstrBot 插件', 'AstrBot 生态插件（metadata.yaml + main.py + Star 子类），经转译层加载；图片 / 语音等富媒体会转成占位符，未转译的处理器会列在卡片上', astrbotList, '还没有安装 AstrBot 插件')}`;
 
     const fileInput = $('#plugin-file', view);
     const urlInput = $('#plugin-url', view);

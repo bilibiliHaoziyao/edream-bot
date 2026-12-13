@@ -6,6 +6,30 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-13
+
+### Added（AstrBot 插件生态兼容）
+
+- **插件页分两栏**：「原生插件」与「AstrBot 插件」，安装方式不变（上传 `.zip` / 填直链），后端按清单文件自动识别——有 `metadata.yaml` / `metadata.yml` 的按 AstrBot 插件处理。
+- **转译层**（`edream/plugins/astrbot/`）：加载前把 `astrbot.api.*` 桩模块装进 `sys.modules`（组件、消息链、事件、上下文、`Star`、`filter` 装饰器），导入 `main.py` 找到 `Star` 子类，实例化并调用 `initialize()`，卸载时调用 `terminate()`。
+  - `@filter.command`（含别名、额外参数按类型注解解析）、`@filter.llm_tool`（schema 取自函数注释的 `Args:` 段）、`@filter.event_message_type` / `regex` / `permission_type` / `platform_adapter_type`、`@filter.on_llm_request`、`@filter.on_decorating_result`、`@filter.on_astrbot_loaded` / `on_plugin_loaded`、`@filter.on_plugin_unloaded`。
+  - `event.plain_result` / `chain_result` / `set_result` / `send` / `stop_event` / `should_call_llm` / `request_llm`，`context` 的 `get_config` / `send_message` / `register_llm_tool` / `register_task` / `get_using_provider().text_chat()` / `llm_generate` / `get_all_stars` / `reload_star`。
+- **`llm_request` 钩子**（原生插件也能用）：调用 LLM 前让插件改写 `system_prompt` / `prompt` / `contexts`，字段与 AstrBot 的 `ProviderRequest` 对齐。
+- **管理员配置**：`[plugins.astrbot] admins` 列出视为 AstrBot 管理员的用户 id（控制台始终算管理员），标了「仅管理员」的指令只对他们生效。
+- **未转译项如实展示**：`command_group` / `custom_filter` / `after_message_sent` / `on_agent_*` 等不执行也不报错，列在插件卡片的「未转译的处理器」里；`get_db()` / `register_web_api()` / 自定义 Provider / 文转图 / 流式发送调用时抛 `NotImplementedError` 并写明缺哪个 API。
+
+### Changed
+
+- 插件注册表新增 `llm_request` 钩子事件与 `remove_tool`；插件清单新增 `kind`（`native` / `astrbot`），`GET /api/plugins/manage` 与 `edream plugin list` 都会标出 AstrBot 插件。
+- WebUI 配置页新增「插件」分组（AstrBot 管理员）。
+
+### 已知限制
+
+- 富媒体组件（图片 / 语音 / 视频 / @ / 回复）转成占位符文本，不发送真实媒体。
+- AstrBot 插件自带的 `_conf_schema.json` 配置项没有接入，`Star` 的 `config` 传入空字典。
+- AstrBot 插件不支持在线更新（`repo` 是仓库主页而不是发布清单），重新安装即可。
+- 平台对象（`event.bot`）、数据库接口、插件自建 Web API 等 AstrBot 运行时能力没有转译。
+
 ## [0.4.1] - 2026-12-13
 
 全仓通读审计后的安全与逻辑修复（5 个并行审计 + 逐条复核，630 项测试全绿）。
@@ -203,7 +227,8 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.3.1...v0.3.2

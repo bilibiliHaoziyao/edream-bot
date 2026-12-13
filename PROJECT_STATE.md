@@ -4,7 +4,18 @@
 
 ## 当前阶段
 
-**0.4.1 已实现并本地验证（630/630），待推送 main 与打 tag v0.4.1**。0.4.1 内容：全仓通读审计后的安全与逻辑修复（WebUI 鉴权与密钥掩码、QQ 官方签名按规范重写、插件沙箱与下载安全、启动器核心包 sha256 校验与原子切换、core 会话隔离与批次容错、配置校验与 TOML 往返）。下一步：发 0.4.1；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+**0.4.2 已实现并本地验证（649/649），待推送 main 与打 tag v0.4.2**。0.4.2 内容：AstrBot 插件生态兼容——转译层（`astrbot.api.*` 桩模块 + Star 加载器 + 装饰器适配）、插件页分「原生插件 / AstrBot 插件」两栏、新增 `llm_request` 钩子与 `[plugins.astrbot] admins`。下一步：发 0.4.2；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+
+## 已完成补充（0.4.2 AstrBot 插件兼容，2026-12-13）
+
+- 用户诉求：兼容 AstrBot 插件生态，插件页分为原生插件与 AstrBot 插件，必要时使用转译层
+- **调研**：拉取 AstrBot 源码确认真实 API（`astrbot.api.star` / `api.event` / `api.event.filter` 全部装饰器 / `api.message_components` / `core.star` / `core.platform` / `core.message.message_event_result` / `star_manager` 读 metadata.yaml 的字段）
+- **转译层**：`edream/plugins/astrbot/shim.py`（组件与消息链、`AstrMessageEvent`、`Context`、`Star`、`filter` 装饰器、模块安装）+ `loader.py`（metadata.yaml 最小解析、包内导入 main.py、找 Star 子类、处理器分类注册、指令参数解析、工具 schema 解析、结果落地、未转译项收集）
+- **接入**：清单 `kind` 字段与 AstrBot 名字规则；管理器按 kind 加载 / `terminate()` / 安装时按 metadata.yaml 定位压缩包根 / 更新地址只用安装直链；注册表新增 `llm_request` 钩子与 `remove_tool`；决策引擎新增 `LLMRequest` 与 `llm_request` 钩子；配置新增 `[plugins.astrbot] admins`（含 WebUI 说明表）
+- **界面**：插件页分两栏（原生 / AstrBot），AstrBot 卡片带标记并列出未转译处理器；CLI 列表标注 `[AstrBot]`
+- **文档**：`docs/PLUGIN-SPEC.md` 新增第 8 节（识别方式、已转译 API 对照表、未转译项、限制）与 `llm_request` 钩子签名；README 新增「AstrBot 插件兼容（0.4.2）」
+- 验证：649/649 全绿（新增 `tests/test_astrbot_compat.py` 14 项）；`node --check`
+- 待办：推送 main + 打 tag v0.4.2
 
 ## 已完成补充（0.4.1 全仓审计与修复，2026-12-13）
 

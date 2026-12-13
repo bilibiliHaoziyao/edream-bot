@@ -11,7 +11,7 @@ from typing import Any
 
 from edream.plugins.manifest import PluginError
 
-HOOK_EVENTS = ("message", "reply", "start", "stop")
+HOOK_EVENTS = ("message", "reply", "start", "stop", "llm_request")
 
 # 工具名会原样进入 OpenAI 兼容接口的 tools 字段，非法名字会让整包 400、所有工具一起失效
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -131,6 +131,10 @@ class PluginRegistry:
         entry = HookEntry(plugin=plugin, event=event, handler=handler)
         self._hooks[event].append(entry)
         return entry
+
+    def remove_tool(self, name: str) -> bool:
+        """按名字摘掉一个工具（``context.unregister_llm_tool`` 用）。"""
+        return self._tools.pop(name, None) is not None
 
     def add_schedule(
         self, plugin: str, interval: float, handler: Any, *, name: str = ""

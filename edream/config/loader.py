@@ -365,6 +365,31 @@ class WebUIConfig:
 
 
 @dataclass
+class AstrBotCompatConfig:
+    """AstrBot 插件转译层配置。
+
+    admins: 视为 AstrBot「管理员」的用户 id（PermissionType.ADMIN 的指令只对他们生效）；
+    控制台（WebUI 对话 / CLI）始终算管理员。
+    """
+
+    admins: list[str] = field(default_factory=list)
+
+    def validate(self) -> None:
+        if any(not isinstance(item, str) or not item.strip() for item in self.admins):
+            raise ValueError("plugins.astrbot.admins 不能包含空用户 id")
+
+
+@dataclass
+class PluginsConfig:
+    """插件系统配置。"""
+
+    astrbot: AstrBotCompatConfig = field(default_factory=AstrBotCompatConfig)
+
+    def validate(self) -> None:
+        self.astrbot.validate()
+
+
+@dataclass
 class AdaptersConfig:
     """平台接入配置（默认全部关闭）。"""
 
@@ -394,6 +419,7 @@ class AppConfig:
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
     relation: RelationConfig = field(default_factory=RelationConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
+    plugins: PluginsConfig = field(default_factory=PluginsConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -483,6 +509,15 @@ class AppConfig:
             cfg.relation = build(RelationConfig, data["relation"], "relation")
         if "proactive" in data:
             cfg.proactive = build(ProactiveConfig, data["proactive"], "proactive")
+        if "plugins" in data:
+            raw = data["plugins"]
+            if not isinstance(raw, dict):
+                raise ValueError(f"plugins 必须是表（dict），实际 {type(raw).__name__}")
+            cfg.plugins = PluginsConfig(
+                astrbot=build(
+                    AstrBotCompatConfig, raw.get("astrbot", {}), "plugins.astrbot"
+                )
+            )
         return cfg
 
     @classmethod
@@ -528,6 +563,7 @@ class AppConfig:
         self.conversation.validate()
         self.relation.validate()
         self.proactive.validate()
+        self.plugins.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

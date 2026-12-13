@@ -71,10 +71,13 @@ def setup(ctx):
 | 工具 | `async def h(args: dict, event)` | `str`（回喂给模型） |
 | `message` 钩子 | `async def h(ctx, event)` | `None` 照常；`HookResult(stop=True)` 丢弃；`HookResult(reply="...")` 直接回复 |
 | `reply` 钩子 | `async def h(ctx, event, reply)` | 新文本（改写）或 `None` 保持 |
+| `llm_request` 钩子（0.4.2） | `async def h(ctx, request)` | 无；就地改写 `request.system_prompt` / `request.prompt` / `request.contexts` |
 | `start` / `stop` 钩子 | `async def h(ctx)` | 无 |
 | 定时任务 | `async def h(ctx)` | 无 |
 
 `event` 是 `MessageEvent`：`platform` / `user_id` / `content` / `group_id` / `sender_name` / `chat_type` / `timestamp` / `event_id`。
+
+`llm_request` 钩子在决策引擎调用 LLM 之前触发，`request` 是 `edream.core.decision.LLMRequest`（字段与 AstrBot 的 `ProviderRequest` 对齐：`system_prompt` / `prompt` / `contexts` / `session_id` / `image_urls` / `func_tool` / `event`），改完按新值重新组装消息。
 
 所有调用都包了超时（默认 15 秒）与异常捕获：插件出错只会得到一条错误文本或日志，不会拖垮主服务。
 
@@ -191,3 +194,45 @@ update_url = "https://example.com/weather.json"
 - 远端版本不比本地新时，`update` 直接报错（`--force` 可强制重装）。
 - 更新前自动把旧版备份到 `plugins/.backup/<名字>/<版本>/`；`rollback` 默认回到最近一次备份。
 - 内置插件随主程序更新，不支持单独更新。
+
+## 8. AstrBot 插件兼容（0.4.2）
+
+忆梦可以加载 AstrBot 生态的插件：插件页分「原生插件」与「AstrBot 插件」两栏，安装方式相同（上传 `.zip` 或填直链），后端按清单文件自动识别——有 `metadata.yaml` / `metadata.yml` 的按 AstrBot 插件处理，否则按原生插件。
+
+### 8.1 识别与加载
+
+```
+plugins/
+  my_plugin/
+    metadata.yaml     # name / desc / version / repo / author
+    main.py           # 继承 Star 的插件类（可带 @register 装饰器）
+```
+
+- 加载前会把 `astrbot.api.*` 桩模块装进 `sys.modules`，所以插件里的 `from astrbot.api.star import Star` 等导入照常可用；`main.py` 作为包内模块导入，`from .utils import x` 可用。
+- 找到继承 `Star` 的类后实例化并调用 `initialize()`；卸载 / 停用时调用 `terminate()`。
+- 名字取 `metadata.yaml` 的 `name`，要求是合法的 Python 标识符。
+
+### 8.2 已转译的 API
+
+| AstrBot | 忆梦 |
+|---|---|
+| `@filter.command("x", alias={...})` | 指令（`/x 参数`）；处理器签名里的额外参数按类型注解从参数串解析 |
+| `@filter.llm_tool("name")` | 模型工具；参数 schema 从函数注释的 `Args:` 段解析（`名字(类型): 说明`） |
+| `@filter.event_message_type(...)` / `@filter.regex(...)` | `message` 钩子（带类型 / 正则过滤）；`event.stop_event()` 终止事件 |
+| `@filter.permission_type(ADMIN)` | 管理员判定：`plugins.astrbot.admins` 里的用户 id，控制台始终算管理员 |
+| `@filter.platform_adapter_type(...)` | 平台过滤（`qq_official` / `qq_onebot` / `console`） |
+| `@filter.on_llm_request()` | `llm_request` 钩子，可改写 `req.system_prompt` / `req.prompt` / `req.contexts` |
+| `@filter.on_decorating_result()` | `reply` 钩子（改写最终出站文本） |
+| `@filter.on_astrbot_loaded()` / `on_plugin_loaded()` | `start` 钩子 |
+| `@filter.on_plugin_unloaded()` | `stop` 钩子 |
+| `event.plain_result` / `chain_result` / `set_result` / `send` / `request_llm` | 结果落地（多条 yield 逐条发送；`request_llm` 用给定 prompt 调一次主模型） |
+| `context.get_config()` / `send_message()` / `register_llm_tool()` / `register_task()` / `get_using_provider().text_chat()` / `llm_generate()` / `get_all_stars()` / `reload_star()` | 对接宿主 |
+
+消息链里的图片 / 语音 / 视频 / @ / 回复等富媒体组件会转成占位符（`[图片]`、`[语音]`…）。
+
+### 8.3 没转译的部分
+
+- `command_group` / `custom_filter` / `after_message_sent` / `on_llm_response` / `on_agent_*` / `on_using_llm_tool` / `on_llm_tool_respond` / `on_waiting_llm_request` / `on_platform_loaded` / `on_plugin_error` / `button_action` / `ui_action`：**不报错、也不执行**，会列在插件卡片的「未转译的处理器」里。
+- `context.get_db()` / `register_web_api()` / `get_platform()` / 自定义 Provider / 文转图 / 流式发送：调用时抛 `NotImplementedError`，错误信息写明缺的是哪个 API。
+- 插件自己的 `_conf_schema.json` 配置项没有接入，`Star` 的 `config` 传入空字典。
+- AstrBot 插件不支持在线更新（`repo` 是仓库主页而不是发布清单），重新安装即可。

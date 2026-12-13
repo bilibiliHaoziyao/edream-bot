@@ -20,7 +20,10 @@ from typing import Any
 
 PLUGIN_API_VERSION = 1
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# AstrBot 插件名要求是合法的 Python 标识符（它被当作模块名用），允许大写与下划线开头
+_ASTRBOT_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _ENTRY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+ASTRBOT_METADATA_FILENAMES = ("metadata.yaml", "metadata.yml")
 # 版本号会被拼进备份目录路径，必须是「不可能变成路径」的白名单字符
 _VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]{1,64}$")
 
@@ -40,6 +43,12 @@ class PluginError(Exception):
     """插件加载/校验/安装失败。"""
 
 
+def is_valid_plugin_name(name: str, kind: str = "native") -> bool:
+    """按插件形态校验名字（原生只收小写，AstrBot 收合法标识符）。"""
+    pattern = _ASTRBOT_NAME_RE if kind == "astrbot" else _NAME_RE
+    return bool(pattern.match(name))
+
+
 @dataclass(frozen=True)
 class PluginManifest:
     name: str
@@ -52,6 +61,7 @@ class PluginManifest:
     update_url: str = ""
     source: Path | None = None
     builtin: bool = False
+    kind: str = "native"  # native（忆梦原生）/ astrbot（AstrBot 生态，经转译层加载）
 
     @property
     def is_single_file(self) -> bool:
@@ -67,7 +77,34 @@ class PluginManifest:
             "permissions": list(self.permissions),
             "update_url": self.update_url,
             "builtin": self.builtin,
+            "kind": self.kind,
         }
+
+
+def parse_astrbot_manifest(meta: dict[str, Any], *, source: Path) -> PluginManifest:
+    """用 metadata.yaml 的内容构造清单（AstrBot 插件没有 api_version / 权限声明）。"""
+    name = str(meta.get("name") or "").strip()
+    if not _ASTRBOT_NAME_RE.match(name):
+        raise PluginError(
+            f"AstrBot 插件名 {name!r} 不合法：metadata.yaml 的 name 必须是合法的 Python 标识符"
+        )
+    version = str(meta.get("version") or "0.0.0").strip()
+    if not _VERSION_RE.match(version) or ".." in version:
+        version = "0.0.0"
+    repo = str(meta.get("repo") or "").strip()
+    update_url = repo if repo.lower().startswith(("http://", "https://")) else ""
+    return PluginManifest(
+        name=name,
+        version=version,
+        description=str(meta.get("desc") or meta.get("description") or ""),
+        author=str(meta.get("author") or ""),
+        entry="main",
+        # AstrBot 插件没有权限声明：按「全能力」告知用户
+        permissions=KNOWN_PERMISSIONS,
+        update_url=update_url,
+        source=source,
+        kind="astrbot",
+    )
 
 
 def parse_manifest(
@@ -166,9 +203,20 @@ def _meta_from_py(path: Path) -> dict[str, Any]:
 
 
 def load_manifest(path: Path) -> PluginManifest:
-    """path 为目录（含 plugin.toml）或单文件 .py。"""
+    """path 为目录（含 plugin.toml 或 metadata.yaml）或单文件 .py。"""
     path = Path(path)
     if path.is_dir():
+        for filename in ASTRBOT_METADATA_FILENAMES:
+            meta_path = path / filename
+            if not meta_path.is_file():
+                continue
+            from edream.plugins.astrbot.loader import parse_metadata_yaml
+
+            try:
+                meta = parse_metadata_yaml(meta_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError) as exc:
+                raise PluginError(f"{meta_path.name} 读取失败: {exc}") from exc
+            return parse_astrbot_manifest(meta, source=path)
         toml_path = path / "plugin.toml"
         if not toml_path.is_file():
             raise PluginError(f"{path.name} 缺少 plugin.toml")
@@ -196,6 +244,19 @@ def read_manifest_from_bytes(filename: str, data: bytes) -> PluginManifest:
             raise PluginError(f"{name} 不是合法的 zip: {exc}") from exc
         with zf:
             _guard_zip(zf, name)
+            for filename in ASTRBOT_METADATA_FILENAMES:
+                try:
+                    root = _zip_plugin_root(zf, name, filename)
+                except PluginError:
+                    continue
+                with zf.open(root + filename) as fh:
+                    try:
+                        text = fh.read().decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        raise PluginError(f"{name} 内 {filename} 不是 UTF-8") from exc
+                from edream.plugins.astrbot.loader import parse_metadata_yaml
+
+                return parse_astrbot_manifest(parse_metadata_yaml(text), source=Path(name))
             root = _zip_plugin_root(zf, name)
             with zf.open(root + "plugin.toml") as fh:
                 try:
@@ -258,17 +319,17 @@ def _guard_zip(zf, name: str) -> None:
             raise PluginError(f"{name} 解压后超过 {MAX_ZIP_TOTAL_BYTES // 1024 // 1024}MB")
 
 
-def _zip_plugin_root(zf, name: str) -> str:
-    """定位 plugin.toml 所在目录（相对路径，末尾带 /）；找不到则报错。"""
-    suffix = "plugin.toml"
+def _zip_plugin_root(zf, name: str, marker: str = "plugin.toml") -> str:
+    """定位清单文件（plugin.toml / metadata.yaml）所在目录（相对路径，末尾带 /）；找不到则报错。"""
+    suffix = marker
     candidates = [
         info.filename[: -len(suffix)]
         for info in zf.infolist()
         if info.filename.endswith(suffix)
         and not info.is_dir()
-        # 只认「正好叫 plugin.toml」或「某个目录下的 plugin.toml」，避免 xplugin.toml 这类怪名字
+        # 只认「正好叫 marker」或「某个目录下的 marker」，避免 xplugin.toml 这类怪名字
         and (len(info.filename) == len(suffix) or info.filename[-len(suffix) - 1] == "/")
     ]
     if not candidates:
-        raise PluginError(f"{name} 内找不到 plugin.toml")
+        raise PluginError(f"{name} 内找不到 {marker}")
     return min(candidates, key=len)

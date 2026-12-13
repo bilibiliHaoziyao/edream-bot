@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Sequence
 
 from edream.core.conversation import LEGACY_KEY, SessionKey
@@ -28,6 +28,23 @@ _MEMORY_HEADER = (
     "以下是与当前话题相关的长期记忆，可自然引用。注意区分你正在对话的人与其他人；"
     "引用他人经历时必须如实说明是谁，不得冒充，也不得向外暴露来源标识："
 )
+
+
+@dataclass
+class LLMRequest:
+    """LLM 调用前的可改写请求（``llm_request`` 钩子拿到它）。
+
+    字段名与 AstrBot 的 ``ProviderRequest`` 对齐，钩子可以直接改 ``system_prompt`` /
+    ``prompt`` / ``contexts``，决策引擎按改完的结果重新组装消息。
+    """
+
+    system_prompt: str
+    prompt: str
+    contexts: list[Message]
+    session_id: str = ""
+    image_urls: list[str] = field(default_factory=list)
+    func_tool: Any = None
+    event: Any = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +98,11 @@ class DecisionEngine:
         self._max_tool_output_chars = max_tool_output_chars
         self._segmented_reply = segmented_reply
         self._max_segments = max_segments
+        self._llm_request_runner: Callable[[LLMRequest], Awaitable[None]] | None = None
+
+    def set_llm_request_hook(self, runner: Callable[[LLMRequest], Awaitable[None]] | None) -> None:
+        """接入 llm_request 钩子：调用 LLM 前让插件改写请求。"""
+        self._llm_request_runner = runner
 
     def set_system_prompt(self, prompt: str) -> None:
         self._system_prompt = prompt
@@ -205,11 +227,29 @@ class DecisionEngine:
         system_content = self._system_prompt
         if sections:
             system_content += "\n" + "\n".join(sections)
-        messages: list[Message] = [{"role": "system", "content": system_content}]
         history = list(inp.history)
-        messages.extend(history[-self._history_window(history):])
+        history = history[-self._history_window(history):]
         user_lines = "\n".join(event.describe() for event in inp.events)
-        messages.append({"role": "user", "content": f"（新消息）{user_lines}"})
+        user_content = f"（新消息）{user_lines}"
+        if self._llm_request_runner is not None:
+            # llm_request 钩子：插件可以改写 system / 历史 / 本轮消息（AstrBot 同名钩子）
+            request = LLMRequest(
+                system_prompt=system_content,
+                prompt=user_content,
+                contexts=[dict(item) for item in history],
+                session_id=inp.session_key,
+                event=inp.events[0],
+            )
+            try:
+                await self._llm_request_runner(request)
+            except Exception:  # noqa: BLE001 — 钩子异常不影响本轮决策
+                logger.exception("llm_request 钩子异常，本轮按原请求继续")
+            system_content = request.system_prompt
+            history = [dict(item) for item in request.contexts]
+            user_content = request.prompt
+        messages: list[Message] = [{"role": "system", "content": system_content}]
+        messages.extend(history)
+        messages.append({"role": "user", "content": user_content})
 
         try:
             tools = list(self._tools_provider()) if self._tools_provider is not None else []

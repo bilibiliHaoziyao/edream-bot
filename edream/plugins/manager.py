@@ -21,7 +21,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cmp_to_key
 from pathlib import Path
 from typing import Any
@@ -33,10 +33,11 @@ from edream.async_utils import run_with_timeout
 from edream.config import DEFAULT_CONFIG_FILENAME
 from edream.plugins.context import HookResult, PluginContext, PluginHost
 from edream.plugins.manifest import (
-    _NAME_RE,
+    ASTRBOT_METADATA_FILENAMES,
     PluginError,
     PluginManifest,
     _zip_plugin_root,
+    is_valid_plugin_name,
     load_manifest,
     parse_manifest,
     read_manifest_from_bytes,
@@ -113,6 +114,7 @@ class PluginRecord:
     instance: Any = None
     module_name: str = ""
     setup: Any = None  # 内置插件直接给 setup，可省掉模块导入
+    unsupported: list[str] = field(default_factory=list)  # 转译层没接的 AstrBot 处理器
 
 
 class PluginManager:
@@ -227,7 +229,10 @@ class PluginManager:
                 continue
             try:
                 if entry.is_dir():
-                    if not (entry / "plugin.toml").is_file():
+                    has_manifest = (entry / "plugin.toml").is_file() or any(
+                        (entry / filename).is_file() for filename in ASTRBOT_METADATA_FILENAMES
+                    )
+                    if not has_manifest:
                         continue
                     manifest = load_manifest(entry)
                 elif entry.suffix == ".py":
@@ -368,21 +373,42 @@ class PluginManager:
             await self._close_instance(record)
         record.instance = None
         try:
-            setup = record.setup
-            if setup is None:
-                module, module_name = self._import(record.manifest)
-                record.module_name = module_name
-                setup = getattr(module, "setup", None)
-            if setup is None:
-                raise PluginError("插件缺少 setup(ctx) 入口函数")
-            ctx = PluginContext(record.manifest, self._registry, self._host)
-            self._ctxs[name] = ctx
-            result = setup(ctx)
-            if inspect.isawaitable(result):
-                result = await result
-            record.instance = result
-            record.loaded = True
-            logger.info("插件已加载: %s v%s", name, record.manifest.version)
+            if record.manifest.kind == "astrbot":
+                # AstrBot 生态插件：交给转译层（桩模块 + Star 子类 + 装饰器适配）
+                from edream.plugins.astrbot import load_astrbot_plugin
+
+                # 注册表按「有 ctx」判断插件是否在跑，钩子与指令执行都要用到它
+                self._ctxs[name] = PluginContext(record.manifest, self._registry, self._host)
+                loaded = await load_astrbot_plugin(
+                    record.manifest,
+                    self._host,
+                    self._registry,
+                    manager=self,
+                    timeout=self._timeout,
+                )
+                record.instance = loaded.instance
+                record.module_name = loaded.module_name
+                record.unsupported = loaded.unsupported
+                record.loaded = True
+                logger.info(
+                    "AstrBot 插件已加载: %s v%s", name, record.manifest.version
+                )
+            else:
+                setup = record.setup
+                if setup is None:
+                    module, module_name = self._import(record.manifest)
+                    record.module_name = module_name
+                    setup = getattr(module, "setup", None)
+                if setup is None:
+                    raise PluginError("插件缺少 setup(ctx) 入口函数")
+                ctx = PluginContext(record.manifest, self._registry, self._host)
+                self._ctxs[name] = ctx
+                result = setup(ctx)
+                if inspect.isawaitable(result):
+                    result = await result
+                record.instance = result
+                record.loaded = True
+                logger.info("插件已加载: %s v%s", name, record.manifest.version)
         except Exception as exc:  # noqa: BLE001 — 单个插件失败不影响其余
             if record.instance is not None:
                 await self._close_instance(record)
@@ -396,6 +422,17 @@ class PluginManager:
         self._start_schedules_for(name)
 
     async def _close_instance(self, record: PluginRecord) -> None:
+        if record.manifest.kind == "astrbot":
+            terminate = getattr(record.instance, "terminate", None)
+            if not callable(terminate):
+                return
+            try:
+                result = terminate()
+                if inspect.isawaitable(result):
+                    await run_with_timeout(result, timeout=self._timeout)
+            except Exception:  # noqa: BLE001 — 清理失败只记日志
+                logger.exception("AstrBot 插件 %s 的 terminate 异常", record.manifest.name)
+            return
         close = getattr(record.instance, "aclose", None)
         if not callable(close):
             return
@@ -661,7 +698,20 @@ class PluginManager:
             target = self._dir / manifest.name
             with tempfile.TemporaryDirectory() as tmp:
                 with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                    root = _zip_plugin_root(zf, name)
+                    if manifest.kind == "astrbot":
+                        root = ""
+                        for filename in ASTRBOT_METADATA_FILENAMES:
+                            try:
+                                root = _zip_plugin_root(zf, name, filename)
+                                break
+                            except PluginError:
+                                continue
+                        if not root and not any(
+                            info.filename in ASTRBOT_METADATA_FILENAMES for info in zf.infolist()
+                        ):
+                            raise PluginError(f"{name} 内找不到 metadata.yaml")
+                    else:
+                        root = _zip_plugin_root(zf, name)
                     zf.extractall(tmp)
                 source = Path(tmp) / root if root else Path(tmp)
                 self._drop_stale_form(manifest.name, keep="dir")
@@ -805,6 +855,9 @@ class PluginManager:
             raise PluginError(f"插件 {name} 不存在")
         if record.manifest.builtin:
             raise PluginError("内置插件随主程序更新，不支持单独更新")
+        if record.manifest.kind == "astrbot":
+            # AstrBot 的 repo 是仓库主页而不是发布清单：只用安装时记下的包直链
+            return self._sources.get(name, "")
         return record.manifest.update_url or self._sources.get(name, "")
 
     @staticmethod
@@ -901,7 +954,9 @@ class PluginManager:
 
     def _backup_base(self, name: str) -> Path:
         """校验插件名并返回它的备份目录；名字非法或解析后越界一律拒绝。"""
-        if not _NAME_RE.match(name or ""):
+        record = self._records.get(name)
+        kind = record.manifest.kind if record is not None else "native"
+        if not is_valid_plugin_name(name or "", kind):
             raise PluginError(f"插件名 {name!r} 不合法")
         base = (self._dir / BACKUP_DIRNAME / name).resolve()
         if not base.is_relative_to(self._backup_root()):
@@ -984,6 +1039,7 @@ class PluginManager:
             "source": "builtin" if manifest.builtin else str(manifest.source or ""),
             "source_url": self._sources.get(name, ""),
             "backups": self.backups(name) if not manifest.builtin else [],
+            "unsupported": list(record.unsupported),
         }
 
     def list_plugins(self) -> list[dict[str, Any]]:
@@ -1012,13 +1068,35 @@ class PluginManager:
                     "source": "",
                     "source_url": "",
                     "backups": [],
+                    "kind": "native",
+                    "unsupported": [],
                 }
             )
         return sorted(items, key=lambda item: (not item["builtin"], item["name"]))
 
+    async def run_llm_request_hooks(self, request: Any) -> None:
+        """调用 LLM 前让插件改写请求（``llm_request`` 钩子；AstrBot 同名钩子经转译层接入）。"""
+        for entry in self._registry.hooks("llm_request"):
+            ctx = self._ctx(entry.plugin)
+            if ctx is None:
+                continue
+            try:
+                await run_with_timeout(
+                    entry.handler(ctx, request), timeout=self._timeout
+                )
+            except Exception:  # noqa: BLE001 — 单个钩子失败不影响本轮决策
+                logger.exception("插件 %s 的 llm_request 钩子异常", entry.plugin)
+
     def legacy_plugins(self) -> list[Any]:
-        """兼容旧 /api/plugins 契约：返回带 name/description/enabled 的实例。"""
-        return [record.instance for record in self._all_records() if record.instance is not None]
+        """兼容旧 /api/plugins 契约：返回带 name/description/enabled 的实例。
+
+        AstrBot 插件的实例是 Star 对象，不满足这个旧契约，由 /api/plugins/manage 展示。
+        """
+        return [
+            record.instance
+            for record in self._all_records()
+            if record.instance is not None and record.manifest.kind != "astrbot"
+        ]
 
 
 _ZERO_COUNTS = {"commands": 0, "tools": 0, "hooks": 0, "schedules": 0}
