@@ -681,6 +681,7 @@ async function renderConfig(view) {
 /* ---------------- 视图 4：插件（0.2.0 管理页） ---------------- */
 
 const PLUGIN_ACTIONS = { enable: '已启用', disable: '已停用', reload: '已重载', uninstall: '已卸载' };
+const PLUGIN_ACTION_LABELS = { enable: '启用', disable: '停用', reload: '重载', uninstall: '卸载' };
 
 function pluginCardHTML(p) {
   const counts = p.counts || {};
@@ -690,13 +691,21 @@ function pluginCardHTML(p) {
   const state = p.loaded ? '已加载' : (p.enabled ? '未加载' : '已停用');
   const error = p.error
     ? `<div class="plugin-error">${icon('i-alert')}<span>${esc(p.error)}</span></div>` : '';
+  const actionBtn = (act, label, danger) => (
+    `<button class="btn btn-sm${danger ? ' btn-danger' : ''}" data-act="${act}" data-name="${esc(p.name)}">${label}</button>`
+  );
+  // 更新类按钮只在「有更新地址」或「有备份」时出现，避免点了才报错
+  const hasSource = Boolean(p.update_url || p.source_url);
+  const updateButtons = [
+    hasSource ? actionBtn('check-update', '检查更新') : '',
+    hasSource ? actionBtn('update', '更新') : '',
+    (p.backups || []).length ? actionBtn('rollback', '回滚') : '',
+  ].join('');
+  const updateHint = (!p.builtin && !hasSource)
+    ? '<span class="hint">未配置更新地址（plugin.toml 的 update_url 或从 URL 安装）</span>' : '';
   const actions = p.builtin
     ? '<span class="hint">内置插件，随服务启动</span>'
-    : Object.keys(PLUGIN_ACTIONS).map((act) => (
-      `<button class="btn btn-sm${act === 'uninstall' ? ' btn-danger' : ''}" data-act="${act}" data-name="${esc(p.name)}">${
-        { enable: '启用', disable: '停用', reload: '重载', uninstall: '卸载' }[act]
-      }</button>`
-    )).join('');
+    : `${Object.keys(PLUGIN_ACTIONS).map((act) => actionBtn(act, PLUGIN_ACTION_LABELS[act], act === 'uninstall')).join('')}${updateButtons}${updateHint}`;
   return `<div class="card plugin-card">
     <div class="plugin-top">
       ${icon('i-plugin', 'card-icon')}
@@ -801,8 +810,19 @@ async function renderPlugins(view) {
         const act = btn.dataset.act;
         btn.disabled = true;
         try {
-          await sendJSON('POST', `/api/plugins/${encodeURIComponent(name)}/${act}`);
-          toast(`${name}：${PLUGIN_ACTIONS[act]}`);
+          const resp = await sendJSON('POST', `/api/plugins/${encodeURIComponent(name)}/${act}`);
+          if (act === 'check-update') {
+            const info = resp.update || {};
+            toast(info.has_update
+              ? `${name}：发现新版本 v${info.latest}（当前 v${info.current}）`
+              : `${name}：已是最新（v${info.current}）`);
+          } else if (act === 'update') {
+            toast(`${name}：已更新 ${resp.previous} → ${resp.plugin.version}`);
+          } else if (act === 'rollback') {
+            toast(`${name}：已回滚到 v${resp.restored}`);
+          } else {
+            toast(`${name}：${PLUGIN_ACTIONS[act]}`);
+          }
           await load();
         } catch (e) {
           toast(e.message, 'error');

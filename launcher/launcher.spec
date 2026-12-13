@@ -4,6 +4,9 @@
 用法（Windows + 装好依赖后）：
     pyinstaller launcher/launcher.spec --noconfirm
 产物：dist/edream-launcher.exe（onefile，双击即用）
+
+启动器是空壳：只带 GUI（PySide6 + QtWebEngine）与 edream.config（读写 edream.toml
+用，纯标准库）。服务代码在「核心」页下载的 edream-core-win64.zip 里。
 """
 
 import os
@@ -20,21 +23,13 @@ _REPO_ROOT = os.path.dirname(_SPEC_DIR)
 qtweb_datas = collect_data_files("PySide6", subdir="QtWebEngine")
 qtweb_imports = collect_submodules("PySide6.QtWebEngineWidgets") + collect_submodules("PySide6.QtWebEngineCore")
 
-# edream 包源码 + WebUI 静态资源作为数据带入（子进程 --headless-serve 需要 import 它们）。
-edream_datas = collect_data_files("edream")
-
-# numpy 2.4+ 的 C 扩展 _multiarray_umath 在初始化时动态 import numpy._core._exceptions
-# （字符串硬编码在 .so/.dll 里），PyInstaller 静态分析收不到 → 服务子进程启动即崩。
-# 全量收集 numpy 子模块，覆盖一切 C 侧动态导入。
-numpy_imports = collect_submodules("numpy")
-
 block_cipher = None
 
 a = Analysis(
     [os.path.join(_SPEC_DIR, "main.py")],
     pathex=[_REPO_ROOT, _SPEC_DIR],
     binaries=[],
-    datas=qtweb_datas + edream_datas,
+    datas=qtweb_datas,
     hiddenimports=[
         "PySide6.QtCore",
         "PySide6.QtGui",
@@ -42,27 +37,30 @@ a = Analysis(
         "PySide6.QtWebEngineWidgets",
         "PySide6.QtWebEngineCore",
         "PySide6.QtNetwork",
+        # 配置读写依赖 edream.config（纯标准库），不带 httpx / fastapi 等运行时依赖
         "edream",
-        "edream.cli.main",
-        "edream.cli.start",
+        "edream.config",
         "edream.config.loader",
+        "edream.config.hot_reload",
+        "edream.config.m3",
         "edream.config.toml_writer",
-        "uvicorn",
-        "uvicorn.protocols.http.h11_impl",
-        "uvicorn.protocols.http.httptools_impl",
-        "httpx",
-        "numpy",
-        "cryptography",
-        "cryptography.hazmat.backends.openssl",
-        "websockets",
-        "websockets.asyncio.server",
-        "fastapi",
-        "anyio",
-    ] + qtweb_imports + numpy_imports,
+    ] + qtweb_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["PyQt5", "PyQt6", "tkinter", "matplotlib", "pytest"],
+    excludes=[
+        "PyQt5",
+        "PyQt6",
+        "tkinter",
+        "matplotlib",
+        "pytest",
+        "numpy",
+        "fastapi",
+        "uvicorn",
+        "httpx",
+        "websockets",
+        "cryptography",
+    ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

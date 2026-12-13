@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：0.2.1 — 插件系统（可安装 / 可自编写）✅
+## 当前状态：0.3.0 — Agent 文档助手 + MCP 客户端 + 插件更新 ✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -16,13 +16,17 @@
 | M2 | 自我进化（反思任务）+ B站视频投喂 + WebUI 管理面板（样式对齐 AstrBot） | ✅ |
 | M3 | 对话隔离（私聊/群共享/群内隔离）+ 好感信任关系系统 + 主动回复引擎 | ✅ |
 | M4 | 配置热更新（WebUI 在线改，区分热更/需重启）+ B站投喂 WBI 签名 + 发布工程 | ✅ |
-| M5 | 插件系统（可安装 / 可自编写）✅；游戏陪玩（Beta）、微信 / 抖音 / B站 adapter、插件市场 + MCP | ⏳ |
+| M5 | 插件系统（可安装 / 可自编写 / 可更新回滚）✅；Agent 文档助手 ✅；MCP 客户端 ✅ | ✅ |
+| M6 | 游戏陪玩（Beta）、微信 / 抖音 / B站 adapter、插件市场 | ⏳ |
 
 ## 快速开始
 
 ```bash
 # 安装（开发模式）
 pip install -e ".[dev]"
+
+# 想要 Agent 文档助手 / MCP 客户端时，带上可选依赖
+pip install -e ".[agent,mcp]"
 
 # 离线体验（无需任何 API Key）
 edream chat
@@ -77,6 +81,18 @@ enabled = false
 ws_url = "ws://127.0.0.1:3001"
 access_token = ""
 reconnect_interval = 5.0
+
+[agent]                          # Agent 文档助手（默认关闭）
+enabled = false
+workspace = "~/.edream/workspace"  # 沙箱工作区：所有文件操作限制在此目录内
+allow_write = true               # false 则只能读与搜索
+max_tool_rounds = 8
+
+[mcp]                            # MCP 客户端（默认关闭）
+enabled = false
+tool_timeout = 60.0
+# servers = [{ name = "files", transport = "stdio", command = "npx", args = ["-y", "@modelcontextprotocol/server-filesystem", "."] }]
+# servers = [{ name = "remote", transport = "sse", url = "https://example.com/sse" }]
 ```
 
 ## 架构
@@ -126,30 +142,52 @@ reconnect_interval = 5.0
 
 - **安装**：WebUI 插件页上传 `.zip` / `.py` 或填直链 URL（先预览权限声明，再确认安装）；CLI `edream plugin install <路径或URL>`
 - **自己写**：`edream plugin new 名字` 生成骨架，改完重启即可生效；完整手册见 [docs/PLUGIN-SPEC.md](docs/PLUGIN-SPEC.md)
+- **更新（0.3.0）**：在 `plugin.toml` 写 `update_url`（发布清单 JSON 或插件包直链），或从 URL 安装；`edream plugin check-update` 只读清单比版本，`update` 先备份旧版再装新版，`rollback` 一键回退
 - **安全**：插件与主服务同进程运行，权限声明是告知而非沙箱——只装你信任的插件
+
+## Agent 文档助手（0.3.0，默认关闭）
+
+打开 `[agent] enabled = true` 后，忆梦可以真正动手完成文档任务：
+
+| 工具 | 说明 |
+|---|---|
+| `workspace_list` / `workspace_read` / `workspace_search` | 列目录、读文本、按关键词或正则搜索 |
+| `workspace_write` | 写入 md / txt 等文本（可追加） |
+| `doc_create_docx` / `doc_read_docx` | 生成与读取 Word 文档 |
+| `doc_create_xlsx` / `doc_read_xlsx` | 生成与读取 Excel 表格 |
+| `doc_create_pdf` / `doc_read_pdf` | 生成与读取 PDF |
+
+- **沙箱**：所有路径限制在 `agent.workspace`（默认 `~/.edream/workspace`）内，`../`、绝对路径、指向外部的软链接一律拒绝；`allow_write = false` 可切成只读
+- **依赖**：`pip install "edream[agent]"`（python-docx / openpyxl / reportlab / pypdf），没装时工具会明确告诉你怎么装
+
+## MCP 客户端（0.3.0，默认关闭）
+
+打开 `[mcp] enabled = true` 并在 `servers` 里列出 MCP server（`stdio` 子进程 / `sse` / `http`），它们的工具会以 `mcp_<server>_<tool>` 的名字进入模型的工具表，与插件工具、Agent 内置工具同等。忆梦只做客户端，不实现 server；`pip install "edream[mcp]"` 安装 SDK。
 
 ## 开发
 
 ```bash
-pip install -e ".[dev]"
-pytest -v                # 296 个单元测试
+pip install -e ".[dev,agent,mcp]"
+pytest -v                # 348 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
-## Windows 桌面启动器
+## Windows 桌面启动器（0.3.0 起为「空壳 + 核心包」）
 
-不想碰命令行？下载 Release 里的 **`edream-launcher.exe`**，双击即用（内置 Python 运行时，无需自装 Python）。
+不想碰命令行？下载 Release 里的 **`edream-launcher.exe`**，双击即用。
 
 | 功能 | 说明 |
 |---|---|
+| 核心包引导 | 启动器本体是空壳：首次进入从 GitHub Release 下载预打包核心（Python + edream + 全部依赖），解压到 `runtime/core` 后由它提供服务；之后在「核心」页一键检查更新 |
+| 中国用户镜像 | 内置多个 GitHub 加速前缀，下载前并发测速选最快，失败自动换下一个；镜像列表与「直连优先」可在「核心」页改写 |
 | 启停服务 | 控制台页一键启动 / 停止 edream 服务，实时状态与日志预览 |
 | 管理面板 | 点「打开管理面板」在窗口内嵌加载 WebUI（仪表盘 / 对话 / 配置 / 插件 / 日志），非外部浏览器 |
 | 配置编辑 | 图形表单改 LLM / 端口 / 人格 / QQ 参数，密钥密码框不回显 |
 | 系统托盘 | 最小化到托盘、开机自启、托盘快捷启停 |
 | 环境自举 | 首次启动服务自动生成默认 `edream.toml`（位于 exe 同目录），并确保启用 WebUI |
 
-实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine，GPL-3.0）。源码在 `launcher/`，打包规格 `launcher/launcher.spec`，Windows 构建 workflow 为 `.github/workflows/launcher.yml`（打 tag `v*` 自动构建并附到 Release）。Linux / macOS 用户请直接使用命令行方式。
+实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine，GPL-3.0）。源码在 `launcher/`，打包规格 `launcher/launcher.spec`（空壳）与 `launcher/core.spec`（核心包），Windows 构建 workflow 为 `.github/workflows/launcher.yml`（打 tag `v*` 自动构建 `edream-launcher.exe` 与 `edream-core-win64.zip` 并附到 Release）。Linux / macOS 用户请直接使用命令行方式。
 
 > 启动器配置与 QQ 风控免责声明同上：项目只做标准协议客户端，不分发、不内置任何 QQ 协议端。
 

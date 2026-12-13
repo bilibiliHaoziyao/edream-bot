@@ -8,6 +8,10 @@ dist/
 # 启动器本地打包产物（launcher.yml 用 --distpath dist-launcher --workpath build-launcher）
 dist-launcher/
 build-launcher/
+dist-core/
+build-core/
+# 启动器运行时数据（下载的核心包、镜像设置）
+runtime/
 .venv/
 venv/
 .mypy_cache/

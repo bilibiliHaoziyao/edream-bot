@@ -1,12 +1,26 @@
-"""服务就绪探测（Spec §2.5）：轮询 GET /api/status，200 即就绪，超时不抛异常。"""
+"""服务就绪探测（Spec §2.5）：轮询 GET /api/status，200 即就绪，超时不抛异常。
+
+只用标准库 urllib：启动器是空壳，不该为了探测一个本机端口把 httpx 打进包里。
+"""
 
 from __future__ import annotations
 
 import time
-
-import httpx
+import urllib.error
+import urllib.request
 
 _STATUS_PATH = "/api/status"
+USER_AGENT = "edream-launcher"
+
+
+def _get_status(url: str, headers: dict[str, str], timeout: float) -> int:
+    """发一次 GET，返回状态码；网络层错误向上抛，由 wait_ready 吞掉继续轮询。"""
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
 
 
 def wait_ready(
@@ -24,8 +38,7 @@ def wait_ready(
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
         try:
-            response = httpx.get(url, headers=headers, timeout=poll)
-            if response.status_code == 200:
+            if _get_status(url, headers, poll) == 200:
                 return True
         except Exception:  # noqa: BLE001 — 就绪探测吞掉所有网络异常，仅以返回值表示结果
             pass

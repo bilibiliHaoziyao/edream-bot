@@ -38,6 +38,16 @@ def main() -> int:
 
     # 复现崩溃路径：run_gui -> MainWindow.__init__ -> _build_ui -> _build_console_page。
     window = MainWindow()
+
+    # 核心页：刷新状态与读回设置（不触发联网下载）
+    window._load_core_settings()
+    window._refresh_core_page()
+    window._refresh_state()
+    window.show_page(4)  # PAGE_CORE
+    window._on_core_progress(512 * 1024, 4 * 1024 * 1024)
+    window._on_core_message("smoke")
+    window._on_core_done("check", {"installed": False, "version": "", "latest": "0.0.0"})
+    window._on_core_failed("smoke")
     window.close()
 
     # 用 ASCII 输出：Windows PowerShell 默认 GBK，print 中文会 UnicodeEncodeError。

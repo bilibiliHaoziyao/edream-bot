@@ -70,6 +70,7 @@ def _selftest() -> int:
     _ensure_stdio()
 
     from launcher.core import paths
+    from launcher.core.bootstrap import CoreManager
 
     print("慕寒忆梦启动器 · 环境自检")
     print(f"  Python: {sys.version.split()[0]}")
@@ -77,8 +78,11 @@ def _selftest() -> int:
     print(f"  应用目录: {paths.app_dir()}")
     print(f"  配置路径: {paths.config_path()}")
     print(f"  配置存在: {paths.config_path().is_file()}")
-    for name in ("httpx", "uvicorn", "fastapi"):
-        print(f"  核心依赖 {name}: {'ok' if importlib.util.find_spec(name) else '缺失'}")
+    manager = CoreManager()
+    print(f"  核心目录: {manager.core_dir}")
+    print(f"  核心就绪: {manager.is_ready()}")
+    print(f"  核心版本: {manager.installed_version() or '（未安装）'}")
+    print(f"  下载镜像: {len(manager.settings.mirrors)} 个")
     for name in ("PySide6", "PyInstaller"):
         print(f"  打包/GUI {name}: {'ok' if importlib.util.find_spec(name) else '缺失（非阻断）'}")
     return 0

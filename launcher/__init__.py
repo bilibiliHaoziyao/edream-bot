@@ -4,4 +4,4 @@
 edream 主包不 import 本包；只有打包启动器时才带入。
 """
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"

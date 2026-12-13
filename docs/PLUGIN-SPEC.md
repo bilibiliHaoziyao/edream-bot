@@ -143,3 +143,51 @@ CLI 只做文件与状态操作，**不执行插件代码**；真正加载在 `e
 ## 6. 兼容
 
 `api_version` 目前只有 `1`。edream 升级插件 API 时会新增版本号，旧插件继续按旧版本加载，直到对应版本被移除。
+
+## 7. 更新与回滚（0.3.0）
+
+插件作者只需要提供一个「更新地址」，忆梦负责比较版本、备份与回滚。
+
+### 7.1 声明更新地址
+
+两种方式任选其一（`update_url` 优先于安装来源）：
+
+```toml
+# plugin.toml
+name = "weather"
+version = "1.2.0"
+update_url = "https://example.com/weather.json"
+```
+
+或者从 URL 安装时，忆梦会把安装地址记进 `plugins/state.json` 的 `sources`，之后按同一地址检查更新。
+
+### 7.2 发布清单 JSON（推荐）
+
+更新地址指向一份小清单时，**检查更新只下载这份清单**，不下载插件包、不执行任何代码：
+
+```json
+{
+  "name": "weather",
+  "version": "1.3.0",
+  "url": "https://example.com/weather-1.3.0.zip",
+  "notes": "新增空气质量接口"
+}
+```
+
+`url` 省略时表示「更新地址本身就是插件包」（`.zip` / `.py` 直链）：检查更新会下载包并用 AST / tomllib 读清单，同样不执行代码。清单里的 `name` 必须与本地插件名一致，否则拒绝更新。
+
+### 7.3 版本比较
+
+按语义化版本：`1.10.0 > 1.9.9`（数值比较）、`1.0.0-beta < 1.0.0`（预发布低于正式版）、`v` 前缀与缺省段（`1.2` ≡ `1.2.0`）都能识别。解析不了的版本号退化为字符串比较，不会让更新流程崩掉。
+
+### 7.4 命令
+
+| 操作 | CLI | WebUI |
+|---|---|---|
+| 检查更新 | `edream plugin check-update [名字]`（留空查全部） | `POST /api/plugins/{name}/check-update` |
+| 更新到最新 | `edream plugin update 名字 [--force] [--no-backup]` | `POST /api/plugins/{name}/update` |
+| 回滚 | `edream plugin rollback 名字 [--version X]` | `POST /api/plugins/{name}/rollback` |
+
+- 远端版本不比本地新时，`update` 直接报错（`--force` 可强制重装）。
+- 更新前自动把旧版备份到 `plugins/.backup/<名字>/<版本>/`；`rollback` 默认回到最近一次备份。
+- 内置插件随主程序更新，不支持单独更新。

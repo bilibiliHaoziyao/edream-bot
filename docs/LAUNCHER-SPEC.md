@@ -155,3 +155,82 @@ PySide6（`PySide6.QtWidgets/QtCore/QtGui/QtWebEngineWidgets`）。窗口 1100×
 - Linux：core 单测全绿（GUI 无法真实渲染，明确标注未验证项）
 - Windows CI：workflow 跑通、Release 出现 `edream-launcher.exe`（可下载）
 - 文档：README 增启动器章节（下载/使用/自启、取消自启、卸载）
+
+---
+
+# 0.3.0 补充：启动器空壳化（Shell + Core）
+
+> 日期：2026-12-13　状态：已实施
+> 目标：exe 只做「下载 → 解压 → 启动」，服务代码与依赖全部来自 GitHub Release 上的核心包；中国用户走镜像。
+
+## 1. 为什么要空壳
+
+旧版把 Python + edream + 全部依赖打进 exe：体积约 205MB，任何一次依赖或服务代码改动都要重发整个 exe。空壳化之后：
+
+- exe 只含 GUI（PySide6 + QtWebEngine）与 `edream.config`（读写 `edream.toml`，纯标准库）；
+- 服务由 `edream-core-win64.zip` 提供：CI 用 PyInstaller onedir 打出 `edream/edream.exe`（含 Agent / MCP 可选依赖），连同 `core.json` 一起压缩附到 Release；
+- 启动器下载、解压到 `runtime/core`，之后直接 `edream.exe start --config ...`；
+- 更新核心 = 换一份 zip，启动器本体不用重装。
+
+## 2. 目录约定
+
+```
+<exe 同目录>/
+├── edream-launcher.exe
+├── edream.toml                 # 服务配置（首次启动服务时自举）
+└── runtime/
+    ├── settings.json           # 镜像列表 / 直连优先 / 自动检查更新
+    ├── core/                   # 核心包解压目录（edream.exe、_internal/、core.json）
+    └── core.zip                # 下载中转（装完即删）
+```
+
+## 3. 下载策略
+
+1. 目标地址：`https://github.com/bilibiliHaoziyao/edream-bot/releases/download/<tag>/edream-core-win64.zip`。
+2. tag 来源：GitHub API `releases/latest`；查不到（离线 / 被墙）时退回启动器自带版本 `v{APP_VERSION}`，保证「至少能装上自己这一版」。
+3. 候选地址 = 各镜像前缀 + 原始链接（`直连优先` 开关决定直连排第一还是最后）。
+4. 并发测速（只取前 1KB）→ 按延迟排序 → 逐个流式下载，失败自动换下一个；全部失败才报错。
+5. 解压到 `runtime/core.new`（拒绝绝对路径、`..` 与越界路径，限制总大小）→ 读 `core.json` 校验 → 原子切换：`core` → `core.old`，`core.new` → `core`；切换失败把旧核心放回去，绝不留空目录。
+
+内置镜像前缀（可在「核心」页改写）：`gh-proxy.com`、`ghfast.top`、`gh.llkk.cc`、`github.moeyy.xyz`、`ghproxy.net`。
+
+## 4. Core 契约（新增）
+
+```python
+# launcher/core/settings.py
+@dataclass
+class LauncherSettings:
+    mirrors: list[str]; direct_first: bool; auto_update: bool
+    def normalize(self) -> "LauncherSettings": ...
+    @classmethod
+    def load(cls, path: Path) -> "LauncherSettings": ...
+    def save(self, path: Path) -> None: ...
+
+# launcher/core/downloader.py（只用标准库）
+def candidate_urls(asset_url: str, mirrors: Sequence[str], *, direct_first: bool = False) -> list[str]: ...
+def probe(url: str, timeout: float = 6.0) -> float | None: ...
+def rank_urls(urls: Iterable[str], timeout: float = 6.0) -> list[str]: ...
+def download(url: str, dest: Path, *, progress=None, timeout: float = 60.0) -> int: ...
+def download_with_fallback(urls: Sequence[str], dest: Path, *, progress=None, timeout: float = 60.0) -> tuple[str, int]: ...
+
+# launcher/core/bootstrap.py
+class CoreManager:
+    def is_ready(self) -> bool: ...
+    def installed_version(self) -> str: ...
+    def status(self, *, check_remote: bool = False) -> CoreStatus: ...
+    def install(self, *, tag: str = "", progress=None, report=None) -> dict: ...
+    def uninstall(self) -> None: ...
+```
+
+`paths.py` 相应扩展：`runtime_dir()` / `core_dir()` / `core_manifest_path()` / `core_exe()` / `settings_path()` / `core_ready()`；`serve_argv()` 在 bundle 模式下改为 `[core_exe, "start", "--config", ...]`，源码模式保持 `python -m launcher.main --headless-serve`。就绪探测改用标准库 `urllib`，启动器不再依赖 httpx。
+
+## 5. GUI
+
+新增「核心」页：核心状态与版本、下载 / 更新 / 检查更新按钮、下载进度条与提示、镜像列表编辑器、「优先直连 GitHub」「启动时自动检查核心更新」开关。核心未就绪时控制台的「启动服务」置灰并引导到「核心」页；核心下载与检查都在 `QThread` 里跑，不阻塞界面。
+
+## 6. CI
+
+`launcher.yml` 拆成两个 job：
+
+- `build-core`：装 `.[dev,agent,mcp]` → 全量测试门禁 → `pyinstaller launcher/core.spec`（onedir）→ 写 `core.json` → `edream.exe version` / `plugin list` 冒烟 → `Compress-Archive` 成 `edream-core-win64.zip` → 附到 Release。
+- `build-launcher`：只装 `launcher/requirements.txt` + pytest → 启动器单测 + offscreen GUI 冒烟 → `pyinstaller launcher/launcher.spec` → `--selftest` → 附 exe 到 Release。

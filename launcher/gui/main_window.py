@@ -30,12 +30,15 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -46,7 +49,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from launcher.core import readiness
+from launcher.core import paths, readiness
+from launcher.core.bootstrap import CoreManager
 from launcher.core.config_editor import (
     ConfigView,
     ensure_webui_enabled,
@@ -57,6 +61,7 @@ from launcher.core.config_editor import (
 from launcher.core.log_buffer import LogBuffer
 from launcher.core.paths import config_path
 from launcher.core.process import ServiceProcess
+from launcher.core.settings import LauncherSettings
 from launcher.gui import style
 from launcher.gui.widgets import ConfigForm, LogView, StatusCard
 
@@ -64,6 +69,7 @@ PAGE_CONSOLE = 0
 PAGE_PANEL = 1
 PAGE_CONFIG = 2
 PAGE_LOG = 3
+PAGE_CORE = 4
 
 POLL_INTERVAL_MS = 500
 LOG_PREVIEW_LINES = 30
@@ -110,6 +116,42 @@ class _LogBridge(QObject):
     line_received = Signal(str)
 
 
+class _CoreWorker(QThread):
+    """在后台执行核心包的检查 / 下载 / 更新，避免阻塞 GUI 线程。"""
+
+    progress = Signal(int, int)  # 已下载字节, 总字节（未知为 0）
+    message = Signal(str)
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, manager: CoreManager, mode: str, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._manager = manager
+        self._mode = mode
+
+    def run(self) -> None:
+        try:
+            if self._mode == "check":
+                status = self._manager.status(check_remote=True)
+                self.done.emit(
+                    {
+                        "installed": status.installed,
+                        "version": status.version,
+                        "latest": status.latest,
+                        "tag": status.tag,
+                        "needs_update": status.needs_update,
+                    }
+                )
+                return
+            result = self._manager.install(
+                progress=lambda done, total: self.progress.emit(done, total),
+                report=self.message.emit,
+            )
+            self.done.emit(result)
+        except Exception as exc:  # noqa: BLE001 — 失败原因原样回传给状态栏
+            self.failed.emit(str(exc) or type(exc).__name__)
+
+
 def _standard_icon(*names: str) -> QIcon:
     """取当前样式提供的标准图标；名称缺失时返回空图标，由文字承担语义。"""
     app = QApplication.instance()
@@ -154,6 +196,10 @@ class MainWindow(QMainWindow):
         self._service = ServiceProcess()
         self._logs = LogBuffer()
         self._view = self._load_view()
+        self._core = CoreManager()
+        self._core_worker: _CoreWorker | None = None
+        self._core_latest = ""
+        self._core_version = ""
 
         self._build_ui()
         self._build_tray()
@@ -173,6 +219,14 @@ class MainWindow(QMainWindow):
             self._set_status(self._init_error, error=True)
         else:
             self._set_status("就绪")
+
+        # 空壳启动器：首次进入先引导下载核心；之后按设置自动检查更新
+        if paths.is_bundled():
+            if not paths.core_ready():
+                self._show_page(PAGE_CORE)
+                self._set_status("首次运行需要下载核心组件")
+            elif self._core.settings.auto_update:
+                self._start_core_worker("check")
 
     # ---------- 构建 ----------
     def _load_view(self) -> ConfigView:
@@ -230,6 +284,7 @@ class MainWindow(QMainWindow):
             ("控制台", PAGE_CONSOLE),
             ("配置", PAGE_CONFIG),
             ("日志", PAGE_LOG),
+            ("核心", PAGE_CORE),
         ):
             button = QPushButton(text, sidebar)
             button.setProperty("nav", "true")
@@ -275,6 +330,7 @@ class MainWindow(QMainWindow):
         self._build_panel_page()
         self._build_config_page()
         self._build_log_page()
+        self._build_core_page()
 
         root.addWidget(sidebar)
         root.addWidget(content, 1)
@@ -484,6 +540,102 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._full_log, 1)
         self._stack.addWidget(page)
 
+    def _build_core_page(self) -> None:
+        page = QWidget()
+        page.setObjectName("page")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(
+            style.CONTENT_MARGIN_X,
+            style.CONTENT_MARGIN_Y,
+            style.CONTENT_MARGIN_X,
+            style.CONTENT_MARGIN_Y,
+        )
+        layout.setSpacing(14)
+        self._page_header(
+            page,
+            "核心",
+            "启动器本体是空壳：服务由这里下载的核心包提供，更新也走同一条路。",
+        )
+
+        card = QFrame(page)
+        card.setObjectName("statusCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(20, 16, 20, 16)
+        card_layout.setSpacing(10)
+
+        self._core_status_label = QLabel("核心状态：检查中…", card)
+        self._core_status_label.setObjectName("cardValue")
+        self._core_status_label.setWordWrap(True)
+        card_layout.addWidget(self._core_status_label)
+
+        self._core_progress = QProgressBar(card)
+        self._core_progress.setRange(0, 0)  # 总量未知时显示忙碌动画
+        self._core_progress.setTextVisible(False)
+        self._core_progress.setFixedHeight(8)
+        self._core_progress.hide()
+        card_layout.addWidget(self._core_progress)
+
+        self._core_message = QLabel("", card)
+        self._core_message.setObjectName("fieldHint")
+        self._core_message.setWordWrap(True)
+        card_layout.addWidget(self._core_message)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(12)
+        self._core_install_button = QPushButton("下载核心", card)
+        self._core_install_button.setProperty("variant", "primary")
+        self._core_install_button.setMinimumHeight(40)
+        self._core_install_button.clicked.connect(self._install_core)
+
+        self._core_check_button = QPushButton("检查更新", card)
+        self._core_check_button.setProperty("variant", "secondary")
+        self._core_check_button.setMinimumHeight(40)
+        self._core_check_button.clicked.connect(self._check_core_update)
+
+        action_row.addWidget(self._core_install_button, 1)
+        action_row.addWidget(self._core_check_button, 1)
+        card_layout.addLayout(action_row)
+        layout.addWidget(card)
+
+        mirror_title = QLabel("下载源（每行一个 GitHub 加速前缀）", page)
+        mirror_title.setObjectName("groupTitle")
+        layout.addWidget(mirror_title)
+
+        self._mirror_editor = QPlainTextEdit(page)
+        self._mirror_editor.setObjectName("logView")
+        self._mirror_editor.setPlaceholderText(
+            "https://gh-proxy.com/\nhttps://ghfast.top/"
+        )
+        self._mirror_editor.setFixedHeight(120)
+        layout.addWidget(self._mirror_editor)
+
+        options = QHBoxLayout()
+        options.setSpacing(16)
+        self._direct_first_check = QCheckBox("优先直连 GitHub", page)
+        self._auto_update_check = QCheckBox("启动时自动检查核心更新", page)
+        options.addWidget(self._direct_first_check)
+        options.addWidget(self._auto_update_check)
+        options.addStretch(1)
+        self._save_settings_button = QPushButton("保存下载源设置", page)
+        self._save_settings_button.setProperty("variant", "secondary")
+        self._save_settings_button.setMinimumHeight(36)
+        self._save_settings_button.clicked.connect(self._save_core_settings)
+        options.addWidget(self._save_settings_button)
+        layout.addLayout(options)
+
+        hint = QLabel(
+            "下载源会在下载前并发测速，自动选最快的；失败时自动换下一个。",
+            page,
+        )
+        hint.setObjectName("fieldHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch(1)
+        self._stack.addWidget(page)
+
+        self._load_core_settings()
+        self._refresh_core_page()
+
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self._tray = None
@@ -553,6 +705,8 @@ class MainWindow(QMainWindow):
             self._preview.set_lines(self._logs.lines(LOG_PREVIEW_LINES))
         elif index == PAGE_PANEL:
             self._sync_panel_overlay()
+        elif index == PAGE_CORE:
+            self._refresh_core_page()
 
     def show_page(self, index: int) -> None:
         """公开入口，便于托盘或后续扩展复用。"""
@@ -622,6 +776,10 @@ class MainWindow(QMainWindow):
     # ---------- 服务操作 ----------
     def _start_service(self) -> None:
         if self._busy or self._service.running:
+            return
+        if not paths.core_ready():
+            self._show_page(PAGE_CORE)
+            self._set_status("核心尚未下载，请先在「核心」页下载", error=True)
             return
         self._busy = True
         self._set_status("正在启动服务…")
@@ -758,6 +916,134 @@ class MainWindow(QMainWindow):
         self._preview.append_line(line)
         self._full_log.append_line(line)
 
+    # ---------- 核心包 ----------
+
+    def _load_core_settings(self) -> None:
+        settings = self._core.settings
+        self._mirror_editor.setPlainText("\n".join(settings.mirrors))
+        self._direct_first_check.setChecked(settings.direct_first)
+        self._auto_update_check.setChecked(settings.auto_update)
+
+    def _save_core_settings(self) -> None:
+        mirrors = [line.strip() for line in self._mirror_editor.toPlainText().splitlines()]
+        settings = LauncherSettings(
+            mirrors=mirrors,
+            direct_first=self._direct_first_check.isChecked(),
+            auto_update=self._auto_update_check.isChecked(),
+        )
+        settings.normalize()
+        try:
+            self._core.update_settings(settings)
+        except Exception as exc:
+            self._set_status(f"保存下载源设置失败：{exc}", error=True)
+            return
+        self._load_core_settings()
+        message = f"下载源设置已保存（{len(settings.mirrors)} 个镜像）"
+        self._set_status(message)
+        self._toast(message)
+
+    def _refresh_core_page(self) -> None:
+        ready = paths.core_ready()
+        version = self._core.installed_version()
+        self._core_version = version
+        if not paths.is_bundled():
+            text = "核心状态：源码模式（直接用本机 Python 运行，无需下载）"
+        elif ready:
+            text = f"核心状态：已安装 v{version or '未知'}"
+            if self._core_latest and self._core_latest != version:
+                text += f"，发现新版本 v{self._core_latest}"
+        else:
+            text = "核心状态：尚未下载。点击「下载核心」获取运行所需的全部组件。"
+        self._core_status_label.setText(text)
+
+        busy = self._core_worker is not None
+        self._core_install_button.setEnabled(not busy)
+        self._core_check_button.setEnabled(not busy)
+        self._save_settings_button.setEnabled(not busy)
+        if not paths.is_bundled():
+            self._core_install_button.setText("下载核心")
+        elif ready:
+            self._core_install_button.setText("更新到最新版")
+        else:
+            self._core_install_button.setText("下载核心")
+
+    def _start_core_worker(self, mode: str) -> None:
+        if self._core_worker is not None:
+            return
+        worker = _CoreWorker(self._core, mode, self)
+        worker.progress.connect(self._on_core_progress)
+        worker.message.connect(self._on_core_message)
+        worker.done.connect(lambda payload, mode=mode: self._on_core_done(mode, payload))
+        worker.failed.connect(self._on_core_failed)
+        worker.finished.connect(self._on_core_worker_finished)
+        self._core_worker = worker
+        self._core_progress.show()
+        self._core_message.setText("正在检查更新…" if mode == "check" else "正在准备下载…")
+        self._refresh_core_page()
+        worker.start()
+
+    def _install_core(self) -> None:
+        if not paths.is_bundled():
+            self._set_status("源码模式直接用本机 Python 运行，无需下载核心")
+            return
+        if self._service.running:
+            self._set_status("请先停止服务，再更新核心", error=True)
+            return
+        self._start_core_worker("install")
+
+    def _check_core_update(self) -> None:
+        if not paths.is_bundled():
+            self._set_status("源码模式没有可更新的核心包")
+            return
+        self._start_core_worker("check")
+
+    def _on_core_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            self._core_progress.setRange(0, total)
+            self._core_progress.setValue(done)
+            self._core_message.setText(
+                f"正在下载：{done / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB"
+            )
+        else:
+            self._core_progress.setRange(0, 0)
+            self._core_message.setText(f"正在下载：{done / 1024 / 1024:.1f} MB")
+
+    def _on_core_message(self, message: str) -> None:
+        self._core_message.setText(message)
+        self._set_status(message)
+
+    def _on_core_done(self, mode: str, payload: dict) -> None:
+        if mode == "check":
+            self._core_latest = str(payload.get("latest") or "")
+            if payload.get("needs_update"):
+                self._set_status(
+                    f"发现新核心 v{self._core_latest}（当前 v{payload.get('version')}）"
+                )
+            elif payload.get("installed"):
+                self._set_status("核心已是最新")
+            else:
+                self._set_status("尚未下载核心，请点击「下载核心」", error=True)
+            return
+        self._core_latest = ""
+        self._core_message.setText(
+            f"核心 v{payload.get('version')} 已就绪（来源 {payload.get('url')}）"
+        )
+        self._set_status(f"核心 v{payload.get('version')} 已就绪")
+        self._toast("核心已就绪，可以启动服务")
+
+    def _on_core_failed(self, reason: str) -> None:
+        self._core_message.setText(f"失败：{reason}")
+        self._set_status(f"核心操作失败：{reason}", error=True)
+
+    def _on_core_worker_finished(self) -> None:
+        worker = self._core_worker
+        self._core_worker = None
+        self._core_progress.hide()
+        if worker is not None:
+            worker.deleteLater()
+        self._refresh_core_page()
+        self._refresh_state()
+
     # ---------- 刷新与提示 ----------
     def _refresh_state(self) -> None:
         running = self._service.running
@@ -789,7 +1075,7 @@ class MainWindow(QMainWindow):
             webui_address=webui_url(self._view),
         )
 
-        can_start = not running and not self._busy
+        can_start = not running and not self._busy and paths.core_ready()
         can_stop = running and not self._busy
         can_panel = running and not self._busy
         self._start_button.setEnabled(can_start)
@@ -855,6 +1141,10 @@ class MainWindow(QMainWindow):
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
             worker.wait(1500)
+        core_worker = self._core_worker
+        if core_worker is not None and core_worker.isRunning():
+            core_worker.requestInterruption()
+            core_worker.wait(3000)
         try:
             self._service.stop()
         except Exception as exc:  # 退出路径不阻断；错误仍写入状态栏供排查

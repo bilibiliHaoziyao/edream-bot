@@ -4,9 +4,22 @@
 
 ## 当前阶段
 
-M5-Launcher（Windows 桌面启动器）已交付并通过 QA 验收（242/242），Windows exe 已构建并附到 Release v0.1.1（`edream-launcher.exe` ~191MB）。**用户真实运行发现 GUI 启动崩溃，已修复并撤包重推**（构建 run 48908196465 全绿，含新增 GUI 冒烟门禁）。**再次真实运行发现启动服务后管理面板进不去（WebUI 从未启用），已修复并撤包重推**（247/247；Launcher Build run 48960079092 十二步全绿，新 exe 已附回 v0.1.1）。**0.2.0 插件系统已发布**（Release v0.2.0：wheel + sdist + `edream-launcher.exe`；CI 与 Windows 构建全绿）。**0.2.1 三项稳定性修复已实现并本地验证（296/296），待推送与打 tag v0.2.1**。下一步：发 0.2.1；之后 M5 剩余（插件市场索引 + MCP、全平台 adapter、游戏陪玩 Beta）
+**0.3.0 已实现并本地验证（348/348 + offscreen GUI 冒烟 + Linux 同构核心包实跑），待推送 main 与打 tag v0.3.0**。0.3.0 内容：Agent 文档助手（沙箱工作区 + Office/PDF，默认关闭）、MCP 客户端（默认关闭）、插件更新与版本比较（检查更新 / 备份 / 回滚）、Windows 启动器空壳化（核心包下载 + 多镜像测速回退）。下一步：发 0.3.0；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+
+## 已完成补充（0.3.0，2026-12-13）
+
+- 用户拍板四项：Agent = 沙箱工作区读写 + Office（默认关闭）；MCP = 只做客户端（默认关闭）；启动器 = 预打包 core 压缩包；镜像 = 多镜像自动回退 + 可手改
+- **插件更新与版本比较**：`edream/plugins/version.py`（SemVer 解析与比较，解析失败退化为字符串比较）；清单新增 `update_url`；`state.json` 记安装来源；`check_update` 只读清单不执行代码；`update` 先备份到 `.backup/<名>/<版本>` 再装；`rollback` 回退；WebUI 三个新动作 + CLI `check-update` / `update` / `rollback`
+- **Agent 文档助手**：`edream/agent_tools/`（workspace 沙箱 / documents / toolset）——`workspace_list|read|write|search` + `doc_create|read_docx|xlsx|pdf`；越界（`../`、绝对路径、软链接）一律拒绝；`allow_write=false` 只读；extras `edream[agent]`
+- **MCP 客户端**：`edream/mcp/manager.py`——stdio / sse / http，工具以 `mcp_<server>_<tool>` 进工具表，坏 server 隔离；extras `edream[mcp]`；测试用真实 stdio server（`tests/fixtures/mcp_echo_server.py`）
+- **工具路由**：`edream/core/tool_router.py` 合并插件 / Agent / MCP 三类来源（同名先到先得、按来源超时、异常隔离）
+- **启动器空壳化**：`launcher/core/{settings,downloader,bootstrap}.py`（镜像前缀并发测速 → 流式下载 → 失败回退 → 解压校验 → 原子切换）；`paths` 扩展 runtime/core 约定，bundle 模式改跑 `core/edream.exe start`；就绪探测改用标准库 urllib；GUI 新增「核心」页（下载 / 更新 / 检查更新 / 镜像编辑）；`launcher.spec` 瘦身（不再带 httpx / fastapi / numpy），新增 `launcher/core.spec`（onedir 核心包）；`launcher.yml` 拆 `build-core` + `build-launcher`
+- 测试：348/348 全绿（新增 58 项）；offscreen GUI 冒烟通过；Linux 同构核心包 `edream version` / `start`（agent 开启）实跑正常并优雅退出
+- 待办：推送 main + 打 tag v0.3.0（CI 发 Release；Launcher Build 产出 `edream-launcher.exe` + `edream-core-win64.zip`）
 
 ## 已完成
+
+- 方案定稿：`/workspace/慕寒忆梦项目方案-v0.2.md`；M3 专项设计 `/workspace/慕寒忆梦-对话隔离与关系系统专项设计-v0.5.md`；实施 Spec `docs/SPEC-v0.5.md`（1170 行，D0/B1-B6 裁决全锁）
 
 - 方案定稿：`/workspace/慕寒忆梦项目方案-v0.2.md`；M3 专项设计 `/workspace/慕寒忆梦-对话隔离与关系系统专项设计-v0.5.md`；实施 Spec `docs/SPEC-v0.5.md`（1170 行，D0/B1-B6 裁决全锁）
 - M0 核心大脑骨架：提交 309eb1e

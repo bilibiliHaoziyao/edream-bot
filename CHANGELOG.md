@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+### Added（Agent 文档助手 + MCP 客户端 + 插件更新，默认全部关闭）
+
+- **Agent 文档助手**（`[agent] enabled = true` 开启）：模型可调用内置工具完成文档任务——沙箱工作区读写（`workspace_list` / `workspace_read` / `workspace_write` / `workspace_search`）与 Office / PDF 文档的生成与读取（`doc_create_docx` / `doc_read_docx` / `doc_create_xlsx` / `doc_read_xlsx` / `doc_create_pdf` / `doc_read_pdf`）。所有路径限制在 `agent.workspace`（默认 `~/.edream/workspace`）内，`../`、绝对路径、指向外部的软链接一律拒绝；`agent.allow_write = false` 可切成只读。Office / PDF 依赖是可选 extras：`pip install "edream[agent]"`。
+- **MCP 客户端**（`[mcp] enabled = true` 开启）：只做客户端，把配置里的 MCP server（`stdio` 子进程 / `sse` / `http`）的工具以 `mcp_<server>_<tool>` 暴露给模型，与插件工具、Agent 内置工具同等；单个 server 连不上只记日志，不影响其余。SDK 是可选 extras：`pip install "edream[mcp]"`。
+- **工具路由**：`ToolRouter` 合并插件 / Agent / MCP 三类工具来源（同名先到先得），`agent.max_tool_rounds` 控制单次决策的工具轮数。
+- **插件更新与版本比较**：`edream/plugins/version.py` 语义化版本解析与比较；清单可选 `update_url`；`state.json` 记录安装来源 URL；`edream plugin check-update`（只读清单比版本，不执行插件代码）/ `update`（先备份旧版到 `.backup/<名>/<版本>`）/ `rollback`；WebUI 新增 `/api/plugins/{name}/check-update`、`update`、`rollback`。
+- **启动器空壳化**：exe 只含 GUI 与配置读写，首次进入从 GitHub Release 下载预打包核心 `edream-core-win64.zip`（Python + edream + 全部依赖），解压到 `runtime/core` 后由它提供服务；内置多个 GitHub 加速镜像并发测速、失败自动回退，镜像列表与「直连优先」可在「核心」页改写。
+
+### Changed
+
+- **启动器依赖瘦身**：就绪探测改用标准库 `urllib`，`launcher.spec` 不再打包 httpx / fastapi / numpy 等运行时依赖（体积大幅下降）；CI 拆成 `build-core`（onedir 核心包 → zip）与 `build-launcher`（空壳 exe）两个任务。
+- **配置**：`GET /api/config` 新增 `agent` 与 `mcp` 两节；这两节改动静默落盘、标记为「需重启」（工具集在启动时装配）。`dump_config_toml` 支持数组内联表，`mcp.servers` 可正常往返。
+- **CI**：`ci.yml` 安装 `.[dev,agent,mcp]`，Agent 与 MCP 的测试进主门禁。
+
 ## [0.2.1] - 2026-12-13
 
 ### Fixed
