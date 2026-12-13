@@ -25,6 +25,16 @@ def make_core_zip(version: str, *, exe_name: str = "edream") -> bytes:
     return buffer.getvalue()
 
 
+def make_core_zip_with_exec_bit(version: str, exe_name: str = "edream") -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        info = zipfile.ZipInfo(exe_name)
+        info.external_attr = 0o755 << 16  # zip 里带可执行位
+        zf.writestr(info, "binary")
+        zf.writestr("core.json", json.dumps({"version": version}))
+    return buffer.getvalue()
+
+
 def serve_downloads(monkeypatch, routes: dict[str, bytes]) -> list[str]:
     """把 downloader.download 换成查表，记录实际用到的地址。"""
     used: list[str] = []
@@ -243,6 +253,19 @@ def test_install_keeps_old_core_when_download_fails(tmp_path, monkeypatch):
         manager.install(tag="v0.4.0")
     assert manager.installed_version() == "0.3.0"  # 旧核心原样保留
     assert manager.is_ready() is True
+
+
+def test_install_preserves_executable_bit(tmp_path, monkeypatch):
+    exe_name = "edream.exe" if paths.sys.platform == "win32" else "edream"
+    serve_downloads(
+        monkeypatch,
+        {"https://m1/" + ASSET: make_core_zip_with_exec_bit("0.3.0", exe_name=exe_name)},
+    )
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+    manager.install(tag="v0.3.0")
+    assert manager.is_ready() is True
+    if paths.sys.platform != "win32":
+        assert (manager.core_dir / exe_name).stat().st_mode & 0o111
 
 
 def test_settings_persist_through_manager(tmp_path):

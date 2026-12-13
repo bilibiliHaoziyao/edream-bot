@@ -85,6 +85,13 @@ def _extract(zip_path: Path, target: Path) -> None:
                 if not (root / name).resolve().is_relative_to(root):
                     raise BootstrapError(f"核心包含越界路径 {name!r}")
             zf.extractall(target)
+            # zipfile 不保留可执行位；核心入口在 Linux / macOS 上需要它才能直接运行
+            for info in infos:
+                mode = info.external_attr >> 16
+                if mode & 0o111:
+                    extracted = target / info.filename
+                    if extracted.is_file():
+                        extracted.chmod(mode | 0o700)
     except zipfile.BadZipFile as exc:
         raise BootstrapError(f"核心包不是合法的 zip: {exc}") from exc
 
