@@ -14,6 +14,9 @@ from edream.memory.profile import UserProfileStore
 
 
 async def run_feed(args: argparse.Namespace) -> int:
+    user_id = str(args.user or "").strip()
+    if not user_id:
+        raise ValueError("--user 不能为空")
     config = AppConfig.load(args.config)
     config.validate()
     provider = create_provider(config.llm)
@@ -29,12 +32,14 @@ async def run_feed(args: argparse.Namespace) -> int:
     plugin = build_feed_plugin(config, agent, profiles)
     pushed = []
     try:
-        pushed = await plugin.feed(args.user, force=True)
+        pushed = await plugin.feed(user_id, force=True)
     finally:
         await plugin.aclose()
         await provider.close()
         profiles.close()
         persona_store.close()
+        if agent.memory is not None:
+            agent.memory.close()
 
     if pushed:
         print(f"已为用户 {args.user} 投喂 {len(pushed)} 个视频：")

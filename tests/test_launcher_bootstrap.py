@@ -1,7 +1,8 @@
-"""启动器引导：镜像候选、测速排序、下载回退、核心包解压切换与更新。"""
+"""启动器引导：镜像候选、测速排序、下载回退、sha256 校验、核心包解压切换与更新。"""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import zipfile
@@ -10,22 +11,38 @@ from pathlib import Path
 import pytest
 
 from launcher.core import bootstrap, downloader, paths
-from launcher.core.bootstrap import BootstrapError, CoreManager
+from launcher.core.bootstrap import BootstrapError, CoreManager, CoreTooNewError
 from launcher.core.settings import DEFAULT_MIRRORS, LauncherSettings
 
 ASSET = "https://github.com/bilibiliHaoziyao/edream-bot/releases/download/v0.3.0/edream-core-win64.zip"
+EXE_NAME = "edream.exe" if paths.sys.platform == "win32" else "edream"
 
 
-def make_core_zip(version: str, *, exe_name: str = "edream") -> bytes:
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch):
+    """默认不联网：urlopen 一律失败（用例自己 patch urlopen 时以用例为准）。
+
+    取不到校验值时安装结果标记为「未校验」，正好覆盖被墙用户的路径。
+    """
+
+    def _unreachable(request, timeout=None):
+        raise OSError("测试环境不联网")
+
+    monkeypatch.setattr(downloader.urllib.request, "urlopen", _unreachable)
+
+
+def make_core_zip(version: str, *, exe_name: str = EXE_NAME, extra: str = "") -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
         zf.writestr(exe_name, "binary")
         zf.writestr("_internal/python.dll", "lib")
         zf.writestr("core.json", json.dumps({"version": version, "python": "3.11"}))
+        if extra:
+            zf.writestr("extra.txt", extra)
     return buffer.getvalue()
 
 
-def make_core_zip_with_exec_bit(version: str, exe_name: str = "edream") -> bytes:
+def make_core_zip_with_exec_bit(version: str, exe_name: str = EXE_NAME) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
         info = zipfile.ZipInfo(exe_name)
@@ -39,7 +56,17 @@ def serve_downloads(monkeypatch, routes: dict[str, bytes]) -> list[str]:
     """把 downloader.download 换成查表，记录实际用到的地址。"""
     used: list[str] = []
 
-    def fake_download(url: str, dest: Path, *, progress=None, timeout=60.0) -> int:
+    def fake_download(
+        url: str,
+        dest: Path,
+        *,
+        progress=None,
+        timeout=60.0,
+        max_bytes=None,
+        cancel=None,
+    ) -> int:
+        if cancel is not None and cancel():
+            raise downloader.DownloadCancelled(f"{url} 下载已取消")
         if url not in routes:
             raise downloader.DownloadError(f"{url} 下载失败: 404")
         data = routes[url]
@@ -55,6 +82,11 @@ def serve_downloads(monkeypatch, routes: dict[str, bytes]) -> list[str]:
     return used
 
 
+def leftovers(root: Path) -> list[str]:
+    """安装过程中应被清理掉的临时文件（压缩包 / staging 目录）。"""
+    return [p.name for p in root.glob("core-*.zip")] + [p.name for p in root.glob("core.new*")]
+
+
 # ---------- 设置 ----------
 
 def test_settings_defaults_and_normalize(tmp_path):
@@ -62,6 +94,7 @@ def test_settings_defaults_and_normalize(tmp_path):
     settings = LauncherSettings(mirrors=[" https://a.example ", "ftp://x", "https://a.example/", ""])
     settings.normalize()
     assert settings.mirrors == ["https://a.example/"]
+    assert settings.dropped == ["ftp://x"]
 
     target = tmp_path / "settings.json"
     settings.direct_first = True
@@ -69,6 +102,26 @@ def test_settings_defaults_and_normalize(tmp_path):
     loaded = LauncherSettings.load(target)
     assert loaded.mirrors == ["https://a.example/"]
     assert loaded.direct_first is True
+
+
+def test_settings_rejects_plain_http_mirrors():
+    """http:// 镜像可被中间人替换核心包，必须拒绝并回显被丢弃的行。"""
+    settings = LauncherSettings(mirrors=["http://insecure.example/", "https://ok.example/"])
+    settings.normalize()
+    assert settings.mirrors == ["https://ok.example/"]
+    assert settings.dropped == ["http://insecure.example/"]
+
+
+def test_settings_load_requires_real_booleans(tmp_path):
+    """字符串 "false" 用 bool() 会得到 True：必须按类型判，否则直连优先被悄悄打开。"""
+    target = tmp_path / "settings.json"
+    target.write_text(
+        json.dumps({"mirrors": [], "direct_first": "false", "auto_update": "false"}),
+        encoding="utf-8",
+    )
+    loaded = LauncherSettings.load(target)
+    assert loaded.direct_first is False
+    assert loaded.auto_update is True  # 非布尔值退回默认值
 
 
 def test_settings_load_tolerates_garbage(tmp_path):
@@ -115,23 +168,37 @@ def test_download_with_fallback_tries_next_on_failure(tmp_path, monkeypatch):
         downloader.download_with_fallback(["https://bad"], dest)
 
 
+def test_download_with_fallback_does_not_retry_after_cancel(tmp_path, monkeypatch):
+    """取消不是「这个源不行」，不能退到下一个源继续下载。"""
+    used = serve_downloads(monkeypatch, {"https://good": b"payload"})
+    with pytest.raises(downloader.DownloadCancelled):
+        downloader.download_with_fallback(
+            ["https://good"], tmp_path / "core.zip", cancel=lambda: True
+        )
+    assert used == []
+
+
+class _FakeResponse:
+    def __init__(self, chunks: list[bytes], content_length: str | None = "6") -> None:
+        self._chunks = chunks
+        self.headers = {} if content_length is None else {"Content-Length": content_length}
+
+    def read(self, _size: int) -> bytes:
+        return self._chunks.pop(0) if self._chunks else b""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
 def test_download_streams_and_cleans_partial(tmp_path, monkeypatch):
-    class FakeResponse:
-        headers = {"Content-Length": "6"}
-
-        def __init__(self) -> None:
-            self._chunks = [b"abc", b"def"]
-
-        def read(self, _size: int) -> bytes:
-            return self._chunks.pop(0) if self._chunks else b""
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    monkeypatch.setattr(downloader.urllib.request, "urlopen", lambda req, timeout=None: FakeResponse())
+    monkeypatch.setattr(
+        downloader.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse([b"abc", b"def"]),
+    )
     seen: list[tuple[int, int]] = []
     dest = tmp_path / "a.bin"
     assert downloader.download("https://x", dest, progress=lambda d, t: seen.append((d, t))) == 6
@@ -148,12 +215,63 @@ def test_download_streams_and_cleans_partial(tmp_path, monkeypatch):
     assert not (tmp_path / "a.bin.part").exists()
 
 
+def test_download_rejects_oversized_content_length(tmp_path, monkeypatch):
+    """Content-Length 声明超限时直接拒绝，不写盘。"""
+    monkeypatch.setattr(
+        downloader.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse([b"abc"], content_length="999"),
+    )
+    dest = tmp_path / "a.bin"
+    with pytest.raises(downloader.DownloadError, match="超过上限"):
+        downloader.download("https://x", dest, max_bytes=10)
+    assert not dest.exists()
+    assert not (tmp_path / "a.bin.part").exists()
+
+
+def test_download_rejects_oversized_body_without_content_length(tmp_path, monkeypatch):
+    """响应体实际超过上限（且没有 Content-Length 预检）时也要中断。"""
+    monkeypatch.setattr(
+        downloader.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse([b"a" * 8, b"b" * 8], content_length=None),
+    )
+    dest = tmp_path / "a.bin"
+    with pytest.raises(downloader.DownloadError, match="超过上限"):
+        downloader.download("https://x", dest, max_bytes=10)
+    assert not dest.exists()
+    assert not (tmp_path / "a.bin.part").exists()
+
+
+def test_download_cancel_cleans_partial(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        downloader.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse([b"abc", b"def"]),
+    )
+    dest = tmp_path / "a.bin"
+    with pytest.raises(downloader.DownloadCancelled):
+        downloader.download("https://x", dest, cancel=lambda: True)
+    assert not dest.exists()
+    assert not (tmp_path / "a.bin.part").exists()
+
+
 # ---------- 核心包引导 ----------
 
 def test_asset_url_and_pinned_tag():
     assert bootstrap.asset_url("v1.2.3").endswith("/v1.2.3/edream-core-win64.zip")
     assert bootstrap.pinned_tag().startswith("v")
     assert bootstrap.CORE_ASSET == "edream-core-win64.zip"
+    assert bootstrap.CHECKSUM_ASSET == "edream-core-win64.zip.sha256"
+    assert bootstrap.checksum_url("v1").endswith("/v1/edream-core-win64.zip.sha256")
+
+
+def test_tag_version_only_strips_one_leading_v():
+    """lstrip("v") 会把 vv1 / v0.4.0-beta 弄坏。"""
+    assert bootstrap.tag_version("v0.4.0") == "0.4.0"
+    assert bootstrap.tag_version("0.4.0") == "0.4.0"
+    assert bootstrap.tag_version("v0.4.0-beta") == "0.4.0-beta"
+    assert bootstrap.tag_version("vv1") == "v1"
 
 
 def _boom(_timeout: float):
@@ -212,28 +330,29 @@ def test_latest_via_redirect_and_atom_parse_tag(monkeypatch):
     assert bootstrap._latest_via_atom(1.0) == "v2.0.0"  # 订阅第一条就是最新
 
 
+class _TextResponse:
+    def __init__(self, payload: bytes, final: str) -> None:
+        self._payload = payload
+        self._final = final
+
+    def read(self, _size: int | None = None) -> bytes:
+        return self._payload
+
+    def geturl(self) -> str:
+        return self._final
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
 def test_fetch_text_and_final_url(monkeypatch):
-    class FakeResponse:
-        def __init__(self, payload: bytes, final: str) -> None:
-            self._payload = payload
-            self._final = final
-
-        def read(self) -> bytes:
-            return self._payload
-
-        def geturl(self) -> str:
-            return self._final
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
     monkeypatch.setattr(
         downloader.urllib.request,
         "urlopen",
-        lambda req, timeout=None: FakeResponse("你好".encode("utf-8"), "https://x/releases/tag/v1"),
+        lambda req, timeout=None: _TextResponse("你好".encode("utf-8"), "https://x/releases/tag/v1"),
     )
     assert downloader.fetch_text("https://x") == "你好"
     assert downloader.fetch_final_url("https://x") == "https://x/releases/tag/v1"
@@ -249,9 +368,117 @@ def test_fetch_text_and_final_url(monkeypatch):
         downloader.fetch_final_url("https://x")
 
 
+def test_fetch_helpers_reject_oversized_body(monkeypatch):
+    """响应体超上限直接报错，不把整个响应拉进内存。"""
+    payload = b"x" * (downloader.MAX_TEXT_BYTES + 1)
+    monkeypatch.setattr(
+        downloader.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _TextResponse(payload, "https://x"),
+    )
+    for fetch in (downloader.fetch_text, downloader.fetch_json, downloader.fetch_final_url):
+        with pytest.raises(downloader.DownloadError):
+            fetch("https://x")
+
+
+# ---------- sha256 校验值来源 ----------
+
+def test_parse_sha256():
+    digest = "a" * 64
+    assert bootstrap._parse_sha256(f"{digest}  {bootstrap.CORE_ASSET}\n") == digest
+    assert bootstrap._parse_sha256(f"{digest.upper()} *{bootstrap.CORE_ASSET}") == digest
+    assert bootstrap._parse_sha256("not-a-digest") == ""
+    assert bootstrap._parse_sha256("") == ""
+    # 只有哈希没有文件名、或文件名对不上：不能当成本资产的校验值
+    assert bootstrap._parse_sha256(digest) == ""
+    assert bootstrap._parse_sha256(f"{digest}  other.zip") == ""
+
+
+def test_expected_sha256_prefers_official_api_asset(monkeypatch):
+    calls: list[tuple[str, str]] = []
+    digest = "b" * 64
+
+    def fake_fetch_json(url, timeout=10.0):
+        calls.append(("json", url))
+        return {
+            "assets": [
+                {
+                    "name": bootstrap.CHECKSUM_ASSET,
+                    "browser_download_url": "https://github.com/x/y/releases/download/v1/"
+                    + bootstrap.CHECKSUM_ASSET,
+                }
+            ]
+        }
+
+    def fake_fetch_text(url, timeout=10.0):
+        calls.append(("text", url))
+        return f"{digest}  {bootstrap.CORE_ASSET}\n"
+
+    monkeypatch.setattr(downloader, "fetch_json", fake_fetch_json)
+    monkeypatch.setattr(downloader, "fetch_text", fake_fetch_text)
+
+    assert bootstrap.expected_sha256("v1") == (digest, "")
+    assert calls[0][1] == "https://api.github.com/repos/bilibiliHaoziyao/edream-bot/releases/tags/v1"
+    assert calls[1][1].startswith("https://github.com/")  # 校验值只从官方域名取
+
+
+def test_expected_sha256_falls_back_to_github_direct(monkeypatch):
+    digest = "c" * 64
+    monkeypatch.setattr(
+        downloader,
+        "fetch_json",
+        lambda url, timeout=10.0: (_ for _ in ()).throw(downloader.DownloadError("被限流")),
+    )
+    monkeypatch.setattr(downloader, "fetch_text", lambda url, timeout=10.0: f"{digest}  {bootstrap.CORE_ASSET}")
+    assert bootstrap.expected_sha256("v1") == (digest, "")
+
+
+def test_expected_sha256_rejects_non_github_asset_url(monkeypatch):
+    """API 返回的资产地址不在 github.com 时不能信任，退回官方直连地址。"""
+    digest = "d" * 64
+    monkeypatch.setattr(
+        downloader,
+        "fetch_json",
+        lambda url, timeout=10.0: {
+            "assets": [
+                {
+                    "name": bootstrap.CHECKSUM_ASSET,
+                    "browser_download_url": "https://evil.example/" + bootstrap.CHECKSUM_ASSET,
+                }
+            ]
+        },
+    )
+    seen: list[str] = []
+
+    def fake_fetch_text(url, timeout=10.0):
+        seen.append(url)
+        return f"{digest}  {bootstrap.CORE_ASSET}"
+
+    monkeypatch.setattr(downloader, "fetch_text", fake_fetch_text)
+    assert bootstrap.expected_sha256("v1") == (digest, "")
+    assert seen == [bootstrap.checksum_url("v1")]
+
+
+def test_expected_sha256_reports_error_when_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        downloader,
+        "fetch_json",
+        lambda url, timeout=10.0: (_ for _ in ()).throw(downloader.DownloadError("被限流")),
+    )
+    monkeypatch.setattr(
+        downloader,
+        "fetch_text",
+        lambda url, timeout=10.0: (_ for _ in ()).throw(downloader.DownloadError("404")),
+    )
+    digest, error = bootstrap.expected_sha256("v1")
+    assert digest == ""
+    assert "被限流" in error and "404" in error
+
+
+# ---------- 安装 ----------
+
 def test_install_extracts_and_switches(tmp_path, monkeypatch):
-    exe_name = "edream.exe" if paths.sys.platform == "win32" else "edream"
-    routes = {"https://m1/" + ASSET: make_core_zip("0.3.0", exe_name=exe_name)}
+    routes = {"https://m1/" + ASSET: make_core_zip("0.3.0")}
     used = serve_downloads(monkeypatch, routes)
 
     manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
@@ -262,30 +489,148 @@ def test_install_extracts_and_switches(tmp_path, monkeypatch):
     result = manager.install(tag="v0.3.0", report=messages.append)
     assert result["version"] == "0.3.0"
     assert result["url"] == "https://m1/" + ASSET
+    assert result["verified"] is False  # 测试环境取不到校验值
     assert used == ["https://m1/" + ASSET]
     assert manager.is_ready() is True
     assert manager.installed_version() == "0.3.0"
     assert (manager.core_dir / "_internal" / "python.dll").is_file()
-    assert not (tmp_path / "core.zip").exists()  # 压缩包用完即删
-    assert not (tmp_path / "core.new").exists()
+    assert leftovers(tmp_path) == []
     assert any("下载" in message for message in messages)
+    assert any("未校验" in message for message in messages)
 
     status = manager.status()
     assert status.installed is True and status.version == "0.3.0" and status.needs_update is False
 
 
+def test_install_verifies_sha256_before_extracting(tmp_path, monkeypatch):
+    """校验通过才解压；结果标记为已校验。"""
+    payload = make_core_zip("0.3.0")
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(bootstrap, "expected_sha256", lambda tag, timeout=10.0: (digest, ""))
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: payload})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    messages: list[str] = []
+    result = manager.install(tag="v0.3.0", report=messages.append)
+    assert result["verified"] is True
+    assert manager.installed_version() == "0.3.0"
+    assert any("sha256" in message for message in messages)
+
+
+def test_install_switches_source_when_sha256_mismatch(tmp_path, monkeypatch):
+    """镜像给的是被篡改的包：校验失败必须换下一个源，而不是装上去。"""
+    good = make_core_zip("0.3.0")
+    tampered = make_core_zip("0.3.0", extra="evil")
+    digest = hashlib.sha256(good).hexdigest()
+    monkeypatch.setattr(bootstrap, "expected_sha256", lambda tag, timeout=10.0: (digest, ""))
+    used = serve_downloads(
+        monkeypatch, {"https://m1/" + ASSET: tampered, ASSET: good}
+    )
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    result = manager.install(tag="v0.3.0")
+    assert result["url"] == ASSET
+    assert result["verified"] is True
+    assert used == ["https://m1/" + ASSET, ASSET]
+    assert manager.installed_version() == "0.3.0"
+    assert not (manager.core_dir / "extra.txt").exists()  # 毒包没有落盘
+    assert leftovers(tmp_path) == []
+
+
+def test_install_fails_when_every_source_fails_sha256(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        bootstrap, "expected_sha256", lambda tag, timeout=10.0: ("e" * 64, "")
+    )
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: make_core_zip("0.3.0")})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    with pytest.raises(BootstrapError, match="sha256") as excinfo:
+        manager.install(tag="v0.3.0")
+    assert manager.is_ready() is False
+    assert leftovers(tmp_path) == []
+    # 失败信息要列出已尝试过的源
+    assert "https://m1/" + ASSET in str(excinfo.value)
+    assert ASSET in str(excinfo.value)
+
+
+def test_install_marks_unverified_when_checksum_unavailable(tmp_path, monkeypatch):
+    """取不到校验值不能静默放行：结果标记未校验，状态里给出警告。"""
+    monkeypatch.setattr(
+        bootstrap, "expected_sha256", lambda tag, timeout=10.0: ("", "api 被限流")
+    )
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: make_core_zip("0.3.0")})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    messages: list[str] = []
+    result = manager.install(tag="v0.3.0", report=messages.append)
+    assert result["verified"] is False
+    assert any("未校验" in message and "api 被限流" in message for message in messages)
+
+
+def test_install_switches_source_when_manifest_version_mismatch(tmp_path, monkeypatch):
+    """解压后清单版本与目标 tag 不一致：换源，不装错版本。"""
+    good = make_core_zip("0.3.0")
+    wrong = make_core_zip("0.2.9")
+    used = serve_downloads(monkeypatch, {"https://m1/" + ASSET: wrong, ASSET: good})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    result = manager.install(tag="v0.3.0")
+    assert used == ["https://m1/" + ASSET, ASSET]
+    assert result["version"] == "0.3.0"
+    assert manager.installed_version() == "0.3.0"
+
+
+def test_install_rejects_core_requiring_newer_launcher(tmp_path, monkeypatch):
+    """版本握手：核心包要求的启动器版本更新时拒绝切换并提示升级启动器。"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr(EXE_NAME, "binary")
+        zf.writestr("core.json", json.dumps({"version": "0.3.0", "launcher_version": "99.0.0"}))
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: buffer.getvalue()})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    with pytest.raises(CoreTooNewError, match="请升级启动器"):
+        manager.install(tag="v0.3.0")
+    assert manager.is_ready() is False
+    assert leftovers(tmp_path) == []
+
+
+def test_install_accepts_core_for_same_or_older_launcher(tmp_path, monkeypatch):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr(EXE_NAME, "binary")
+        zf.writestr(
+            "core.json",
+            json.dumps({"version": "0.3.0", "launcher_version": bootstrap.LAUNCHER_VERSION}),
+        )
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: buffer.getvalue()})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    assert manager.install(tag="v0.3.0")["version"] == "0.3.0"
+    assert manager.is_ready() is True
+
+
+def test_install_cancel_leaves_nothing_behind(tmp_path, monkeypatch):
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: make_core_zip("0.3.0")})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    with pytest.raises(downloader.DownloadCancelled):
+        manager.install(tag="v0.3.0", cancel=lambda: True)
+    assert manager.is_ready() is False
+    assert leftovers(tmp_path) == []
+
+
 def test_update_replaces_old_core(tmp_path, monkeypatch):
-    exe_name = "edream.exe" if paths.sys.platform == "win32" else "edream"
-    routes = {"https://m1/" + ASSET: make_core_zip("0.3.0", exe_name=exe_name)}
+    routes = {"https://m1/" + ASSET: make_core_zip("0.3.0")}
     serve_downloads(monkeypatch, routes)
     manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
     manager.install(tag="v0.3.0")
 
-    routes["https://m1/" + bootstrap.asset_url("v0.4.0")] = make_core_zip("0.4.0", exe_name=exe_name)
+    routes["https://m1/" + bootstrap.asset_url("v0.4.0")] = make_core_zip("0.4.0")
     result = manager.install(tag="v0.4.0")
     assert result["version"] == "0.4.0"
     assert manager.installed_version() == "0.4.0"
-    assert not (tmp_path / "core.old").exists()  # 旧核心切换后清掉
+    assert list(tmp_path.glob("core.old*")) == []  # 旧核心切换后清掉
 
 
 def test_status_reports_remote_version(tmp_path, monkeypatch):
@@ -296,6 +641,12 @@ def test_status_reports_remote_version(tmp_path, monkeypatch):
     assert status.latest == "0.4.0"
     assert status.tag == "v0.4.0"
     assert status.needs_update is False  # 没装就不算「需要更新」
+
+
+def test_status_keeps_prerelease_tag_intact(tmp_path, monkeypatch):
+    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("v0.4.0-beta", ""))
+    manager = CoreManager(LauncherSettings(), root=tmp_path)
+    assert manager.status(check_remote=True).latest == "0.4.0-beta"
 
 
 def test_status_reports_error_when_remote_unreachable(tmp_path, monkeypatch):
@@ -309,9 +660,8 @@ def test_status_reports_error_when_remote_unreachable(tmp_path, monkeypatch):
 
 
 def test_install_warns_and_uses_pinned_when_remote_unreachable(tmp_path, monkeypatch):
-    exe_name = "edream.exe" if paths.sys.platform == "win32" else "edream"
     pinned = bootstrap.pinned_tag()
-    routes = {bootstrap.asset_url(pinned): make_core_zip("9.9.9", exe_name=exe_name)}
+    routes = {bootstrap.asset_url(pinned): make_core_zip(bootstrap.tag_version(pinned))}
     serve_downloads(monkeypatch, routes)
     monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("", "api 被限流"))
 
@@ -326,30 +676,29 @@ def test_install_rejects_unsafe_zip(tmp_path, monkeypatch):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
         zf.writestr("../evil.txt", "boom")
-    routes = {"https://m1/" + ASSET: buffer.getvalue()}
-    serve_downloads(monkeypatch, routes)
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: buffer.getvalue()})
     manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
 
     with pytest.raises(BootstrapError, match="非法路径"):
         manager.install(tag="v0.3.0")
-    assert not (tmp_path / "core.new").exists()  # 失败不留半成品
+    assert leftovers(tmp_path) == []  # 失败不留半成品
     assert manager.is_ready() is False
 
 
 def test_install_requires_manifest(tmp_path, monkeypatch):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
-        zf.writestr("edream.exe", "binary")
+        zf.writestr(EXE_NAME, "binary")
     serve_downloads(monkeypatch, {"https://m1/" + ASSET: buffer.getvalue()})
     manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
 
     with pytest.raises(BootstrapError, match="core.json"):
         manager.install(tag="v0.3.0")
+    assert leftovers(tmp_path) == []
 
 
 def test_install_keeps_old_core_when_download_fails(tmp_path, monkeypatch):
-    exe_name = "edream.exe" if paths.sys.platform == "win32" else "edream"
-    routes = {"https://m1/" + ASSET: make_core_zip("0.3.0", exe_name=exe_name)}
+    routes = {"https://m1/" + ASSET: make_core_zip("0.3.0")}
     serve_downloads(monkeypatch, routes)
     manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
     manager.install(tag="v0.3.0")
@@ -359,19 +708,87 @@ def test_install_keeps_old_core_when_download_fails(tmp_path, monkeypatch):
         manager.install(tag="v0.4.0")
     assert manager.installed_version() == "0.3.0"  # 旧核心原样保留
     assert manager.is_ready() is True
+    assert leftovers(tmp_path) == []
+
+
+def test_install_rolls_back_when_switch_fails(tmp_path, monkeypatch):
+    """切换失败必须把旧核心放回去，不能留下一个没有 core 的启动器。"""
+    routes = {"https://m1/" + ASSET: make_core_zip("0.3.0")}
+    serve_downloads(monkeypatch, routes)
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+    manager.install(tag="v0.3.0")
+
+    routes["https://m1/" + bootstrap.asset_url("v0.4.0")] = make_core_zip("0.4.0")
+    real_replace = Path.replace
+    state = {"fail": True}
+
+    def flaky_replace(self: Path, target):
+        if state["fail"] and self.name.startswith("core.new"):
+            raise OSError("模拟切换失败")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    with pytest.raises(BootstrapError, match="切换核心目录失败"):
+        manager.install(tag="v0.4.0")
+
+    state["fail"] = False
+    assert manager.is_ready() is True
+    assert manager.installed_version() == "0.3.0"
+    assert leftovers(tmp_path) == []
+
+
+def test_recover_restores_interrupted_switch(tmp_path, monkeypatch):
+    """切换中途被杀（只剩 core.old-*）时，下次启动必须自动回滚。"""
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: make_core_zip("0.3.0")})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+    manager.install(tag="v0.3.0")
+
+    manager.core_dir.replace(tmp_path / "core.old-1700000000-1")
+    assert manager.is_ready() is False
+
+    recovered = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+    assert recovered.is_ready() is True
+    assert recovered.installed_version() == "0.3.0"
+    assert list(tmp_path.glob("core.old*")) == []
+
+
+def test_recover_ignores_incomplete_old_core(tmp_path):
+    broken = tmp_path / "core.old-1700000000-1"
+    broken.mkdir(parents=True)
+    (broken / "core.json").write_text("{}", encoding="utf-8")  # 缺可执行文件
+    manager = CoreManager(LauncherSettings(), root=tmp_path)
+    assert manager.is_ready() is False
+    assert manager.core_dir.exists() is False
 
 
 def test_install_preserves_executable_bit(tmp_path, monkeypatch):
-    exe_name = "edream.exe" if paths.sys.platform == "win32" else "edream"
     serve_downloads(
-        monkeypatch,
-        {"https://m1/" + ASSET: make_core_zip_with_exec_bit("0.3.0", exe_name=exe_name)},
+        monkeypatch, {"https://m1/" + ASSET: make_core_zip_with_exec_bit("0.3.0")}
     )
     manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
     manager.install(tag="v0.3.0")
     assert manager.is_ready() is True
     if paths.sys.platform != "win32":
-        assert (manager.core_dir / exe_name).stat().st_mode & 0o111
+        assert (manager.core_dir / EXE_NAME).stat().st_mode & 0o111
+
+
+def test_install_uses_unique_staging_per_call(tmp_path, monkeypatch):
+    """staging 带 PID/随机后缀：双实例不会互踩，失败也不留半成品。"""
+    names: list[str] = []
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: make_core_zip("0.3.0")})
+    fake_download = downloader.download
+
+    def spy_download(url, dest, **kwargs):
+        names.append(Path(dest).name)
+        return fake_download(url, dest, **kwargs)
+
+    monkeypatch.setattr(downloader, "download", spy_download)
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+    manager.install(tag="v0.3.0")
+    manager.install(tag="v0.3.0")
+    assert len(set(names)) == 2
+    assert all(name.startswith("core-") and name.endswith(".zip") for name in names)
+    assert leftovers(tmp_path) == []
 
 
 def test_settings_persist_through_manager(tmp_path):

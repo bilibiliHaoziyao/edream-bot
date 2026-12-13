@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from edream.cli.main import main
+from edream.plugins import PluginManager
 
 
 def run(tmp_path: Path, *args: str) -> int:
@@ -65,3 +67,73 @@ def test_remove_deletes_plugin(tmp_path):
 def test_remove_unknown_plugin_fails(tmp_path, capsys):
     assert run(tmp_path, "remove", "ghost") == 2
     assert "未安装" in capsys.readouterr().err
+
+
+def _plugin_source(marker: Path, version: str) -> bytes:
+    return (
+        'PLUGIN_META = {"name": "greeter", "version": "%s", "permissions": ["commands"]}\n'
+        "import pathlib\n"
+        "pathlib.Path(%r).write_text('x', encoding='utf-8')\n"
+        "def setup(ctx):\n    return None\n" % (version, str(marker))
+    ).encode("utf-8")
+
+
+def test_url_install_downloads_once_and_never_executes_code(tmp_path, capsys, monkeypatch):
+    marker = tmp_path / "executed.txt"
+    manifest_url = "https://example.com/greeter.json"
+    package_url = "https://example.com/greeter-1.2.3.py"
+    routes: dict[str, tuple[str, bytes]] = {
+        manifest_url: (
+            "greeter.json",
+            json.dumps({"name": "greeter", "version": "1.2.3", "url": package_url}).encode(),
+        ),
+        package_url: ("greeter-1.2.3.py", _plugin_source(marker, "1.2.3")),
+    }
+    calls: list[str] = []
+
+    async def fake_download(self, url: str) -> tuple[str, bytes]:
+        calls.append(url)
+        return routes[url]
+
+    monkeypatch.setattr(PluginManager, "_download", fake_download)
+
+    assert run(tmp_path, "install", manifest_url, "--yes") == 0
+    # 预览与安装共用同一份包：只下载清单 + 包各一次
+    assert calls == [manifest_url, package_url]
+    assert (tmp_path / "plugins" / "greeter.py").is_file()
+    assert not marker.exists()  # CLI 不执行插件代码
+
+
+def test_update_and_rollback_do_not_execute_code(tmp_path, capsys, monkeypatch):
+    marker = tmp_path / "executed.txt"
+    manifest_url = "https://example.com/greeter.json"
+    routes: dict[str, tuple[str, bytes]] = {
+        manifest_url: (
+            "greeter.json",
+            json.dumps(
+                {"name": "greeter", "version": "1.2.3", "url": "https://example.com/greeter-1.2.3.py"}
+            ).encode(),
+        ),
+        "https://example.com/greeter-1.2.3.py": ("greeter-1.2.3.py", _plugin_source(marker, "1.2.3")),
+        "https://example.com/greeter-1.3.0.py": ("greeter-1.3.0.py", _plugin_source(marker, "1.3.0")),
+    }
+
+    async def fake_download(self, url: str) -> tuple[str, bytes]:
+        return routes[url]
+
+    monkeypatch.setattr(PluginManager, "_download", fake_download)
+    assert run(tmp_path, "install", manifest_url, "--yes") == 0
+    capsys.readouterr()
+
+    routes[manifest_url] = (
+        "greeter.json",
+        json.dumps(
+            {"name": "greeter", "version": "1.3.0", "url": "https://example.com/greeter-1.3.0.py"}
+        ).encode(),
+    )
+    assert run(tmp_path, "update", "greeter") == 0
+    assert "1.2.3 → 1.3.0" in capsys.readouterr().out
+    assert run(tmp_path, "rollback", "greeter") == 0
+    assert "1.2.3" in capsys.readouterr().out
+    assert not marker.exists()  # update / rollback 同样不执行插件代码
+

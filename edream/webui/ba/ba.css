@@ -1,5 +1,5 @@
-@font-face{font-family:BA Rounded;src:local("Microsoft YaHei"),local("PingFang SC"),local("Noto Sans CJK SC");font-style:normal;font-display:swap}
 @charset "UTF-8";
+@font-face{font-family:BA Rounded;src:local("Microsoft YaHei"),local("PingFang SC"),local("Noto Sans CJK SC");font-style:normal;font-display:swap}
 /* BA adaptation, not a pixel-identical NGUI renderer.
    Colors: serialized tint references. rem sizes, layout, shadows and easing: web choices.
    Keep this file beside fonts/ and sprites/. Apply .ba-theme to the app root and portals. */

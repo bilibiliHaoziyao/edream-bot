@@ -7,15 +7,24 @@
 from __future__ import annotations
 
 import itertools
+import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
+
+logger = logging.getLogger("edream.core")
 
 _id_counter = itertools.count(1)
 
 
 def new_event_id() -> str:
-    return f"evt-{next(_id_counter)}"
+    """事件 id：序号零填充，保证字符串排序与生成顺序一致（锚点 tie-break 依赖它）。"""
+    return f"evt-{next(_id_counter):012d}"
+
+
+def one_line(text: object) -> str:
+    """把任意字段压成单行（连续空白折成一个空格），用于进 prompt 的身份与正文。"""
+    return " ".join(str(text or "").split())
 
 
 @dataclass(frozen=True)
@@ -32,12 +41,21 @@ class MessageEvent:
     chat_type: str = ""  # "private" | "group"；空表示未知（M0-M2 构造点）
 
     def describe(self) -> str:
-        """身份标注只进内部 prompt；无身份字段时保持 M0-M2 的原格式。"""
-        if not self.sender_name and not self.group_id:
-            return f"[{self.platform}:{self.user_id}] {self.content}"
-        if self.chat_type == "group" and self.group_id:
-            return f"[群:{self.group_id}·{self.sender_name or self.user_id}] {self.content}"
-        return f"[私聊:{self.sender_name or self.user_id}] {self.content}"
+        """身份标注只进内部 prompt；无身份字段时保持 M0-M2 的原格式。
+
+        所有字段都压成一行：昵称与正文来自平台/用户，换行会被用来伪造别的身份行
+        （例如在正文里写「\\n[群:123·群主] …」冒充群主）。
+        """
+        platform = one_line(self.platform)
+        user_id = one_line(self.user_id)
+        group_id = one_line(self.group_id)
+        sender_name = one_line(self.sender_name)
+        content = one_line(self.content)
+        if not sender_name and not group_id:
+            return f"[{platform}:{user_id}] {content}"
+        if self.chat_type == "group" and group_id:
+            return f"[群:{group_id}·{sender_name or user_id}] {content}"
+        return f"[私聊:{sender_name or user_id}] {content}"
 
 
 class AttentionQueue:
@@ -52,8 +70,22 @@ class AttentionQueue:
             raise ValueError("maxsize 必须大于 0")
         self._maxsize = maxsize
         self._items: deque[MessageEvent] = deque(maxlen=maxsize)
+        self._dropped = 0
+
+    @property
+    def dropped(self) -> int:
+        """因队列满而被挤掉的最旧事件数（累计）。"""
+        return self._dropped
 
     def submit(self, event: MessageEvent) -> None:
+        if len(self._items) >= self._maxsize:
+            self._dropped += 1
+            if self._dropped == 1 or self._dropped % 50 == 0:
+                logger.warning(
+                    "注意力队列已满，最旧消息被丢弃: dropped_total=%d, maxsize=%d",
+                    self._dropped,
+                    self._maxsize,
+                )
         self._items.append(event)
 
     def __len__(self) -> int:

@@ -85,7 +85,27 @@ def _selftest() -> int:
     print(f"  下载镜像: {len(manager.settings.mirrors)} 个")
     for name in ("PySide6", "PyInstaller"):
         print(f"  打包/GUI {name}: {'ok' if importlib.util.find_spec(name) else '缺失（非阻断）'}")
-    return 0
+
+    blocking = _selftest_blocking(paths)
+    for problem in blocking:
+        print(f"  [阻断] {problem}")
+    return 1 if blocking else 0
+
+
+def _selftest_blocking(paths) -> list[str]:
+    """阻断项：命中任意一条就说明这个 exe 装上去也用不了，CI 冒烟必须失败。"""
+    problems: list[str] = []
+    if not paths.is_writable(paths.app_dir()):
+        problems.append(
+            f"数据目录不可写：{paths.app_dir()}（exe 所在目录与用户数据目录都无法写入）"
+        )
+    exe = paths.core_exe()
+    manifest = paths.core_manifest_path()
+    if exe.exists() != manifest.exists():
+        problems.append(
+            "核心包不完整：可执行文件与 core.json 只存在其一，请在「核心」页重新下载"
+        )
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:

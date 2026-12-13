@@ -43,14 +43,18 @@ class SourceMemoryRef:
 
 
 def _third_party_tokens(ref: SourceMemoryRef) -> tuple[str, ...]:
-    """只收集他人身份 token；本人 token 不参与泛化。"""
+    """只收集他人身份 token；本人 token 不参与泛化。
+
+    同名昵称（群里很常见）也要收进来：它属于别人，只是恰好和接收者重名。
+    接收者自己的名字在 _has_residual 里会先被抹掉，不会因此误判。
+    """
     recipient = ref.recipient
     tokens: set[str] = set()
     for hit in ref.hits:
         if hit.user_id == recipient.user_id and hit.user_id:
             continue
         name = hit.sender_name.strip()
-        if len(name) >= 2 and name != recipient.sender_name:
+        if len(name) >= 2:
             tokens.add(name)
         if hit.user_id and hit.user_id != recipient.user_id:
             tokens.add(hit.user_id)

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import logging
 import os
@@ -25,6 +26,29 @@ logger = logging.getLogger("edream.mcp")
 _INSTALL_HINT = 'pip install "edream[mcp]"'
 _NAME_SAFE_RE = re.compile(r"[^A-Za-z0-9_-]")
 _MAX_TOOL_NAME = 64
+_MAX_TOOLS = 200
+# SDK 缺失时的兜底白名单：子进程只拿运行必需的环境变量，宿主的 API Key / token 不外泄
+_MINIMAL_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "PYTHONIOENCODING",
+)
+
+
+def _stdio_env(extra: dict[str, str] | None) -> dict[str, str]:
+    """MCP 子进程环境：SDK 的最小继承白名单 + 配置里显式写的 env。"""
+    try:
+        from mcp.client.stdio import get_default_environment
+
+        base = dict(get_default_environment())
+    except Exception:  # noqa: BLE001 — SDK 不可用时退到本地白名单
+        base = {key: os.environ[key] for key in _MINIMAL_ENV_KEYS if key in os.environ}
+    return {**base, **(extra or {})}
 
 
 class MCPError(Exception):
@@ -123,32 +147,56 @@ class MCPManager:
                 logger.exception("MCP server %s 连接失败", server.name)
 
     async def _connect(self, server: MCPServerConfig) -> None:
-        read, write = await self._open_transport(server)
-        session = self._sdk["ClientSession"](read, write)
-        session = await self._stack.enter_async_context(session)
-        await asyncio.wait_for(session.initialize(), timeout=server.timeout)
-        listed = await asyncio.wait_for(session.list_tools(), timeout=server.timeout)
+        # 每个 server 用独立的退出栈：连接失败时整体回滚，transport 不会挂到 stop()
+        stack = AsyncExitStack()
+        try:
+            await stack.__aenter__()
+            read, write = await self._open_transport(server, stack)
+            session = self._sdk["ClientSession"](read, write)
+            session = await stack.enter_async_context(session)
+            await asyncio.wait_for(session.initialize(), timeout=server.timeout)
+            listed = await asyncio.wait_for(session.list_tools(), timeout=server.timeout)
+        except BaseException:
+            try:
+                await stack.aclose()
+            except Exception:  # noqa: BLE001 — 回滚失败只记日志
+                logger.exception("回滚 MCP server %s 连接失败", server.name)
+            raise
         connection = _Connection(config=server, session=session)
         taken = set(self._tool_index)
+        new_tools: dict[str, str] = {}
+        new_index: dict[str, tuple[str, str]] = {}
+        new_descriptions: dict[str, tuple[str, dict[str, Any]]] = {}
         for tool in listed.tools:
+            if len(self._tool_index) + len(new_index) >= _MAX_TOOLS:
+                logger.warning("MCP 工具总数已达上限 %d，忽略 %s 的其余工具", _MAX_TOOLS, server.name)
+                break
             exposed = _expose_name(server.name, tool.name, taken)
-            connection.tools[exposed] = tool.name
-            self._tool_index[exposed] = (server.name, tool.name)
-            self._descriptions[exposed] = (getattr(tool, "description", "") or "", _tool_schema(tool))
+            new_tools[exposed] = tool.name
+            new_index[exposed] = (server.name, tool.name)
+            new_descriptions[exposed] = (
+                getattr(tool, "description", "") or "",
+                _tool_schema(tool),
+            )
+        # 全部成功后再提交：连接交给全局栈托管，工具表一次性写入，不留半截状态
+        await self._stack.enter_async_context(stack)
+        connection.tools.update(new_tools)
+        self._tool_index.update(new_index)
+        self._descriptions.update(new_descriptions)
         self._connections[server.name] = connection
         logger.info("MCP server %s 已连接，提供 %d 个工具", server.name, len(connection.tools))
 
-    async def _open_transport(self, server: MCPServerConfig) -> tuple[Any, Any]:
+    async def _open_transport(self, server: MCPServerConfig, stack: AsyncExitStack) -> tuple[Any, Any]:
         if server.transport == "stdio":
-            env = {**os.environ, **server.env} or None
+            env = _stdio_env(server.env)
             params = self._sdk["StdioServerParameters"](
                 command=server.command, args=list(server.args), env=env
             )
-            streams = await self._stack.enter_async_context(self._sdk["stdio_client"](params))
+            streams = await stack.enter_async_context(self._sdk["stdio_client"](params))
             return streams[0], streams[1]
         if server.transport == "sse":
             sse_client = importlib.import_module("mcp.client.sse").sse_client
-            streams = await self._stack.enter_async_context(
+            streams = await stack.enter_async_context(
                 sse_client(server.url, timeout=server.timeout)
             )
             return streams[0], streams[1]
@@ -156,7 +204,7 @@ class MCPManager:
         client = getattr(module, "streamable_http_client", None) or getattr(
             module, "streamablehttp_client"
         )
-        streams = await self._stack.enter_async_context(client(server.url))
+        streams = await stack.enter_async_context(client(server.url))
         return streams[0], streams[1]
 
     async def stop(self) -> None:
@@ -175,17 +223,21 @@ class MCPManager:
     # ---------- 工具契约 ----------
 
     def tool_schemas(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": self._descriptions[name][0] or f"MCP 工具（{server}）",
-                    "parameters": self._descriptions[name][1],
-                },
-            }
-            for name, (server, _original) in self._tool_index.items()
-        ]
+        schemas: list[dict[str, Any]] = []
+        for name, (server, _original) in list(self._tool_index.items())[:_MAX_TOOLS]:
+            description, parameters = self._descriptions[name]
+            schemas.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": description or f"MCP 工具（{server}）",
+                        # 深拷贝：调用方改写 schema 不能污染缓存
+                        "parameters": copy.deepcopy(parameters),
+                    },
+                }
+            )
+        return schemas
 
     async def run_tool_call(self, call: Any, event: Any = None) -> str:
         target = self._tool_index.get(call.name)
@@ -225,6 +277,18 @@ class MCPManager:
                     "connected": connection is not None,
                     "tools": len(connection.tools) if connection else 0,
                     "error": self._errors.get(server.name, ""),
+                }
+            )
+        global_error = self._errors.get("*", "")
+        if global_error:  # SDK 缺失这类全局错误也要透出，否则页面/日志看不出为什么连不上
+            items.append(
+                {
+                    "name": "*",
+                    "transport": "",
+                    "enabled": False,
+                    "connected": False,
+                    "tools": 0,
+                    "error": global_error,
                 }
             )
         return items

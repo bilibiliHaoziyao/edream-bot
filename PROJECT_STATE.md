@@ -4,7 +4,19 @@
 
 ## 当前阶段
 
-**0.4.0 已实现并本地验证（410/410），待推送 main 与打 tag v0.4.0**。0.4.0 内容：界面全面蔚蓝档案化（WebUI + 启动器）、平台接入热重载、启动器核心下载多源探测、默认人格换成角色卡原文、启动器「关于」页。下一步：发 0.4.0；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+**0.4.1 已实现并本地验证（630/630），待推送 main 与打 tag v0.4.1**。0.4.1 内容：全仓通读审计后的安全与逻辑修复（WebUI 鉴权与密钥掩码、QQ 官方签名按规范重写、插件沙箱与下载安全、启动器核心包 sha256 校验与原子切换、core 会话隔离与批次容错、配置校验与 TOML 往返）。下一步：发 0.4.1；之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+
+## 已完成补充（0.4.1 全仓审计与修复，2026-12-13）
+
+- 用户诉求：更新 0.4.1，全面通读代码找出逻辑冲突、安全漏洞与 bug；可新增 rust（评估后未引入：没有需要 native 性能或内存安全的关键路径，Rust 会给 Windows PyInstaller 构建与 CI 增加复杂度）；资源不限
+- **方法**：5 个并行只读审计代理（core / 插件+Agent+MCP / 配置+CLI+LLM+记忆+接入 / 启动器 / WebUI 前后端）+ 工程化自查；逐条复核后才修（代理结论不直接采信），每条修复配回归测试
+- **安全**：WebUI 请求守卫（Host 白名单挡 DNS rebinding、写操作同源挡 CSRF、请求体上限）；`GET /api/config` 密钥掩码；token 改成立即生效 + 恒定时间比较；非回环 + 空 token 拒绝启动；插件 `version` 路径穿越（任意目录删除）；`state.json` 原子写入与健壮解析；工作区 `search` 软链越界；`workspace_search` 移除正则（ReDoS）；插件下载流式 + 逐跳拒绝内网地址；预览/安装 TOCTOU（`install_token`）；模块名碰撞；工具名与 `send_message` 保留；xlsx 公式注入；MCP 子进程环境白名单；配置文件 0600
+- **逻辑**：/api/chat 跨会话回复泄漏；/api/conversations 过滤失效；QQ 官方签名三处不符（seed / hex / op=13）+ 重放防护 + 监听地址可配；分段回复丢 msg_id；`attach_plugin_manager` 从未调用（指令与钩子在生产失效）；单会话出站异常连带丢整批；脱敏丢弃仍回显原文；打分冷却被并发绕过；tier_spec KeyError；初始分跳变；热更「骗人」字段；配置校验绕过与 TOML 键未加引号；状态页读死列表
+- **启动器**：核心下载「下载 → sha256 校验 → 解压 → 清单校验」回退循环（校验值只从 GitHub 官方取，取不到标「未校验」）；镜像只收 https；切换失败回滚 + 启动自愈；优雅停机信号文件；exe 目录不可写回退 `%LOCALAPPDATA%`；单实例；`--selftest` 阻断项返回非 0；`core.json` 版本握手；就绪探测校验 `service == "edream"`；内嵌面板 `#token=`
+- **前端**：令牌支持（sessionStorage + 401 登录框 + `#token=` 读取后抹除）；对话页历史真正显示；搜索框不再误标脏；输入法组合期回车不误发；轮询在页面隐藏时暂停；422 可读；ba 素材来源标注
+- **工程**：CI 清理失败记录的分页 bug；`websockets>=14`；CHANGELOG 补齐 0.3.x / 0.4.x compare 链接；版本号统一 0.4.1
+- 验证：630/630 全绿（新增约 74 项回归测试）；`node --check`；offscreen GUI 冒烟
+- 待办：推送 main + 打 tag v0.4.1（CI 发 Release；Launcher Build 产出 `edream-launcher.exe` + `edream-core-win64.zip` + `.sha256`）
 
 ## 已完成补充（0.4.0 蔚蓝档案化 + 热重载 + 角色卡，2026-12-13）
 

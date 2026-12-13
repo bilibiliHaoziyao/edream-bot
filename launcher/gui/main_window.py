@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from PySide6.QtGui import (
     QPalette,
     QPixmap,
 )
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
@@ -46,12 +48,15 @@ from PySide6.QtWidgets import (
 )
 
 from launcher.core import paths, readiness
+from launcher.core.autostart import Autostart, AutostartError
 from launcher.core.bootstrap import CoreManager
 from launcher.core.config_editor import (
     ConfigView,
+    check_webui_exposure,
     default_view,
     ensure_webui_enabled,
     load_config,
+    merge_dirty,
     save_config,
     webui_url,
 )
@@ -72,44 +77,49 @@ PAGE_ABOUT = 5
 
 BILIBILI_URL = "https://b23.tv/6UtmCB0"
 GITHUB_URL = "https://github.com/bilibiliHaoziyao/edream-bot"
+SINGLE_INSTANCE_KEY = "edream-launcher-single-instance"
 
 POLL_INTERVAL_MS = 500
 LOG_PREVIEW_LINES = 30
 LOG_FULL_LINES = 2000
 READY_TIMEOUT = 30.0
 READY_POLL = 0.5
+WORKER_SHUTDOWN_TIMEOUT = 15.0
 
 
 class _ReadyWorker(QThread):
     """在后台轮询就绪状态，避免 wait_ready 阻塞 GUI 线程。"""
 
-    ready = Signal(bool)
+    ready = Signal(bool, str)
 
-    def __init__(self, port: int, token: str, parent: QObject | None = None) -> None:
+    def __init__(self, port: int, token: str, host: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._port = port
         self._token = token
+        self._host = host
 
     def run(self) -> None:
         deadline = time.monotonic() + READY_TIMEOUT
+        reason = ""
         while not self.isInterruptionRequested():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self.ready.emit(False)
-                return
+                break
             slice_timeout = min(READY_POLL, remaining)
             if slice_timeout < 0.01:
-                self.ready.emit(False)
-                return
-            if readiness.wait_ready(
+                break
+            result = readiness.wait_ready(
                 self._port,
                 self._token,
                 timeout=slice_timeout,
                 poll=slice_timeout,
-            ):
-                self.ready.emit(True)
+                host=self._host,
+            )
+            if result.ready:
+                self.ready.emit(True, "")
                 return
-        self.ready.emit(False)
+            reason = result.reason or reason
+        self.ready.emit(False, reason)
 
 
 class _LogBridge(QObject):
@@ -149,6 +159,7 @@ class _CoreWorker(QThread):
             result = self._manager.install(
                 progress=lambda done, total: self.progress.emit(done, total),
                 report=self.message.emit,
+                cancel=self.isInterruptionRequested,
             )
             self.done.emit(result)
         except Exception as exc:  # noqa: BLE001 — 失败原因原样回传给状态栏
@@ -175,26 +186,32 @@ class MainWindow(QMainWindow):
         self._tray: QSystemTrayIcon | None = None
         self._tray_tip_shown = False
         # 无系统托盘环境（远程桌面/服务会话）下 _build_tray 会提前返回，
-        # 这三个 action 不会创建；_refresh_state 无条件访问，必须预置 None。
+        # 这几个 action 不会创建；_refresh_state 无条件访问，必须预置 None。
         self._tray_service_action: QAction | None = None
         self._tray_panel_action: QAction | None = None
         self._tray_toggle_action: QAction | None = None
+        self._tray_autostart_action: QAction | None = None
 
         self._config_path: Path = config_path()
         self._service = ServiceProcess()
         self._logs = LogBuffer()
         self._view = self._load_view()
+        self._form_initial = self._view
         self._core = CoreManager()
         self._core_worker: _CoreWorker | None = None
         self._core_latest = ""
         self._core_error = ""
         self._core_version = ""
+        self._core_updating = False
+        self._core_unverified = False
+        self._autostart = Autostart()
+        self._state_cache: dict[str, object] = {}
 
         self._build_ui()
         self._build_tray()
         self._wire_logs()
 
-        self._config_form.load(self._view)
+        self._load_form(self._view)
         self._preview.set_lines(self._logs.lines(LOG_PREVIEW_LINES))
         self._full_log.set_lines(self._logs.lines(LOG_FULL_LINES))
 
@@ -206,6 +223,8 @@ class MainWindow(QMainWindow):
 
         if self._init_error:
             self._set_status(self._init_error, error=True)
+        elif paths.using_fallback():
+            self._set_status(f"程序所在目录不可写，配置与核心已改用 {paths.app_dir()}")
         else:
             self._set_status("就绪")
 
@@ -218,12 +237,25 @@ class MainWindow(QMainWindow):
                 self._start_core_worker("check")
 
     # ---------- 构建 ----------
+    @staticmethod
+    def _config_error_text(exc: Exception) -> str:
+        """读配置失败的可读提示；未知字段说明核心比启动器新，提示升级启动器。"""
+        if isinstance(exc, TypeError):
+            return f"读取配置失败：{exc}（配置可能来自更新的核心，请升级启动器）"
+        return f"读取配置失败：{exc}"
+
     def _load_view(self) -> ConfigView:
         try:
             return load_config(self._config_path)
         except Exception as exc:  # 配置文件异常时仍允许打开 GUI 修改配置
-            self._init_error = f"读取配置失败：{exc}"
+            self._init_error = self._config_error_text(exc)
             return default_view()
+
+    def _load_form(self, view: ConfigView) -> None:
+        """把磁盘视图填进表单，并记下「表单初值」供保存时做脏检查。"""
+        self._view = view
+        self._form_initial = view
+        self._config_form.load(view)
 
     def _build_ui(self) -> None:
         central = ba.BaBackground(self)
@@ -693,6 +725,11 @@ class MainWindow(QMainWindow):
             lambda _checked=False: self._open_panel()
         )
         menu.addSeparator()
+        self._tray_autostart_action: QAction | None = menu.addAction("开机自动启动")
+        self._tray_autostart_action.setCheckable(True)
+        self._tray_autostart_action.setChecked(self._autostart.is_enabled())
+        self._tray_autostart_action.triggered.connect(self._toggle_autostart)
+        menu.addSeparator()
         quit_action = menu.addAction("退出")
         quit_action.triggered.connect(self._quit_app)
 
@@ -815,6 +852,9 @@ class MainWindow(QMainWindow):
     def _start_service(self) -> None:
         if self._busy or self._service.running:
             return
+        if self._core_updating:
+            self._set_status("核心正在下载或更新，请等它完成后再启动服务", error=True)
+            return
         if not paths.core_ready():
             self._show_page(PAGE_CORE)
             self._set_status("核心尚未下载，请先在「核心」页下载", error=True)
@@ -832,9 +872,32 @@ class MainWindow(QMainWindow):
             self._refresh_state()
             return
 
-        if rewritten:
-            self._view = self._load_view()
-            self._config_form.load(self._view)
+        # 端口 / 令牌以磁盘最新值为准（表单里可能有未保存的修改，这里不动表单）
+        try:
+            self._view = load_config(self._config_path)
+        except Exception as exc:
+            self._set_status(self._config_error_text(exc), error=True)
+            self._busy = False
+            self._refresh_state()
+            return
+
+        # 端口被占用时服务起不来（或起来的是别人的服务），先给可读提示
+        port = int(self._view.webui_port)
+        if readiness.port_in_use(port, self._view.webui_host):
+            self._set_status(
+                f"端口 {port} 已被占用，请先关闭占用它的程序，或在配置页修改端口",
+                error=True,
+            )
+            self._busy = False
+            self._refresh_state()
+            return
+        try:
+            check_webui_exposure(self._view.webui_host, self._view.webui_token)
+        except ValueError as exc:
+            self._set_status(str(exc), error=True)
+            self._busy = False
+            self._refresh_state()
+            return
 
         try:
             self._service.start(self._config_path)
@@ -845,9 +908,15 @@ class MainWindow(QMainWindow):
             self._was_crashed = False
             self._panel_reason = "idle"
             self._attach_log_stream()
-            self._set_status(
-                "服务已启动（已自动启用 WebUI）" if rewritten else "服务已启动"
-            )
+            # 服务起来后无条件重载视图与表单，否则探测与面板地址还是启动时的旧值
+            try:
+                self._load_form(load_config(self._config_path))
+            except Exception as exc:
+                self._set_status(self._config_error_text(exc), error=True)
+            else:
+                self._set_status(
+                    "服务已启动（已自动启用 WebUI）" if rewritten else "服务已启动"
+                )
         finally:
             self._busy = False
             self._refresh_state()
@@ -894,21 +963,23 @@ class MainWindow(QMainWindow):
 
         port = int(self._view.webui_port)
         token = self._view.webui_token
-        worker = _ReadyWorker(port, token, self)
+        worker = _ReadyWorker(port, token, self._view.webui_host, self)
         worker.ready.connect(self._on_ready)
         worker.finished.connect(self._on_ready_worker_finished)
         self._ready_worker = worker
         worker.start()
 
-    def _on_ready(self, ok: bool) -> None:
+    def _on_ready(self, ok: bool, reason: str = "") -> None:
         if not ok:
             self._panel_reason = "failed"
             self._show_panel_message(
                 "服务尚未就绪",
-                "请检查服务日志，确认 WebUI 启动后再打开管理面板。",
+                reason or "请检查服务日志，确认 WebUI 启动后再打开管理面板。",
             )
             self._show_page(PAGE_PANEL)
-            self._set_status("服务未就绪，请检查日志", error=True)
+            self._set_status(
+                f"服务未就绪：{reason}" if reason else "服务未就绪，请检查日志", error=True
+            )
             return
 
         self._load_panel(webui_url(self._view))
@@ -926,33 +997,36 @@ class MainWindow(QMainWindow):
     # ---------- 配置与日志 ----------
     def _save_config(self) -> None:
         try:
-            updated = load_config(self._config_path)
+            disk = load_config(self._config_path)
         except Exception as exc:
-            self._set_status(f"读取配置失败：{exc}", error=True)
+            self._set_status(self._config_error_text(exc), error=True)
             return
+        edited = dataclasses.replace(self._form_initial)
         try:
-            self._config_form.apply_to(updated)
+            self._config_form.apply_to(edited)
         except ValueError as exc:
             self._set_status(str(exc), error=True)
             return
-        if not updated.webui_host:
-            self._set_status("监听地址不能为空", error=True)
-            return
+        # 只写表单里真正改过的字段：保存期间 WebUI / 手工改过的同名字段不能被旧值覆盖
+        merged = merge_dirty(disk, self._form_initial, edited)
         try:
-            save_config(self._config_path, updated)
+            save_config(self._config_path, merged)
         except Exception as exc:
             self._set_status(f"保存配置失败：{exc}", error=True)
             return
 
-        self._view = updated
+        clamped = self._config_form.clamped_fields()
+        self._load_form(merged)
         self._refresh_state()
         message = (
             "配置已保存，重启服务后生效"
             if self._service.running
             else "配置已保存"
         )
-        self._set_status(message)
-        self._toast(message)
+        if clamped:
+            message += f"；以下字段超出可编辑范围，已保留原值：{'、'.join(clamped)}"
+        self._set_status(message, error=bool(clamped))
+        self._toast(message, error=bool(clamped))
 
     def _append_log_line(self, line: str) -> None:
         self._preview.append_line(line)
@@ -974,6 +1048,7 @@ class MainWindow(QMainWindow):
             auto_update=self._auto_update_check.isChecked(),
         )
         settings.normalize()
+        dropped = list(settings.dropped)  # update_settings 会再清洗一次，先把被丢弃的行记下来
         try:
             self._core.update_settings(settings)
         except Exception as exc:
@@ -981,8 +1056,15 @@ class MainWindow(QMainWindow):
             return
         self._load_core_settings()
         message = f"下载源设置已保存（{len(settings.mirrors)} 个镜像）"
-        self._set_status(message)
-        self._toast(message)
+        problems: list[str] = []
+        if dropped:
+            problems.append(f"已忽略 {len(dropped)} 行（只接受 https 镜像）：{'、'.join(dropped)}")
+        if not settings.mirrors:
+            problems.append("镜像列表为空：只会从 GitHub 直连下载，被墙时可能很慢")
+        if problems:
+            message += "；" + "；".join(problems)
+        self._set_status(message, error=bool(problems))
+        self._toast(message, error=bool(problems))
 
     def _refresh_core_page(self) -> None:
         ready = paths.core_ready()
@@ -996,6 +1078,8 @@ class MainWindow(QMainWindow):
                 text += f"，发现新版本 v{self._core_latest}"
             elif self._core_error:
                 text += "；暂时查不到最新版本，可稍后点「检查更新」"
+            if self._core_unverified:
+                text += "；上次安装未通过 sha256 校验（取不到官方校验值）"
         else:
             text = "核心状态：尚未下载。点击「下载核心」获取运行所需的全部组件。"
         self._core_status_label.setText(text)
@@ -1021,9 +1105,11 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._on_core_failed)
         worker.finished.connect(self._on_core_worker_finished)
         self._core_worker = worker
+        self._core_updating = mode == "install"
         self._core_progress.show()
         self._core_message.setText("正在检查更新…" if mode == "check" else "正在准备下载…")
         self._refresh_core_page()
+        self._refresh_state()
         worker.start()
 
     def _install_core(self) -> None:
@@ -1074,11 +1160,17 @@ class MainWindow(QMainWindow):
             return
         self._core_latest = ""
         self._core_error = ""
-        self._core_message.setText(
-            f"核心 v{payload.get('version')} 已就绪（来源 {payload.get('url')}）"
+        self._core_unverified = not bool(payload.get("verified"))
+        source = payload.get("url")
+        message = f"核心 v{payload.get('version')} 已就绪（来源 {source}）"
+        if self._core_unverified:
+            message += "；未通过 sha256 校验（取不到官方校验值），建议联网后重新下载"
+        self._core_message.setText(message)
+        self._set_status(message, error=self._core_unverified)
+        self._toast(
+            "核心已就绪，但未通过 sha256 校验" if self._core_unverified else "核心已就绪，可以启动服务",
+            error=self._core_unverified,
         )
-        self._set_status(f"核心 v{payload.get('version')} 已就绪")
-        self._toast("核心已就绪，可以启动服务")
 
     def _on_core_failed(self, reason: str) -> None:
         self._core_message.setText(f"失败：{reason}")
@@ -1087,6 +1179,7 @@ class MainWindow(QMainWindow):
     def _on_core_worker_finished(self) -> None:
         worker = self._core_worker
         self._core_worker = None
+        self._core_updating = False
         self._core_progress.hide()
         if worker is not None:
             worker.deleteLater()
@@ -1119,16 +1212,22 @@ class MainWindow(QMainWindow):
             if crashed
             else style.DOT_IDLE
         )
-        self._status_dot.setStyleSheet(style.status_dot_qss(dot_color))
-        self._status_dot.setToolTip(f"服务：{state}")
-        self._side_status_label.setText(f"服务：{state}")
+        # 每 500ms 刷新一次：只有值真的变了才 setText / setStyleSheet，
+        # 否则会清掉用户在状态卡里选中的文本。
+        if self._changed("service_state", state):
+            self._status_dot.setStyleSheet(style.status_dot_qss(dot_color))
+            self._status_dot.setToolTip(f"服务：{state}")
+            self._side_status_label.setText(f"服务：{state}")
         self._status_card.set_data(
             status=state,
             port=int(self._view.webui_port),
             webui_address=webui_url(self._view),
+            version=self._core_version_text(),
         )
 
-        can_start = not running and not self._busy and paths.core_ready()
+        can_start = (
+            not running and not self._busy and not self._core_updating and paths.core_ready()
+        )
         can_stop = running and not self._busy
         can_panel = running and not self._busy
         self._start_button.setEnabled(can_start)
@@ -1137,7 +1236,7 @@ class MainWindow(QMainWindow):
         self._save_button.setEnabled(not self._busy)
 
         if self._tray_service_action is not None:
-            self._tray_service_action.setEnabled(not self._busy)
+            self._tray_service_action.setEnabled(not self._busy and not self._core_updating)
             self._tray_service_action.setText("停止服务" if running else "启动服务")
         if self._tray_panel_action is not None:
             self._tray_panel_action.setEnabled(can_panel)
@@ -1145,6 +1244,21 @@ class MainWindow(QMainWindow):
             self._tray_toggle_action.setText("隐藏窗口" if self.isVisible() else "显示窗口")
 
         self._sync_panel_overlay()
+
+    def _changed(self, key: str, value: object) -> bool:
+        """状态脏检查：值没变返回 False，调用方据此跳过 setText。"""
+        if self._state_cache.get(key) == value:
+            return False
+        self._state_cache[key] = value
+        return True
+
+    def _core_version_text(self) -> str:
+        """状态卡显示核心版本（启动器版本在关于页）；核心包没装时显示「未安装」。"""
+        if not paths.is_bundled():
+            from edream import __version__ as source_version
+
+            return source_version
+        return self._core.installed_version() or "未安装"
 
     def _set_status(self, text: str, *, error: bool = False, timeout: int = 8000) -> None:
         """把最近一条消息写进顶栏：错误用红色文字，到时自动清空。"""
@@ -1180,11 +1294,22 @@ class MainWindow(QMainWindow):
 
     # ---------- 托盘与退出 ----------
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        if reason in (
-            QSystemTrayIcon.ActivationReason.Trigger,
-            QSystemTrayIcon.ActivationReason.DoubleClick,
-        ):
+        # 只响应 Trigger：双击会先发一次 Trigger，再发 DoubleClick，两次都 toggle 会互相抵消
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self._toggle_window_visibility()
+
+    def _toggle_autostart(self, checked: bool) -> None:
+        try:
+            if checked:
+                self._autostart.enable()
+            else:
+                self._autostart.disable()
+        except (AutostartError, OSError) as exc:
+            if self._tray_autostart_action is not None:
+                self._tray_autostart_action.setChecked(self._autostart.is_enabled())
+            self._set_status(f"设置开机自启失败：{exc}", error=True)
+            return
+        self._set_status("已开启开机自启" if checked else "已关闭开机自启")
 
     def _toggle_window_visibility(self, *_: object) -> None:
         if self.isVisible():
@@ -1198,18 +1323,29 @@ class MainWindow(QMainWindow):
     def _quit_app(self, *_: object) -> None:
         self._shutdown()
 
-    def _shutdown(self) -> None:
-        if self._closing:
-            return
-        self._closing = True
-        worker = self._ready_worker
-        if worker is not None and worker.isRunning():
+    def _stop_workers(self) -> bool:
+        """取消并等待后台线程；全部退出返回 True。
+
+        线程还在跑就 ``app.quit()`` 会让 QThread 被析构，进程直接 abort。
+        """
+        pending = [worker for worker in (self._ready_worker, self._core_worker) if worker is not None]
+        for worker in pending:
             worker.requestInterruption()
-            worker.wait(1500)
-        core_worker = self._core_worker
-        if core_worker is not None and core_worker.isRunning():
-            core_worker.requestInterruption()
-            core_worker.wait(3000)
+        deadline = time.monotonic() + WORKER_SHUTDOWN_TIMEOUT
+        for worker in pending:
+            remaining = max(0.0, deadline - time.monotonic())
+            if worker.isRunning():
+                worker.wait(int(remaining * 1000))
+        return all(not worker.isRunning() for worker in pending)
+
+    def _shutdown(self) -> bool:
+        """退出流程；后台线程没停下来时放弃退出并返回 False。"""
+        if self._closing:
+            return True
+        if not self._stop_workers():
+            self._set_status("后台任务仍在进行，已取消退出；请稍后再试", error=True)
+            return False
+        self._closing = True
         try:
             self._service.stop()
         except Exception as exc:  # 退出路径不阻断；错误仍写入状态栏供排查
@@ -1220,6 +1356,7 @@ class MainWindow(QMainWindow):
             app = QApplication.instance()
             if app is not None:
                 app.quit()
+        return True
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._tray is not None and not self._closing:
@@ -1236,8 +1373,28 @@ class MainWindow(QMainWindow):
             self.hide()
             event.ignore()
             return
-        self._shutdown()
+        if not self._shutdown():
+            event.ignore()
+            return
         event.accept()
+
+
+def _acquire_single_instance(app: QApplication) -> QLocalServer | None:
+    """抢单实例：拿到本地套接字才允许起窗口，拿到不了返回 None。
+
+    双实例会互踩核心目录（下载、切换、停机信号文件），必须只留一个。
+    """
+    server = QLocalServer(app)
+    if server.listen(SINGLE_INSTANCE_KEY):
+        return server
+    probe = QLocalSocket()
+    probe.connectToServer(SINGLE_INSTANCE_KEY)
+    if probe.waitForConnected(500):
+        probe.disconnectFromServer()
+        return None
+    # 连不上：多半是上次崩溃留下的死套接字，清掉重试一次
+    QLocalServer.removeServer(SINGLE_INSTANCE_KEY)
+    return server if server.listen(SINGLE_INSTANCE_KEY) else None
 
 
 def run_gui() -> int:
@@ -1251,6 +1408,10 @@ def run_gui() -> int:
     app.setFont(style.ui_font())
     app.setPalette(style.application_palette())
     app.setStyleSheet(style.application_qss())
+
+    if _acquire_single_instance(app) is None:
+        QMessageBox.information(None, style.APP_NAME, "启动器已在运行，请从系统托盘打开窗口。")
+        return 0
 
     window = MainWindow()
     window.show()

@@ -6,6 +6,54 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-13
+
+全仓通读审计后的安全与逻辑修复（5 个并行审计 + 逐条复核，630 项测试全绿）。
+
+### Fixed（安全）
+
+- **WebUI 无鉴权 + 无 Host 校验 → DNS rebinding 可跨站读走全部密钥**：新增请求守卫——Host 头只接受 IP 字面量 / localhost / 配置的监听地址（挡 DNS rebinding，局域网用 IP 访问不受影响）；写操作校验 Origin / Referer 同源（挡跨站表单 POST 卸载 / 停用插件）；请求体 64MB 上限。
+- **`GET /api/config` 明文回显全部密钥**：密钥字段（`llm.api_key`、`feed.cookie`、QQ secret / token、OneBot access_token、`webui.token`、`mcp.servers[].env` 的值）改为回掩码 `********`；保存时原样提交掩码即保留原值，清空表示清除。
+- **改 `webui.token` 后旧 token 长期有效**：鉴权改为每次请求读当前值，改完立即生效（不再标记「需重启」）；比较改用 `secrets.compare_digest`。
+- **非回环监听 + 空 token**：WebUI 拒绝启动并给出明确原因；启动器保存配置时同样拒绝。
+- **插件 `version` 字段未校验 → 更新时任意目录删除**（`version = "/home/user"` 会被拼进备份路径后 `rmtree`）：清单加白名单，备份目标校验必须落在 `.backup` 内。
+- **`state.json` 非原子写入 + 解析 fail-open**：改临时文件 + `os.replace`；内容为 `[]` / `"x"` / `null` 不再让服务起不来，解析失败不再静默清空禁用集。
+- **Agent 工作区 `search` 跟随软链接 → 沙箱读越界**：候选路径复检是否在根内，`list_dir` 改 `lstat` 并把软链标成 `symlink`。
+- **`workspace_search` 任意正则 → ReDoS 卡死事件循环**（实测 `(a+)+$` 阻塞 10.8 秒）：移除模型可用的正则能力，只保留关键词搜索——Python `re` 没有超时，指数 / 多项式回溯无法靠长度限制兜住。
+- **插件下载 SSRF + 内存耗尽**：改流式下载并逐跳校验地址，拒绝内网 / 回环 / 链路本地 / 保留地址；体积超限立刻中断。
+- **预览与安装两次下载（TOCTOU）**：WebUI 预览返回 `install_token`，确认安装复用同一份字节，远端无法在两次请求之间换包。
+- **插件模块名把 `-` 归一成 `_` → 两个插件共用模块命名空间**：改用不会碰撞的模块名并校验占用。
+- **其它**：插件工具名校验并保留 `send_message`；`doc_create_xlsx` 公式注入转文本；MCP stdio 子进程不再继承宿主全部环境变量；`/api/plugins/{name}/{action}` 校验插件名；配置文件落盘收紧到 `0600`；前端支持令牌（sessionStorage + 401 登录框 + 启动器 `#token=`）。
+
+### Fixed（逻辑与 bug）
+
+- **`/api/chat` 会返回其它会话 / 其它平台用户的回复**（跨会话内容泄漏）：改为只处理本次提交的事件，不再复用全局 `run_once()` 拿「本批第一个非沉默决策」。
+- **`/api/conversations` 的 `user_id` 过滤对短期会话无效** → 跨用户泄漏：改为按该用户的私聊会话键取历史。
+- **QQ 官方 Webhook 签名实现与官方规范三处不符**（端到端不可用）：seed 改为重复拼接截断（原来用 sha256）、头部签名改十六进制解码（原来用 base64）、op=13 改签 `event_ts + plain_token` 并返回扁平响应；官方 DEMO 向量写进测试。顺带加时间戳新鲜度（5 分钟）与事件 id 去重，监听地址改为可配置（默认 `127.0.0.1`，不再硬编码 `0.0.0.0`）。
+- **分段回复第 2 段起丢 `msg_id`**（官方平台被动回复必须带，否则只有第一段能送达）：回复目标改为出站结束后统一清理。
+- **插件指令与钩子在真实运行里完全失效**：`edream start` 从未调用 `attach_plugin_manager`，`/feed` 等指令与 message / reply 钩子从来没跑过。
+- **单个会话出站抛异常会连带丢掉同批次其它会话的全部消息**：出站异常收敛为「未送达」，会话级异常隔离并把消息放回队列。
+- **脱敏层「整条丢弃」时仍把未脱敏原文返回给调用方**（fail-closed 被绕过）：改为返回沉默决策。
+- **关系打分**：冷却可被并发会话绕过 → 先占位再调 LLM，同一轮同一用户只排一个打分任务；`tier_spec` 对 stranger 档不再抛 KeyError（`/api/relations` 500）；初始分不再被第一次打分打回 50。
+- **热更「骗人」**：`core.max_tool_output_chars` 与会话上下文窗口热更后真正生效；`webui.token` 改成立即生效。
+- **配置校验被绕过**：bool 冒充 int、NaN / Infinity、巨型数、类型混淆一律拒绝；`dump_config_toml` 的键加引号（不再写出无法解析或结构被改写的配置）；显式 `--config` 路径不存在时报错而不是静默用全默认配置跑起来。
+- **WebUI 状态页在平台接入热更后永远显示「未连接」**：保留活列表引用（并修掉 OneBot 类名写错）。
+- **启动器**：
+  - 核心下载改为「下载 → sha256 校验 → 解压 → 清单校验」同一回退循环，校验值只从 GitHub 官方来源取，取不到时标记「未校验」并告警；镜像只接受 https。
+  - 核心切换失败回滚 + 启动自愈；停止服务改为优雅停机信号文件（Windows 上不再直接 `TerminateProcess`）；exe 目录不可写时回退 `%LOCALAPPDATA%\EDream`；单实例保护；`--selftest` 遇阻断项返回非 0；`core.json` 增加 `launcher_version` 握手。
+- **CI**：清理失败记录的分页 bug（删完第 1 页后仍翻页，会把前移补位的那批永久跳过）。
+
+### Changed
+
+- `websockets` 下限抬到 14（`additional_headers` 在 13.x 的 `websockets.connect` 上不存在，表现是无限重连）。
+- 前端：对话页历史真正显示（原来恒为「暂无会话记录」）、配置页搜索框不再误标「未保存」、输入法组合期回车不误发、轮询在页面隐藏时暂停、422 错误可读、ba 素材补来源标注。
+
+### 已知限制
+
+- 核心包校验依赖 GitHub 官方发布的 `.sha256` 资产；旧 Release 没有该资产时安装标记「未校验」（带警告，不阻断）。
+- 插件权限声明仍是「告知」而非沙箱：插件与主服务同进程，装上即拥有宿主进程权限。
+- `workspace_search` 不再支持正则（安全取舍）。
+
 ## [0.4.0] - 2026-12-13
 
 ### Added（平台接入热重载 + 关于页）
@@ -154,6 +202,11 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.3.2...v0.4.0
+[0.3.2]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.1.0...v0.2.0

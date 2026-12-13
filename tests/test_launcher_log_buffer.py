@@ -78,3 +78,20 @@ def test_subscriber_exception_isolated():
     buf.subscribe(good.append)
     buf._append("x")
     assert good == ["x"]
+
+
+def test_attach_prunes_finished_threads():
+    """每次启动服务都会 attach：已结束的读取线程必须清掉，不能只增不减。"""
+    buf = LogBuffer()
+    for _ in range(3):
+        proc = subprocess.Popen(
+            [sys.executable, "-u", "-c", "print('x', flush=True)"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        buf.attach(proc)
+        assert proc.wait(timeout=10) == 0
+        buf._threads[-1].join(timeout=5)
+    assert len(buf._threads) == 1

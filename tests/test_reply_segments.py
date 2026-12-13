@@ -285,7 +285,7 @@ async def test_webui_chat_returns_messages(tmp_path: Path):
     agent = _agent(ScriptedProvider([_send(["在", "啥事"])]), segment_delay=0.0, segment_delay_max=0.0)
     app = create_webui_app(agent, agent._config, config_path=tmp_path / "edream.toml")
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:6185") as client:
         body = (await client.post("/api/chat", json={"user_id": "u1", "message": "在吗"})).json()
     assert body["messages"] == ["在", "啥事"]
     assert body["reply"] == "在\n啥事"

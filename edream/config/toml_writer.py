@@ -6,7 +6,16 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+
+_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _key(key: str) -> str:
+    """TOML 键：裸键原样写，含点、空格、非 ASCII 等一律加引号，避免写出无法解析的配置。"""
+    text = str(key)
+    return text if _BARE_KEY_RE.match(text) else json.dumps(text, ensure_ascii=False)
 
 
 def _fmt(value: Any) -> str:
@@ -21,7 +30,9 @@ def _fmt(value: Any) -> str:
         return "[" + ", ".join(_fmt(item) for item in value) + "]"
     if isinstance(value, dict):
         # 数组里的对象（如 mcp.servers）写成内联表，避免为每个元素开一张子表
-        items = ", ".join(f"{key} = {_fmt(item)}" for key, item in value.items() if item is not None)
+        items = ", ".join(
+            f"{_key(key)} = {_fmt(item)}" for key, item in value.items() if item is not None
+        )
         return "{ " + items + " }" if items else "{}"
     raise TypeError(f"不支持的 TOML 值类型: {type(value).__name__}")
 
@@ -35,9 +46,9 @@ def dump_config_toml(data: dict[str, Any]) -> str:
         scalars = [(k, v) for k, v in table.items() if not isinstance(v, dict) and v is not None]
         subtables = [(k, v) for k, v in table.items() if isinstance(v, dict)]
         for key, value in scalars:
-            lines.append(f"{key} = {_fmt(value)}")
+            lines.append(f"{_key(key)} = {_fmt(value)}")
         for key, value in subtables:
-            header = f"{prefix}.{key}" if prefix else key
+            header = f"{prefix}.{_key(key)}" if prefix else _key(key)
             lines.append("")
             lines.append(f"[{header}]")
             walk(value, header)

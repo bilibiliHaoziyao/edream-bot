@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import ipaddress
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -14,12 +16,36 @@ from edream.config.m3 import (
     GroupConversationConfig,
     ProactiveConfig,
     RelationConfig,
+    _check_types,
     _require_int,
 )
 from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+_HOSTNAME_RE = re.compile(
+    r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+
+
+def _is_valid_host(value: str) -> bool:
+    """主机名或 IP 字面量（含 IPv6）；不接受带端口、协议或空格的写法。"""
+    text = value.strip()
+    if not text or text != value:
+        return False
+    try:
+        ipaddress.ip_address(text.strip("[]"))
+        return True
+    except ValueError:
+        pass
+    return bool(_HOSTNAME_RE.match(text))
+
+
+def _require_http_url(value: str, label: str, schemes: tuple[str, ...]) -> None:
+    if not value.lower().startswith(schemes):
+        allowed = " / ".join(schemes)
+        raise ValueError(f"{label} 必须以 {allowed} 开头，实际 {value!r}")
 
 
 @dataclass
@@ -42,10 +68,16 @@ class LLMConfig:
     def validate(self) -> None:
         if self.provider not in ("mock", "openai_compat"):
             raise ValueError(f"未知的 LLM provider: {self.provider!r}，可选: mock / openai_compat")
-        if self.provider == "openai_compat" and not self.base_url:
-            raise ValueError("openai_compat provider 必须配置 base_url")
+        if self.provider == "openai_compat":
+            if not self.base_url:
+                raise ValueError("openai_compat provider 必须配置 base_url")
+            _require_http_url(self.base_url, "llm.base_url", ("http://", "https://"))
         if not 0.0 <= self.temperature <= 2.0:
             raise ValueError("temperature 必须在 [0, 2] 区间内")
+        if self.max_tokens < 1:
+            raise ValueError("llm.max_tokens 必须大于 0")
+        if self.timeout <= 0:
+            raise ValueError("llm.timeout 必须大于 0")
 
 
 @dataclass
@@ -58,6 +90,16 @@ class CoreConfig:
     short_term_window: int = 20
     max_tool_output_chars: int = 2000  # 工具输出回喂模型的长度上限（<=0 表示不截断）
     sanitize_tool_output: bool = False  # 工具输出进模型前做编号/时间兜底脱敏
+
+    def validate(self) -> None:
+        if self.heartbeat_interval <= 0:
+            raise ValueError("core.heartbeat_interval 必须大于 0")
+        if self.attention_queue_maxsize <= 0:
+            raise ValueError("core.attention_queue_maxsize 必须大于 0")
+        if self.decision_batch_size <= 0:
+            raise ValueError("core.decision_batch_size 必须大于 0")
+        if self.short_term_window <= 0:
+            raise ValueError("core.short_term_window 必须大于 0")
 
 
 @dataclass
@@ -126,6 +168,8 @@ class MemoryConfig:
             raise ValueError("memory.db_path 不能为空")
         if self.reflect_recent_count <= 0:
             raise ValueError("memory.reflect_recent_count 必须大于 0")
+        if self.reflect_recent_count > 500:
+            raise ValueError("memory.reflect_recent_count 不能超过 500")
 
 
 @dataclass
@@ -157,8 +201,15 @@ class QQOfficialConfig:
     token: str = ""
     webhook_port: int = 8080
     webhook_path: str = "/qq/webhook"
+    webhook_host: str = "127.0.0.1"
 
     def validate(self) -> None:
+        if not 1 <= self.webhook_port <= 65535:
+            raise ValueError("qq_official.webhook_port 必须在 [1, 65535] 区间内")
+        if not self.webhook_path.startswith("/"):
+            raise ValueError("qq_official.webhook_path 必须以 / 开头")
+        if not _is_valid_host(self.webhook_host):
+            raise ValueError(f"qq_official.webhook_host 不是合法的主机名或 IP: {self.webhook_host!r}")
         if self.enabled:
             if not self.app_id:
                 raise ValueError("qq_official 启用时必须配置 app_id")
@@ -178,6 +229,8 @@ class QQOneBotConfig:
     def validate(self) -> None:
         if self.enabled and not self.ws_url:
             raise ValueError("qq_onebot 启用时必须配置 ws_url")
+        if self.ws_url and not self.ws_url.lower().startswith(("ws://", "wss://")):
+            raise ValueError(f"qq_onebot.ws_url 必须以 ws:// 或 wss:// 开头，实际 {self.ws_url!r}")
         if self.reconnect_interval < 0:
             raise ValueError("qq_onebot.reconnect_interval 不能为负数")
 
@@ -305,6 +358,8 @@ class WebUIConfig:
     def validate(self) -> None:
         if not self.host:
             raise ValueError("webui.host 不能为空")
+        if not _is_valid_host(self.host):
+            raise ValueError(f"webui.host 不是合法的主机名或 IP: {self.host!r}")
         if not 1 <= self.port <= 65535:
             raise ValueError("webui.port 必须在 [1, 65535] 区间内")
 
@@ -341,63 +396,107 @@ class AppConfig:
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "AppConfig":
+    def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
+        """从 dict 构造配置。
+
+        strict=True（默认）时未知键抛 TypeError，WebUI 写入靠它挡住任意键；
+        strict=False 时忽略未知键，旧版启动器读新版核心的配置时用。
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"配置必须是表（dict），实际 {type(data).__name__}")
+
+        def build(klass: type, raw: Any, label: str) -> Any:
+            if not isinstance(raw, dict):
+                raise ValueError(f"{label} 必须是表（dict），实际 {type(raw).__name__}")
+            if not strict:
+                known = {spec.name for spec in dataclasses.fields(klass)}
+                raw = {key: value for key, value in raw.items() if key in known}
+            return klass(**raw)
+
         cfg = cls()
         if "llm" in data:
-            cfg.llm = LLMConfig(**data["llm"])
+            cfg.llm = build(LLMConfig, data["llm"], "llm")
         if "core" in data:
-            cfg.core = CoreConfig(**data["core"])
+            cfg.core = build(CoreConfig, data["core"], "core")
         if "reply" in data:
-            cfg.reply = ReplyConfig(**data["reply"])
+            cfg.reply = build(ReplyConfig, data["reply"], "reply")
         if "persona" in data:
-            cfg.persona = PersonaConfig(**data["persona"])
+            cfg.persona = build(PersonaConfig, data["persona"], "persona")
         if "memory" in data:
-            cfg.memory = MemoryConfig(**data["memory"])
+            cfg.memory = build(MemoryConfig, data["memory"], "memory")
         if "emotion" in data:
-            cfg.emotion = EmotionConfig(**data["emotion"])
+            cfg.emotion = build(EmotionConfig, data["emotion"], "emotion")
         if "adapters" in data:
             adapters = data["adapters"]
+            if not isinstance(adapters, dict):
+                raise ValueError(f"adapters 必须是表（dict），实际 {type(adapters).__name__}")
             cfg.adapters = AdaptersConfig(
-                qq_official=QQOfficialConfig(**adapters.get("qq_official", {})),
-                qq_onebot=QQOneBotConfig(**adapters.get("qq_onebot", {})),
+                qq_official=build(
+                    QQOfficialConfig, adapters.get("qq_official", {}), "adapters.qq_official"
+                ),
+                qq_onebot=build(
+                    QQOneBotConfig, adapters.get("qq_onebot", {}), "adapters.qq_onebot"
+                ),
             )
         if "feed" in data:
-            cfg.feed = FeedConfig(**data["feed"])
+            cfg.feed = build(FeedConfig, data["feed"], "feed")
         if "agent" in data:
-            cfg.agent = AgentConfig(**data["agent"])
+            cfg.agent = build(AgentConfig, data["agent"], "agent")
         if "mcp" in data:
             raw = data["mcp"]
+            if not isinstance(raw, dict):
+                raise ValueError(f"mcp 必须是表（dict），实际 {type(raw).__name__}")
+            raw_servers = raw.get("servers") or []
+            if not isinstance(raw_servers, (list, tuple)):
+                raise ValueError("mcp.servers 必须是数组")
             servers = [
-                MCPServerConfig(**item)
-                for item in (raw.get("servers") or [])
+                build(MCPServerConfig, item, f"mcp.servers[{index}]")
+                for index, item in enumerate(raw_servers)
                 if isinstance(item, dict)
             ]
-            cfg.mcp = MCPConfig(
-                **{k: v for k, v in raw.items() if k != "servers"}, servers=servers
+            cfg.mcp = build(
+                MCPConfig, {k: v for k, v in raw.items() if k != "servers"}, "mcp"
             )
+            cfg.mcp.servers = servers
         if "webui" in data:
-            cfg.webui = WebUIConfig(**data["webui"])
+            cfg.webui = build(WebUIConfig, data["webui"], "webui")
         if "conversation" in data:
             raw = data["conversation"]
+            if not isinstance(raw, dict):
+                raise ValueError(f"conversation 必须是表（dict），实际 {type(raw).__name__}")
+            raw_groups = raw.get("groups") or {}
+            if not isinstance(raw_groups, dict):
+                raise ValueError("conversation.groups 必须是表（dict）")
             groups = {
-                gid: GroupConversationConfig(**(gv if isinstance(gv, dict) else {}))
-                for gid, gv in (raw.get("groups") or {}).items()
+                gid: build(
+                    GroupConversationConfig, gv, f"conversation.groups.{gid}"
+                )
+                for gid, gv in raw_groups.items()
             }
-            cfg.conversation = ConversationConfig(
-                **{k: v for k, v in raw.items() if k != "groups"}, groups=groups
+            cfg.conversation = build(
+                ConversationConfig,
+                {k: v for k, v in raw.items() if k != "groups"},
+                "conversation",
             )
+            cfg.conversation.groups = groups
         if "relation" in data:
-            cfg.relation = RelationConfig(**data["relation"])
+            cfg.relation = build(RelationConfig, data["relation"], "relation")
         if "proactive" in data:
-            cfg.proactive = ProactiveConfig(**data["proactive"])
+            cfg.proactive = build(ProactiveConfig, data["proactive"], "proactive")
         return cfg
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "AppConfig":
-        """从 TOML 文件加载配置；未传路径时依次探测默认位置，找不到则用全默认。"""
+        """从 TOML 文件加载配置；未传路径时依次探测默认位置，找不到则用全默认。
+
+        显式传入的路径不存在时抛 FileNotFoundError，避免拼错路径后静默用全默认配置跑起来。
+        """
         candidates: list[Path] = []
         if path is not None:
-            candidates.append(Path(path))
+            explicit = Path(path).expanduser()
+            if not explicit.is_file():
+                raise FileNotFoundError(f"配置文件不存在: {explicit}")
+            candidates.append(explicit)
         else:
             candidates.append(Path.cwd() / DEFAULT_CONFIG_FILENAME)
             candidates.append(Path.home() / ".edream" / DEFAULT_CONFIG_FILENAME)
@@ -415,11 +514,9 @@ class AppConfig:
         return cfg
 
     def validate(self) -> None:
+        _check_types(self, "")
         self.llm.validate()
-        if self.core.heartbeat_interval <= 0:
-            raise ValueError("core.heartbeat_interval 必须大于 0")
-        if self.core.attention_queue_maxsize <= 0:
-            raise ValueError("core.attention_queue_maxsize 必须大于 0")
+        self.core.validate()
         self.reply.validate()
         self.memory.validate()
         self.emotion.validate()

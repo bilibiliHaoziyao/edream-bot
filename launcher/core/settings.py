@@ -20,24 +20,40 @@ DEFAULT_MIRRORS: tuple[str, ...] = (
 )
 
 
+def _as_bool(value: object, default: bool) -> bool:
+    """只认真正的布尔值：字符串 "false" 用 bool() 会得到 True，必须按类型判。"""
+    return value if isinstance(value, bool) else default
+
+
 @dataclass
 class LauncherSettings:
     mirrors: list[str] = field(default_factory=lambda: list(DEFAULT_MIRRORS))
     direct_first: bool = False  # True：先试 GitHub 直连，再走镜像
     auto_update: bool = True  # 启动时顺带检查核心更新
+    dropped: list[str] = field(default_factory=list)  # normalize 丢弃的原始行（界面回显用）
 
     def normalize(self) -> "LauncherSettings":
-        """清洗镜像列表：去空白、只留 http(s)、统一补尾斜杠、去重且保序。"""
+        """清洗镜像列表：去空白、只留 https、统一补尾斜杠、去重且保序。
+
+        http:// 一律拒绝：明文传输的核心包可被中间人替换，而启动器只对 https
+        来源做 sha256 校验之外的信任。被丢弃的行记在 ``dropped`` 里，由界面回显，
+        不能静默丢弃（否则用户以为自己写的镜像生效了）。
+        """
         cleaned: list[str] = []
+        dropped: list[str] = []
         for item in self.mirrors:
             text = str(item).strip()
-            if not text or not text.lower().startswith(("http://", "https://")):
+            if not text:
+                continue
+            if not text.lower().startswith("https://"):
+                dropped.append(text)
                 continue
             if not text.endswith("/"):
                 text += "/"
             if text not in cleaned:
                 cleaned.append(text)
         self.mirrors = cleaned
+        self.dropped = dropped
         return self
 
     @classmethod
@@ -51,8 +67,8 @@ class LauncherSettings:
         mirrors = data.get("mirrors")
         return cls(
             mirrors=[str(item) for item in mirrors] if isinstance(mirrors, list) else list(DEFAULT_MIRRORS),
-            direct_first=bool(data.get("direct_first", False)),
-            auto_update=bool(data.get("auto_update", True)),
+            direct_first=_as_bool(data.get("direct_first"), False),
+            auto_update=_as_bool(data.get("auto_update"), True),
         ).normalize()
 
     def save(self, path: Path) -> None:

@@ -61,5 +61,6 @@ export function install(options={}) {
 window.BAUpstreamEffects={install};
 if(document.querySelector('[data-ba-effects="3"]')){
   // Query used only by regression/review tools; production default is v3 engine.
-  window.baEffects=new URLSearchParams(location.search).get('fx')==='legacy'?window.BAEffects.install():install();
+  // Legacy hook is optional: fall back to the v3 engine when window.BAEffects is absent.
+  window.baEffects=new URLSearchParams(location.search).get('fx')==='legacy'?(window.BAEffects?.install?.()??install()):install();
 }

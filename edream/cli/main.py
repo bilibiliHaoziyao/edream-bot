@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 
 from edream import __version__
@@ -16,6 +17,10 @@ from edream.llm import create_provider
 
 CONSOLE_PLATFORM = "console"
 CONSOLE_USER = "me"
+# API Key 的环境变量：命令行传密钥会进 ps 输出，优先用环境变量
+API_KEY_ENV = "EDREAM_LLM_API_KEY"
+# 配置层抛出的异常：校验失败、未知字段、显式路径不存在
+_CONFIG_ERRORS = (ValueError, TypeError, FileNotFoundError)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--provider", default=None, help="覆盖配置中的 LLM provider（mock / openai_compat）")
     chat.add_argument("--model", default=None, help="覆盖配置中的模型名")
     chat.add_argument("--base-url", default=None, help="覆盖 OpenAI 兼容 API 的 base_url")
-    chat.add_argument("--api-key", default=None, help="覆盖 API Key（也可用环境变量）")
+    chat.add_argument("--api-key", default=None, help=f"覆盖 API Key（也可用环境变量 {API_KEY_ENV}）")
 
     start = sub.add_parser("start", help="启动服务：全部启用的 adapter + 大脑心跳（M1）")
     start.add_argument("--config", "-c", default=None, help="配置文件路径（TOML），默认探测 ./edream.toml 或 ~/.edream/edream.toml")
@@ -52,8 +57,9 @@ def apply_overrides(config: AppConfig, args: argparse.Namespace) -> None:
         config.llm.model = args.model
     if args.base_url:
         config.llm.base_url = args.base_url
-    if args.api_key:
-        config.llm.api_key = args.api_key
+    api_key = args.api_key or os.environ.get(API_KEY_ENV, "")
+    if api_key:
+        config.llm.api_key = api_key
     config.validate()
 
 
@@ -88,7 +94,7 @@ async def run_chat(args: argparse.Namespace) -> int:
                 break
             if line == "/reset":
                 agent.reset_memory()
-                print("（记忆已清空）")
+                print("（短期会话已清空；长期记忆保留在记忆库里）")
                 continue
             agent.submit(
                 MessageEvent(
@@ -103,6 +109,8 @@ async def run_chat(args: argparse.Namespace) -> int:
     finally:
         await agent.stop()
         await provider.close()
+        if agent.memory is not None:
+            agent.memory.close()
     return 0
 
 
@@ -134,19 +142,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "chat":
         try:
             return asyncio.run(run_chat(args))
-        except ValueError as exc:
+        except _CONFIG_ERRORS as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
     if args.command == "start":
         try:
             return asyncio.run(run_start(args))
-        except ValueError as exc:
+        except _CONFIG_ERRORS as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
     if args.command == "feed":
         try:
             return asyncio.run(run_feed(args))
-        except ValueError as exc:
+        except _CONFIG_ERRORS as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
     if args.command == "plugin":

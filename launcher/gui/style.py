@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from PySide6.QtGui import QColor, QFont, QPalette
 
+from launcher import __version__ as APP_VERSION
+
 APP_NAME = "慕寒忆梦 · 启动器"
-APP_VERSION = "0.4.0"
 
 # 窗口与布局刻度
 WINDOW_WIDTH = 1100

@@ -39,6 +39,8 @@ _SYSTEM_PROMPT = (
 
 # 画像允许被反思更新的字段（interactions 等运行时字段由互动链路维护，禁止覆盖）
 _ALLOWED_PROFILE_KEYS = {"nickname", "preferences", "relation"}
+# 蒸馏输入里单条记忆的字符上限
+_MAX_MEMORY_LINE_CHARS = 500
 
 
 @dataclass(frozen=True)
@@ -136,7 +138,11 @@ class ReflectionTask:
             logger.debug("反思任务：近期无记忆，跳过本轮")
             return ReflectionResult()
 
-        user_lines = "\n".join(f"[{hit.user_id or 'unknown'}] {hit.text}" for hit in recent)
+        # 单条记忆限长并压成一行：超长消息 × N 条会把蒸馏上下文撑爆，也会伪造结构行
+        user_lines = "\n".join(
+            f"[{hit.user_id or 'unknown'}] {' '.join(hit.text.split())[:_MAX_MEMORY_LINE_CHARS]}"
+            for hit in recent
+        )
         messages: list[Message] = [
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": f"近期记忆：\n{user_lines}"},

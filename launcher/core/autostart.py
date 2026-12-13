@@ -15,6 +15,10 @@ _APP_NAME = "EDreamLauncher"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
+class AutostartError(RuntimeError):
+    """写入开机自启项失败（权限不足 / 注册表不可写）。"""
+
+
 def _load_winreg() -> Any | None:
     """加载 winreg；非 Windows / 缺失时返回 None。"""
     try:
@@ -51,9 +55,14 @@ class Autostart:
         winreg = _load_winreg()
         if winreg is None:
             return
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        except OSError as exc:
+            raise AutostartError(f"无法打开注册表自启项：{exc}") from exc
         try:
             winreg.SetValueEx(key, _APP_NAME, 0, winreg.REG_SZ, self._command())
+        except OSError as exc:
+            raise AutostartError(f"无法写入注册表自启项：{exc}") from exc
         finally:
             winreg.CloseKey(key)
 

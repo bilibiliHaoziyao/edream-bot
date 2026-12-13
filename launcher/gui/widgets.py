@@ -40,6 +40,17 @@ from launcher.gui.ba import BaCheckBox, EntryCard, Motifs, SkewButton
 TOOLBAR_BUTTON_HEIGHT = 36
 
 
+def _fill_numeric(widget: QWidget, value: object) -> tuple[bool, float]:
+    """把配置值填进数值控件；返回（是否被控件范围夹紧, 控件显示值）。
+
+    QSpinBox / QDoubleSpinBox 会把越界值静默夹紧到范围内，直接读回就会把用户
+    配置改掉；调用方据此保留原值并提示。
+    """
+    widget.setValue(value)
+    shown = float(widget.value())
+    return abs(shown - float(value)) > 1e-9, shown
+
+
 class StatusCard(EntryCard):
     """控制台入口卡：服务状态 / 版本 / 端口 / WebUI 地址，右侧由主窗口放操作按钮。"""
 
@@ -64,6 +75,7 @@ class StatusCard(EntryCard):
         grid_layout.setColumnStretch(1, 1)
 
         self._values: dict[str, QLabel] = {}
+        self._shown: dict[str, str] = {}
         pairs = [
             ("服务状态", "status"),
             ("版本", "version"),
@@ -93,12 +105,21 @@ class StatusCard(EntryCard):
         layout.addWidget(grid)
         self.content_layout().addLayout(layout, 1)
 
-    def set_data(self, *, status: str, port: int, webui_address: str) -> None:
-        """更新四个展示字段；版本由 style.py 统一给出。"""
-        self._values["status"].setText(status)
-        self._values["version"].setText(style.APP_VERSION)
-        self._values["port"].setText(str(port))
-        self._values["address"].setText(webui_address)
+    def set_data(self, *, status: str, port: int, webui_address: str, version: str) -> None:
+        """更新四个展示字段；版本是核心版本（启动器版本留在关于页）。
+
+        状态每 500ms 刷新一次：只有值真的变了才 setText，否则会清掉用户选中的文本。
+        """
+        self._set_value("status", status)
+        self._set_value("version", version)
+        self._set_value("port", str(port))
+        self._set_value("address", webui_address)
+
+    def _set_value(self, key: str, text: str) -> None:
+        if self._shown.get(key) == text:
+            return
+        self._shown[key] = text
+        self._values[key].setText(text)
 
 
 class LogView(QFrame):
@@ -198,6 +219,7 @@ class MCPServerCard(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("serverCard")
+        self._timeout_clamped: tuple[float, float] | None = None  # (原值, 控件显示值)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -277,7 +299,8 @@ class MCPServerCard(QFrame):
         self._args.setPlainText("\n".join(server.args))
         self._env.setPlainText("\n".join(f"{key}={value}" for key, value in server.env.items()))
         self._url.setText(server.url)
-        self._timeout.setValue(float(server.timeout))
+        clamped, shown = _fill_numeric(self._timeout, float(server.timeout))
+        self._timeout_clamped = (float(server.timeout), shown) if clamped else None
         self._sync_transport()
 
     def server(self) -> MCPServerConfig:
@@ -291,6 +314,9 @@ class MCPServerCard(QFrame):
             if not sep or not key.strip():
                 raise ValueError(f"环境变量「{text}」格式应为 KEY=VALUE")
             env[key.strip()] = value
+        timeout = float(self._timeout.value())
+        if self._timeout_clamped is not None and timeout == self._timeout_clamped[1]:
+            timeout = self._timeout_clamped[0]  # 用户没动过：保留原值，不写回夹紧后的值
         return MCPServerConfig(
             name=self._name.text().strip(),
             enabled=self._enabled.isChecked(),
@@ -299,8 +325,12 @@ class MCPServerCard(QFrame):
             args=[line.strip() for line in self._args.toPlainText().splitlines() if line.strip()],
             env=env,
             url=self._url.text().strip(),
-            timeout=float(self._timeout.value()),
+            timeout=timeout,
         )
+
+    def clamped_timeout(self) -> float | None:
+        """超时被控件范围夹紧时返回原值（界面据此提示），否则 None。"""
+        return self._timeout_clamped[0] if self._timeout_clamped is not None else None
 
 
 class MCPServersEditor(QWidget):
@@ -357,6 +387,15 @@ class MCPServersEditor(QWidget):
             result.append(server)
         return result
 
+    def clamped_fields(self) -> list[str]:
+        """超时被控件范围夹紧（已保留原值）的服务器，界面据此提示。"""
+        result: list[str] = []
+        for index, card in enumerate(self._cards, start=1):
+            original = card.clamped_timeout()
+            if original is not None:
+                result.append(f"第 {index} 个 MCP 服务器的超时（原值 {original}）")
+        return result
+
 
 class ConfigForm(QWidget):
     """启动器配置表单：控件与分组全部由 config_editor.FIELD_SPECS 生成。
@@ -371,6 +410,7 @@ class ConfigForm(QWidget):
         self._fields: dict[str, QWidget] = {}
         self._groups: dict[str, QFrame] = {}
         self._tabs: dict[str, QPushButton] = {}
+        self._clamped: dict[str, tuple[object, float]] = {}
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -554,7 +594,8 @@ class ConfigForm(QWidget):
         return widget
 
     def load(self, view: ConfigView) -> None:
-        """把磁盘视图填入表单。"""
+        """把磁盘视图填入表单；被控件范围夹紧的数值记下来，保存时保留原值。"""
+        self._clamped.clear()
         for spec in FIELD_SPECS:
             widget = self._fields[spec.view_key]
             value = getattr(view, spec.view_key)
@@ -567,7 +608,9 @@ class ConfigForm(QWidget):
                     index = widget.findData(value)
                 widget.setCurrentIndex(index)
             elif spec.kind in ("int", "float"):
-                widget.setValue(value)
+                clamped, shown = _fill_numeric(widget, value)
+                if clamped:
+                    self._clamped[spec.view_key] = (value, shown)
             elif spec.kind == "multiline":
                 widget.setPlainText(str(value))
             else:
@@ -582,10 +625,11 @@ class ConfigForm(QWidget):
                 value: object = widget.isChecked()
             elif spec.kind == "select":
                 value = widget.currentData()
-            elif spec.kind == "int":
-                value = int(widget.value())
-            elif spec.kind == "float":
-                value = float(widget.value())
+            elif spec.kind in ("int", "float"):
+                value = widget.value()
+                entry = self._clamped.get(spec.view_key)
+                if entry is not None and float(value) == entry[1]:
+                    value = entry[0]  # 用户没动过：保留原值，不静默写回夹紧后的值
             elif spec.kind == "multiline":
                 value = widget.toPlainText()
             else:
@@ -593,3 +637,12 @@ class ConfigForm(QWidget):
             setattr(view, spec.view_key, value)
         view.mcp_servers = self._servers.servers()
         return view
+
+    def clamped_fields(self) -> list[str]:
+        """被控件范围夹紧、已保留原值的字段（保存后由界面提示用户）。"""
+        result: list[str] = []
+        for spec in FIELD_SPECS:
+            entry = self._clamped.get(spec.view_key)
+            if entry is not None:
+                result.append(f"{spec.label}（原值 {entry[0]}）")
+        return result + self._servers.clamped_fields()

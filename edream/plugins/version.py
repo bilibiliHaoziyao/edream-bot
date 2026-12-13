@@ -15,8 +15,11 @@ from dataclasses import dataclass
 from functools import total_ordering
 
 _VERSION_RE = re.compile(
-    r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+]([0-9A-Za-z.\-]+))?$"
+    r"^v?(\d{1,20})(?:\.(\d{1,20}))?(?:\.(\d{1,20}))?"
+    r"(?:-([0-9A-Za-z.\-]+))?(?:\+([0-9A-Za-z.\-]+))?$"
 )
+# 单个预发布分段的最大长度：防止 int() 撞上解释器的字符串转整数位数上限
+_MAX_PRE_PART = 64
 
 
 @total_ordering
@@ -55,26 +58,33 @@ class Version:
 
 
 def parse_version(text: str | None) -> Version | None:
-    """解析版本号；无法解析时返回 None。"""
+    """解析版本号；无法解析时返回 None（永不抛异常）。"""
     if text is None:
         return None
-    match = _VERSION_RE.match(str(text).strip())
-    if match is None:
+    try:
+        raw = str(text).strip()
+        match = _VERSION_RE.match(raw)
+        if match is None:
+            return None
+        major, minor, patch, pre, _build = match.groups()
+        return Version(
+            major=int(major),
+            minor=int(minor or 0),
+            patch=int(patch or 0),
+            pre=pre or "",  # 构建元数据（+build）不参与比较
+            raw=raw,
+        )
+    except (ValueError, TypeError, RecursionError):
         return None
-    major, minor, patch, pre = match.groups()
-    return Version(
-        major=int(major),
-        minor=int(minor or 0),
-        patch=int(patch or 0),
-        pre=(pre or "").split("+", 1)[0],  # 构建元数据不参与比较
-        raw=str(text).strip(),
-    )
 
 
 def _pre_key(part: str) -> tuple[int, int, str]:
     """预发布分段排序键：数字段 (0, 数值)，字母段 (1, 0, 文本)，数字段更小。"""
-    if part.isdigit():
-        return (0, int(part), "")
+    if part.isdigit() and len(part) <= _MAX_PRE_PART:
+        try:
+            return (0, int(part), "")
+        except ValueError:  # pragma: no cover — 长度上限已兜住
+            return (1, 0, part)
     return (1, 0, part)
 
 

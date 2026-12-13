@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：0.4.0 — 蔚蓝档案风格界面 + 平台接入热重载 + 角色卡默认人格 ✅
+## 当前状态：0.4.1 — 全仓安全与逻辑修复（WebUI 鉴权与密钥掩码、QQ 官方签名、插件沙箱、启动器核心校验）✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -157,13 +157,13 @@ tool_timeout = 60.0
 
 | 工具 | 说明 |
 |---|---|
-| `workspace_list` / `workspace_read` / `workspace_search` | 列目录、读文本、按关键词或正则搜索 |
+| `workspace_list` / `workspace_read` / `workspace_search` | 列目录、读文本、按关键词搜索（0.4.1 起不解析正则） |
 | `workspace_write` | 写入 md / txt 等文本（可追加） |
 | `doc_create_docx` / `doc_read_docx` | 生成与读取 Word 文档 |
 | `doc_create_xlsx` / `doc_read_xlsx` | 生成与读取 Excel 表格 |
 | `doc_create_pdf` / `doc_read_pdf` | 生成与读取 PDF |
 
-- **沙箱**：所有路径限制在 `agent.workspace`（默认 `~/.edream/workspace`）内，`../`、绝对路径、指向外部的软链接一律拒绝；`allow_write = false` 可切成只读
+- **沙箱**：所有路径限制在 `agent.workspace`（默认 `~/.edream/workspace`）内，`../`、绝对路径、指向外部的软链接一律拒绝（搜索也不会跟随软链接）；`allow_write = false` 可切成只读
 - **依赖**：`pip install "edream[agent]"`（python-docx / openpyxl / reportlab / pypdf），没装时工具会明确告诉你怎么装
 
 ## MCP 客户端（0.3.0，默认关闭）
@@ -217,7 +217,7 @@ WebUI 管理面板与 Windows 启动器都换成了蔚蓝档案（Blue Archive�
 
 ```bash
 pip install -e ".[dev,agent,mcp]"
-pytest -v                # 410 个单元测试
+pytest -v                # 630 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。
@@ -229,12 +229,13 @@ pytest -v                # 410 个单元测试
 | 功能 | 说明 |
 |---|---|
 | 核心包引导 | 启动器本体是空壳：首次进入从 GitHub Release 下载预打包核心（Python + edream + 全部依赖），解压到 `runtime/core` 后由它提供服务；之后在「核心」页一键检查更新 |
-| 中国用户镜像 | 内置多个 GitHub 加速前缀，下载前并发测速选最快，失败自动换下一个；镜像列表与「直连优先」可在「核心」页改写 |
+| 完整性校验（0.4.1） | 下载后先比对 GitHub 官方发布的 `edream-core-win64.zip.sha256` 再解压；校验失败自动换下一个源，取不到官方校验值时标记「未校验」并告警 |
+| 中国用户镜像 | 内置多个 GitHub 加速前缀（只接受 https），下载前并发测速选最快，失败自动换下一个；镜像列表与「直连优先」可在「核心」页改写 |
 | 启停服务 | 控制台页一键启动 / 停止 edream 服务，实时状态与日志预览 |
 | 管理面板 | 点「打开管理面板」在窗口内嵌加载 WebUI（仪表盘 / 对话 / 配置 / 插件 / 日志），非外部浏览器 |
 | 配置编辑 | 图形表单改语言模型 / 人格 / 记忆 / 情绪 / QQ / 文档助手 / MCP / 面板参数（含 MCP 服务器列表），每项带中文说明，密钥密码框不回显 |
 | 系统托盘 | 最小化到托盘、开机自启、托盘快捷启停 |
-| 环境自举 | 首次启动服务自动生成默认 `edream.toml`（位于 exe 同目录），并确保启用 WebUI |
+| 环境自举 | 首次启动服务自动生成默认 `edream.toml`（exe 同目录不可写时回退 `%LOCALAPPDATA%\EDream`），并确保启用 WebUI |
 | 关于页 | 跳转 B站主页与 GitHub 仓库，列出作者、许可证与界面素材来源（0.4.0） |
 
 实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine + QtSvg，GPL-3.0），0.4.0 起界面为蔚蓝档案风格。源码在 `launcher/`，打包规格 `launcher/launcher.spec`（空壳）与 `launcher/core.spec`（核心包），Windows 构建 workflow 为 `.github/workflows/launcher.yml`（打 tag `v*` 自动构建 `edream-launcher.exe` 与 `edream-core-win64.zip` 并附到 Release）。Linux / macOS 用户请直接使用命令行方式。

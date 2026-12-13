@@ -146,11 +146,14 @@ async def run_plugin(args: argparse.Namespace) -> int:
         if command == "install":
             source = args.source
             if source.lower().startswith(("http://", "https://")):
-                manifest, _data, _filename = await manager.inspect_url(source)
+                manifest, data, filename = await manager.inspect_url(source)
                 if not _confirm(manifest, args.yes):
                     print("已取消")
                     return 1
-                installed = await manager.install_url(source, load=False)
+                # 把预览时下载好的包传下去：确认的清单与实际安装的是同一份数据
+                installed = await manager.install_url(
+                    source, load=False, data=data, filename=filename
+                )
             else:
                 path = Path(source).expanduser()
                 if path.is_dir():
@@ -202,18 +205,20 @@ async def run_plugin(args: argparse.Namespace) -> int:
 
         if command == "update":
             result = await manager.update(
-                args.name, force=args.force, backup=not args.no_backup
+                args.name, force=args.force, backup=not args.no_backup, load=False
             )
             print(
                 f"已更新 {args.name}: {result['previous']} → {result['plugin']['version']}"
             )
             if result["backup"]:
                 print(f"旧版已备份: {result['backup']}")
+            print("重启服务（或在 WebUI 插件页点「重载」）后生效。")
             return 0
 
         if command == "rollback":
-            result = await manager.rollback(args.name, args.version)
+            result = await manager.rollback(args.name, args.version, load=False)
             print(f"已回滚 {args.name} 到 {result['restored']}（当前 {result['plugin']['version']}）")
+            print("重启服务（或在 WebUI 插件页点「重载」）后生效。")
             return 0
 
         if command == "new":

@@ -35,26 +35,32 @@ jobs:
         with:
           script: |
             const perPage = 100;
-            let page = 1, deleted = 0;
+            let deleted = 0;
             for (;;) {
+              // 始终查第 1 页：删掉一批后，后面的记录会前移补位，
+              // 翻页会把前移过来的那批永久跳过。
               const { data } = await github.rest.actions.listWorkflowRunsForRepo({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 status: 'failure',
                 per_page: perPage,
-                page,
+                page: 1,
               });
+              if (data.workflow_runs.length === 0) break;
               // 清全仓（含 Launcher Build 等其他工作流），不再只清本工作流
               for (const run of data.workflow_runs) {
-                await github.rest.actions.deleteWorkflowRun({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  run_id: run.id,
-                });
-                deleted++;
+                try {
+                  await github.rest.actions.deleteWorkflowRun({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    run_id: run.id,
+                  });
+                  deleted++;
+                } catch (error) {
+                  core.warning(`删除失败记录 ${run.id} 出错：${error.message}`);
+                }
               }
               if (data.workflow_runs.length < perPage) break;
-              page++;
             }
             core.info(`已清理 ${deleted} 条失败工作流记录`);
 

@@ -1,6 +1,8 @@
 """视频投喂插件（M2）：B 站解析、打分、去重、频率控制与失败降级。"""
 
+import asyncio
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -240,4 +242,26 @@ async def test_auto_check_feeds_known_users(tmp_path):
     profiles.update("u1", {})  # 建画像
     await plugin.auto_check()
     assert sent and sent[0][0] == "u1"
+    await plugin.aclose()
+
+
+async def test_aclose_closes_dedup_store(tmp_path):
+    """去重库连接必须随插件一起释放，否则长跑会一直占着 sqlite 句柄。"""
+    plugin, profiles, dedup, client = make_plugin(tmp_path)
+    await plugin.aclose()
+    with pytest.raises(sqlite3.ProgrammingError):
+        dedup.last_push_at("u1")
+
+
+async def test_concurrent_feed_does_not_push_twice(tmp_path):
+    """「检查到期 → 投递 → 记录」整轮互斥：并发 feed 不会把同一条视频推两次。"""
+    agent, sent = make_agent(tmp_path)
+    plugin, profiles, dedup, client = make_plugin(
+        tmp_path, feed_config=FeedConfig(keywords=["天文"], max_push=2), agent=agent
+    )
+    batches = await asyncio.gather(*(plugin.feed("u1", force=True) for _ in range(3)))
+    pushed = [video.bvid for batch in batches for video in batch]
+    assert pushed
+    assert len(pushed) == len(set(pushed))
+    assert len(sent) == len(pushed)
     await plugin.aclose()

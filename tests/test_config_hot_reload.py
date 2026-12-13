@@ -22,7 +22,7 @@ def make_agent(tmp_path) -> AgentCore:
 
 def make_client_for(app) -> httpx.AsyncClient:
     transport = httpx.ASGITransport(app=app)
-    return httpx.AsyncClient(transport=transport, base_url="http://test")
+    return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:6185")
 
 
 # ---------- AppConfig.apply_runtime_patch ----------

@@ -34,6 +34,32 @@ def test_selftest_rebinds_stdout_when_none(monkeypatch, capfd):
     assert "运行模式" in out
 
 
+def test_selftest_returns_nonzero_when_data_dir_unwritable(monkeypatch, tmp_path, capsys):
+    """自检发现阻断项必须返回非 0，否则 CI 冒烟永远不会失败。"""
+    from launcher.core import paths
+
+    monkeypatch.setattr(paths, "app_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "is_writable", lambda directory: False)
+
+    assert launcher_main.main(["--selftest"]) == 1
+    assert "阻断" in capsys.readouterr().out
+
+
+def test_selftest_returns_nonzero_for_half_installed_core(monkeypatch, tmp_path, capsys):
+    from launcher.core import paths
+
+    core = tmp_path / "core"
+    core.mkdir()
+    exe = core / paths.core_exe_name()
+    exe.write_bytes(b"")  # 只有可执行文件，没有 core.json
+    monkeypatch.setattr(paths, "app_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "core_exe", lambda: exe)
+    monkeypatch.setattr(paths, "core_manifest_path", lambda: core / "core.json")
+
+    assert launcher_main.main(["--selftest"]) == 1
+    assert "核心包不完整" in capsys.readouterr().out
+
+
 def test_gui_mode_lazy_import(monkeypatch):
     """默认模式延迟导入 gui.run_gui；注入假模块即可验证，无需 PySide6。"""
     calls = []

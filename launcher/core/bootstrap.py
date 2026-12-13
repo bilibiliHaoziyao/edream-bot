@@ -1,18 +1,25 @@
-"""核心包引导：检查 / 下载 / 解压 / 切换 / 更新。
+"""核心包引导：检查 / 下载 / 校验 / 解压 / 切换 / 更新。
 
 启动器本体不含任何 edream 代码。首次进入时从 GitHub Release 拉取预打包的核心
 （``edream-core-win64.zip``：Python + edream + 全部依赖），解压到 ``runtime/core``
-后由它提供 ``edream start`` 服务。更新走同一条路：下新包 → 解到临时目录 →
-原子切换，旧目录留作 ``core.old`` 以便失败时回退。
+后由它提供 ``edream start`` 服务。更新走同一条路：下新包 → 校验 sha256 → 解到
+带 PID/随机后缀的临时目录 → 原子切换，旧目录留作 ``core.old-*`` 以便失败时回退。
+
+安全约束：sha256 校验值只从 GitHub 官方来源（API 资产列表 / github.com 直连）
+获取，绝不从镜像取——镜像正是被投毒的对象。校验值取不到时不静默放行，而是把
+安装结果标记为「未校验」，由界面显示警告。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
+import secrets
 import shutil
-import sys
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,13 +33,20 @@ logger = logging.getLogger("launcher.core")
 
 REPO = "bilibiliHaoziyao/edream-bot"
 CORE_ASSET = "edream-core-win64.zip"
-MAX_CORE_BYTES = 2 * 1024 * 1024 * 1024  # 压缩包上限 2GB，防止被恶意大文件撑爆磁盘
+CHECKSUM_ASSET = f"{CORE_ASSET}.sha256"
+MAX_CORE_BYTES = 2 * 1024 * 1024 * 1024  # 压缩包与解压后累计大小上限 2GB，防止被恶意大文件撑爆磁盘
+MAX_CORE_ENTRIES = 100_000  # 解压条目数上限，防止 zip 炸弹用海量小文件耗尽磁盘与时间
+EXTRACT_CHUNK = 1024 * 1024
 
 StatusCallback = Callable[[str], None]
 
 
 class BootstrapError(Exception):
-    """核心包下载 / 解压 / 切换失败。"""
+    """核心包下载 / 校验 / 解压 / 切换失败。"""
+
+
+class CoreTooNewError(BootstrapError):
+    """核心包要求的启动器版本比当前启动器新：拒绝切换，提示升级启动器。"""
 
 
 @dataclass(frozen=True)
@@ -55,6 +69,87 @@ def pinned_tag() -> str:
 
 def asset_url(tag: str) -> str:
     return f"https://github.com/{REPO}/releases/download/{tag}/{CORE_ASSET}"
+
+
+def checksum_url(tag: str) -> str:
+    return f"https://github.com/{REPO}/releases/download/{tag}/{CHECKSUM_ASSET}"
+
+
+def tag_version(tag: str) -> str:
+    """tag → 版本号：只去掉开头的单个 ``v``（``lstrip("v")`` 会把 ``vv1`` / ``v0.4.0-beta`` 弄坏）。"""
+    text = str(tag).strip()
+    return text[1:] if text.startswith("v") else text
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for chunk in str(version).split("."):
+        digits = "".join(char for char in chunk if char.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(EXTRACT_CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _parse_sha256(text: str) -> str:
+    """解析 ``<64 位 hex>  edream-core-win64.zip`` 形式的校验清单。
+
+    必须带文件名：release 页面 HTML 里也会出现 64 位十六进制串，只认「哈希 + 资产名」
+    这一行，避免把页面上别的摘要当成校验值。
+    """
+    for line in text.splitlines():
+        tokens = line.strip().split()
+        if len(tokens) < 2 or tokens[1].lstrip("*") != CORE_ASSET:
+            continue
+        token = tokens[0]
+        if len(token) == 64 and all(char in "0123456789abcdefABCDEF" for char in token):
+            return token.lower()
+    return ""
+
+
+def _sha256_via_api(tag: str, timeout: float) -> str:
+    """GitHub API 的 release 资产列表 → 官方资产下载地址（必须是 github.com）。"""
+    data = downloader.fetch_json(
+        f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", timeout=timeout
+    )
+    for asset in data.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("name") == CHECKSUM_ASSET:
+            url = str(asset.get("browser_download_url") or "")
+            if not url.startswith("https://github.com/"):
+                raise downloader.DownloadError(f"校验值资产地址不在 github.com：{url}")
+            return _parse_sha256(downloader.fetch_text(url, timeout=timeout))
+    return ""
+
+
+def _sha256_via_direct(tag: str, timeout: float) -> str:
+    return _parse_sha256(downloader.fetch_text(checksum_url(tag), timeout=timeout))
+
+
+def expected_sha256(tag: str, timeout: float = 10.0) -> tuple[str, str]:
+    """从 GitHub 官方来源取核心包 sha256，返回 ``(校验值, 错误原因)``。
+
+    顺序：API 资产列表 → github.com 直连资产地址。**绝不从镜像取校验值**。
+    取不到时校验值为空串，调用方必须把安装标记为「未校验」而不是静默放行。
+    """
+    errors: list[str] = []
+    for name, probe in (("api", _sha256_via_api), ("direct", _sha256_via_direct)):
+        try:
+            digest = probe(tag, timeout)
+        except downloader.DownloadError as exc:
+            errors.append(f"{name}: {exc}")
+            continue
+        if digest:
+            return digest, ""
+    return "", "；".join(errors) or f"release {tag} 没有发布 {CHECKSUM_ASSET}"
 
 
 def _latest_via_api(timeout: float) -> str:
@@ -107,29 +202,51 @@ def latest_tag(timeout: float = 8.0) -> str:
     return tag or pinned_tag()
 
 
-def _extract(zip_path: Path, target: Path) -> None:
-    """解压到目标目录；拒绝绝对路径与 ``..``，并限制总大小。"""
+def _extract(
+    zip_path: Path,
+    target: Path,
+    *,
+    cancel: downloader.CancelCallback | None = None,
+) -> None:
+    """解压到目标目录；拒绝绝对路径与 ``..``，并按**实际写入字节**与条目数限流。
+
+    不信 zip 头里的 ``file_size``（zip 炸弹可以谎报），逐块累计真实字节数。
+    """
     try:
         with zipfile.ZipFile(zip_path) as zf:
             infos = zf.infolist()
-            total = sum(info.file_size for info in infos)
-            if total > MAX_CORE_BYTES:
-                raise BootstrapError(f"核心包解压后超过 {MAX_CORE_BYTES // 1024 // 1024}MB")
+            if len(infos) > MAX_CORE_ENTRIES:
+                raise BootstrapError(f"核心包条目数超过 {MAX_CORE_ENTRIES}")
             root = target.resolve()
+            written = 0
             for info in infos:
                 name = info.filename
                 if name.startswith("/") or ".." in Path(name).parts:
                     raise BootstrapError(f"核心包含非法路径 {name!r}")
-                if not (root / name).resolve().is_relative_to(root):
+                destination = (root / name).resolve()
+                if not destination.is_relative_to(root):
                     raise BootstrapError(f"核心包含越界路径 {name!r}")
-            zf.extractall(target)
-            # zipfile 不保留可执行位；核心入口在 Linux / macOS 上需要它才能直接运行
-            for info in infos:
+                if info.is_dir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as source, open(destination, "wb") as fh:
+                    while True:
+                        if cancel is not None and cancel():
+                            raise downloader.DownloadCancelled("核心包解压已取消")
+                        chunk = source.read(EXTRACT_CHUNK)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > MAX_CORE_BYTES:
+                            raise BootstrapError(
+                                f"核心包解压后超过 {MAX_CORE_BYTES // 1024 // 1024}MB"
+                            )
+                        fh.write(chunk)
+                # zipfile 不保留可执行位；核心入口在 Linux / macOS 上需要它才能直接运行
                 mode = info.external_attr >> 16
                 if mode & 0o111:
-                    extracted = target / info.filename
-                    if extracted.is_file():
-                        extracted.chmod(mode | 0o700)
+                    destination.chmod(mode | 0o700)
     except zipfile.BadZipFile as exc:
         raise BootstrapError(f"核心包不是合法的 zip: {exc}") from exc
 
@@ -144,10 +261,58 @@ def _read_manifest(directory: Path) -> dict:
     return data
 
 
+def _check_manifest(manifest: dict, target_tag: str) -> None:
+    """清单一致性：版本必须等于目标 tag；要求的启动器版本不能比当前启动器新。"""
+    version = str(manifest.get("version") or "")
+    expected = tag_version(target_tag)
+    if version != expected:
+        raise BootstrapError(f"核心包版本 {version or '未知'} 与目标 {target_tag} 不一致")
+    required = str(manifest.get("launcher_version") or "")
+    if required and _version_tuple(required) > _version_tuple(LAUNCHER_VERSION):
+        raise CoreTooNewError(
+            f"核心包需要启动器 {required} 或更新版本（当前 {LAUNCHER_VERSION}），请升级启动器"
+        )
+
+
+def _remove_tree(path: Path) -> bool:
+    """删目录；重试仍失败就改名带时间戳挪开并返回 False，绝不静默失败。"""
+    last: OSError | None = None
+    for _ in range(2):
+        try:
+            shutil.rmtree(path)
+            return True
+        except OSError as exc:
+            last = exc
+            time.sleep(0.2)
+    logger.warning("删除 %s 失败: %s", path, last)
+    try:
+        path.replace(path.with_name(f"{path.name}.stale-{int(time.time())}"))
+    except OSError as exc:
+        logger.warning("挪开 %s 失败: %s", path, exc)
+    return False
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _install_failure(errors: list[tuple[str, Exception]]) -> Exception:
+    """汇总「已尝试过的源」；全部是下载错误时保持 DownloadError，其余归为 BootstrapError。"""
+    detail = "；".join(f"{url}（{exc}）" for url, exc in errors)
+    message = f"已尝试以下下载源均失败：{detail}" if detail else "没有可用的下载地址"
+    if errors and all(isinstance(exc, downloader.DownloadError) for _url, exc in errors):
+        return downloader.DownloadError(message)
+    return BootstrapError(message)
+
+
 class CoreManager:
     def __init__(self, settings: LauncherSettings | None = None, root: Path | None = None) -> None:
         self._root = Path(root) if root is not None else paths.runtime_dir()
         self._settings = settings or LauncherSettings.load(self._root / paths.SETTINGS_NAME)
+        self.recover()
 
     @property
     def settings(self) -> LauncherSettings:
@@ -173,8 +338,7 @@ class CoreManager:
             return ""
 
     def is_ready(self) -> bool:
-        exe = self.core_dir / ("edream.exe" if sys.platform == "win32" else "edream")
-        return exe.is_file() and (self.core_dir / paths.CORE_MANIFEST_NAME).is_file()
+        return paths.core_files_ready(self.core_dir)
 
     def status(self, *, check_remote: bool = False) -> CoreStatus:
         version = self.installed_version()
@@ -189,9 +353,31 @@ class CoreManager:
         return CoreStatus(
             installed=installed,
             version=version,
-            latest=tag.lstrip("v"),
+            latest=tag_version(tag),
             tag=tag,
         )
+
+    def recover(self) -> Path | None:
+        """启动自愈：核心目录缺失而某个 ``core.old*`` 完整时，把它改回核心目录。
+
+        切换是「旧核心挪走 → 新核心就位」两步，中途被杀会留下没有 core 的窗口；
+        下次启动必须自动回滚，否则启动器会以为核心没装、让用户重新下载。
+        """
+        if self.core_dir.exists():
+            return None
+        if not self._root.is_dir():
+            return None
+        for candidate in sorted(self._root.glob("core.old*"), key=_mtime, reverse=True):
+            if not paths.core_files_ready(candidate):
+                continue
+            try:
+                candidate.replace(self.core_dir)
+            except OSError as exc:
+                logger.warning("回滚旧核心失败: %s", exc)
+                return None
+            logger.warning("核心目录缺失，已从 %s 回滚", candidate.name)
+            return candidate
+        return None
 
     # ---------- 安装 / 更新 ----------
 
@@ -201,8 +387,13 @@ class CoreManager:
         tag: str = "",
         progress: downloader.ProgressCallback | None = None,
         report: StatusCallback | None = None,
+        cancel: downloader.CancelCallback | None = None,
     ) -> dict:
-        """下载并切换到指定 tag 的核心包；返回 ``{tag, version, url, bytes}``。"""
+        """下载并切换到指定 tag 的核心包；返回 ``{tag, version, url, bytes, verified}``。
+
+        「下载 + sha256 校验 + 解压 + 清单校验」在同一个回退循环里：任何一步失败
+        都换下一个下载源重试，全部失败才报错（并列出已尝试过的源）。
+        """
         say = report or (lambda _message: None)
         if tag:
             target_tag = tag
@@ -219,45 +410,88 @@ class CoreManager:
         )
         say("正在测速并选择下载源…")
         ranked = downloader.rank_urls(candidates)
-        archive = self._root / "core.zip"
-        say(f"正在下载核心包（{target_tag}）…")
-        used_url, size = downloader.download_with_fallback(ranked, archive, progress=progress)
 
-        staging = self._root / "core.new"
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True, exist_ok=True)
-        say("正在解压核心包…")
+        expected, checksum_error = expected_sha256(target_tag)
+        if expected:
+            say("已从 GitHub 官方来源获取 sha256 校验值")
+        else:
+            say(f"警告：取不到官方 sha256 校验值（{checksum_error}），本次安装未校验")
+
+        suffix = f"{os.getpid()}-{secrets.token_hex(4)}"
+        archive = self._root / f"core-{suffix}.zip"
+        staging = self._root / f"core.new-{suffix}"
+        errors: list[tuple[str, Exception]] = []
+        manifest: dict = {}
+        used_url = ""
+        size = 0
         try:
-            _extract(archive, staging)
-            manifest = _read_manifest(staging)
-        except BootstrapError:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+            for candidate in ranked:
+                if cancel is not None and cancel():
+                    raise downloader.DownloadCancelled("核心包安装已取消")
+                try:
+                    say(f"正在下载核心包（{target_tag}）：{candidate}")
+                    size = downloader.download(
+                        candidate,
+                        archive,
+                        progress=progress,
+                        max_bytes=MAX_CORE_BYTES,
+                        cancel=cancel,
+                    )
+                    if expected:
+                        digest = _sha256_file(archive)
+                        if digest != expected:
+                            raise BootstrapError(
+                                f"sha256 校验失败（期望 {expected[:12]}…，实际 {digest[:12]}…）"
+                            )
+                    say("正在解压核心包…")
+                    _extract(archive, staging, cancel=cancel)
+                    manifest = _read_manifest(staging)
+                    _check_manifest(manifest, target_tag)
+                except downloader.DownloadCancelled:
+                    raise
+                except CoreTooNewError:
+                    raise
+                except (downloader.DownloadError, BootstrapError, OSError) as exc:
+                    errors.append((candidate, exc))
+                    shutil.rmtree(staging, ignore_errors=True)
+                    archive.unlink(missing_ok=True)
+                    continue
+                used_url = candidate
+                break
+            else:
+                raise _install_failure(errors)
+
+            say("正在切换到新核心…")
+            previous = self._root / (
+                f"core.old-{int(time.time())}-{os.getpid()}-{secrets.token_hex(2)}"
+            )
+            had_old = self.core_dir.exists()
+            try:
+                if had_old:
+                    self.core_dir.replace(previous)
+                staging.replace(self.core_dir)
+            except OSError as exc:  # 切换失败时把旧核心放回去，绝不留空
+                if had_old and previous.exists() and not self.core_dir.exists():
+                    try:
+                        previous.replace(self.core_dir)
+                    except OSError:
+                        logger.warning("回滚旧核心失败: %s", previous)
+                raise BootstrapError(f"切换核心目录失败: {exc}") from exc
+            if had_old and not _remove_tree(previous):
+                say("旧核心目录清理失败，已挪开，不影响后续更新")
         finally:
             archive.unlink(missing_ok=True)
+            shutil.rmtree(staging, ignore_errors=True)
 
-        say("正在切换到新核心…")
-        previous = self._root / "core.old"
-        if previous.exists():
-            shutil.rmtree(previous, ignore_errors=True)
-        if self.core_dir.exists():
-            self.core_dir.replace(previous)
-        try:
-            staging.replace(self.core_dir)
-        except OSError as exc:  # 切换失败时把旧核心放回去，绝不留空
-            if previous.exists() and not self.core_dir.exists():
-                previous.replace(self.core_dir)
-            raise BootstrapError(f"切换核心目录失败: {exc}") from exc
-        shutil.rmtree(previous, ignore_errors=True)
         return {
             "tag": target_tag,
             "version": str(manifest.get("version") or ""),
             "url": used_url,
             "bytes": size,
+            "verified": bool(expected),
         }
 
     def uninstall(self) -> None:
         """删除核心目录（配置与启动器本身不动）。"""
         if self.core_dir.exists():
-            shutil.rmtree(self.core_dir, ignore_errors=True)
+            _remove_tree(self.core_dir)

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import logging
+import os
 import signal
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -29,6 +32,43 @@ from edream.plugins.feed_video import BilibiliClient, FeedDedupStore, FeedVideoP
 from edream.webui_api import create_webui_app
 
 logger = logging.getLogger("edream.cli")
+
+# 优雅停机信号文件：启动器（Windows 上没有控制台，发不了信号）写入这个文件，
+# 核心轮询到它就走正常停机流程。
+SHUTDOWN_FILE_ENV = "EDREAM_SHUTDOWN_FILE"
+_SHUTDOWN_POLL_SECONDS = 0.5
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return host.strip().lower() in ("localhost", "localhost.localdomain")
+
+
+def webui_exposure_problem(config: AppConfig) -> str:
+    """非回环监听且没有令牌时返回原因；安全时返回空串。"""
+    if not config.webui.enabled:
+        return ""
+    if _is_loopback(config.webui.host) or config.webui.token.strip():
+        return ""
+    return (
+        f"webui.host={config.webui.host} 不是本机回环地址，但 webui.token 为空："
+        "任何人都能读写配置（含 API Key）并驱动 Agent。请先配置 webui.token，或把 host 改回 127.0.0.1"
+    )
+
+
+async def _watch_shutdown_file(path: Path, on_shutdown: Any) -> None:
+    """轮询停机信号文件；出现即触发优雅退出并删掉它。"""
+    while True:
+        await asyncio.sleep(_SHUTDOWN_POLL_SECONDS)
+        try:
+            if path.exists():
+                path.unlink(missing_ok=True)
+                on_shutdown()
+                return
+        except OSError:
+            logger.warning("停机信号文件不可访问: %s", path)
 
 
 def build_adapters(config: AppConfig, agent: AgentCore) -> list[QQAdapter]:
@@ -77,6 +117,9 @@ async def run_start(args: argparse.Namespace) -> int:
     await manager.load_all()
 
     # 工具来源：插件工具 + Agent 内置工具（默认关闭）+ MCP 工具（默认关闭）
+    # 插件管理器要先挂给 AgentCore：指令与 message/reply 钩子由心跳路径驱动，
+    # 只挂工具路由的话 /指令 与钩子在真实运行里完全不会执行。
+    agent.attach_plugin_manager(manager)
     tool_sources: list[Any] = [manager]
     agent_toolset: AgentToolset | None = None
     if config.agent.enabled:
@@ -93,7 +136,11 @@ async def run_start(args: argparse.Namespace) -> int:
 
     webui_server: uvicorn.Server | None = None
     webui_task: asyncio.Task[None] | None = None
-    if config.webui.enabled:
+    exposure_problem = webui_exposure_problem(config)
+    if exposure_problem:
+        print(f"WebUI: 已拒绝启动 —— {exposure_problem}", flush=True)
+        logger.error("WebUI 已拒绝启动: %s", exposure_problem)
+    elif config.webui.enabled:
         webui_app = create_webui_app(
             agent,
             config,
@@ -147,7 +194,7 @@ async def run_start(args: argparse.Namespace) -> int:
             )
     else:
         print("MCP: 未启用（在 edream.toml 的 [mcp] 中设置 enabled = true）")
-    if config.webui.enabled:
+    if webui_server is not None:
         print(f"WebUI: http://{config.webui.host}:{config.webui.port}/webui（API 挂在 /api）")
 
     stop_event = asyncio.Event()
@@ -164,19 +211,28 @@ async def run_start(args: argparse.Namespace) -> int:
             except NotImplementedError:
                 pass
 
-    await agent.start()
-    await supervisor.start_all()
-    await manager.start()
-    if webui_server is not None:
-        webui_task = asyncio.create_task(webui_server.serve())
+    shutdown_file = os.environ.get(SHUTDOWN_FILE_ENV, "").strip()
+    watcher_task: asyncio.Task[None] | None = None
+    if shutdown_file:
+        watcher_task = asyncio.create_task(
+            _watch_shutdown_file(Path(shutdown_file), request_shutdown)
+        )
 
     exit_code = 0
     try:
+        # 启动阶段也放进 try：中途失败同样要走到 finally 清理已拉起的组件
+        await agent.start()
+        await supervisor.start_all()
+        await manager.start()
+        if webui_server is not None:
+            webui_task = asyncio.create_task(webui_server.serve())
         await stop_event.wait()
         print("\n正在关闭忆梦...")
     except KeyboardInterrupt:
         print("\n正在关闭忆梦...")
     finally:
+        if watcher_task is not None:
+            watcher_task.cancel()
         if webui_server is not None:
             webui_server.should_exit = True
         if webui_task is not None:
@@ -192,4 +248,6 @@ async def run_start(args: argparse.Namespace) -> int:
         await provider.close()
         profiles.close()
         persona_store.close()
+        if agent.memory is not None:
+            agent.memory.close()
     return exit_code

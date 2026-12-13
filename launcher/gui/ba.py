@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Callable
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -194,7 +195,7 @@ class SkewButton(_FocusVisible, QPushButton):
             if self._danger:
                 painter.strokePath(path, QPen(QColor(style.ERROR_LINE), 1.5))
 
-        if self._focus_visible:
+        if self._focus_visible and enabled:
             painter.strokePath(path, QPen(QColor(style.NAVY), 3))
 
         if enabled:
@@ -503,7 +504,7 @@ class NavItem(_FocusVisible, QPushButton):
             painter.drawRoundedRect(QRectF((width - 20) / 2, height - 7, 20, 3), 1.5, 1.5)
         painter.restore()
 
-        if self._focus_visible:
+        if self._focus_visible and self.isEnabled():
             painter.setPen(QPen(QColor(style.NAVY), 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 10, 10)
@@ -607,7 +608,7 @@ class Motifs(QWidget):
         painter.drawEllipse(QPointF(76, 10), 6, 6)
 
 
-class BaCheckBox(QCheckBox):
+class BaCheckBox(_FocusVisible, QCheckBox):
     """方形勾选框：白底 + 灰蓝描边，勾选时青色对勾（QSS 画不了对勾，自绘）。"""
 
     _SIZE = 22.0
@@ -617,6 +618,8 @@ class BaCheckBox(QCheckBox):
         super().__init__(text, parent)
         self._font = style.ui_font(style.BASE_FONT_PX, bold=True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._init_focus_visible()
 
     def sizeHint(self) -> QSize:
         text_width = QFontMetricsF(self._font).horizontalAdvance(self.text())
@@ -637,6 +640,11 @@ class BaCheckBox(QCheckBox):
         painter.setPen(QPen(QColor("#a6b0b5"), 1.5))
         painter.setBrush(QColor(style.PAPER))
         painter.drawRoundedRect(box, 3, 3)
+        if self._focus_visible and self.isEnabled():
+            # 键盘焦点框：只画在勾选框外圈，禁用态不画
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(style.NAVY), 2))
+            painter.drawRoundedRect(box.adjusted(-3, -3, 3, 3), 5, 5)
         if self.isChecked():
             ratio = self._SIZE / 64.0
             points = [
@@ -758,10 +766,26 @@ def _trim_alpha(image: QImage, padding: int) -> QImage:
     return out
 
 
+class _LogoLabel(QLabel):
+    """主标题标志标签：设备像素比变化（拖到另一块屏幕）时按新比例重绘。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("brandLogo")
+        self._render: Callable[[], None] | None = None
+
+    def event(self, event: object) -> bool:
+        if (
+            self._render is not None
+            and event.type() == QEvent.Type.DevicePixelRatioChange  # type: ignore[attr-defined]
+        ):
+            self._render()
+        return super().event(event)  # type: ignore[arg-type]
+
+
 def brand_logo_label(left: str, right: str, height: int, parent: QWidget | None = None) -> QLabel:
     """主标题标志标签：按逻辑高度缩放，高分屏下按设备像素比重新绘制。"""
-    label = QLabel(parent)
-    label.setObjectName("brandLogo")
+    label = _LogoLabel(parent)
 
     def render() -> None:
         ratio = max(1.0, math.ceil(label.devicePixelRatioF()))
@@ -772,5 +796,6 @@ def brand_logo_label(left: str, right: str, height: int, parent: QWidget | None 
         label.setPixmap(pixmap)
         label.setFixedSize(math.ceil(pixmap.width() / ratio), height)
 
+    label._render = render  # type: ignore[attr-defined]
     render()
     return label

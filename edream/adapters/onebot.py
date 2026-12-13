@@ -15,13 +15,16 @@ from typing import Any
 
 import websockets
 
-from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget
+from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget, clamp_inbound
 from edream.config import QQOneBotConfig
 from edream.core.agent import AgentCore
 
 logger = logging.getLogger("edream.adapters.onebot")
 
 _API_TIMEOUT = 10.0
+# 重连退避：失败后间隔逐次放大，连接成功后归位
+_RECONNECT_BACKOFF = 1.5
+_RECONNECT_MAX_SECONDS = 60.0
 
 
 def message_to_text(message: Any) -> str:
@@ -40,16 +43,18 @@ def message_to_text(message: Any) -> str:
 
 def parse_onebot_event(data: dict) -> ParsedInbound | None:
     """解析 OneBot v11 上报事件（message_private / message_group）。"""
-    if data.get("post_type") != "message":
+    if not isinstance(data, dict) or data.get("post_type") != "message":
         return None
     sender_id = data.get("user_id")
     if sender_id is None:
         return None
-    text = message_to_text(data.get("message", "")).strip()
+    text = clamp_inbound(message_to_text(data.get("message", "")).strip())
     if not text:
         return None
     sender = str(sender_id)
-    sender_info = data.get("sender") or {}
+    sender_info = data.get("sender")
+    if not isinstance(sender_info, dict):
+        sender_info = {}
     sender_name = str(sender_info.get("card") or sender_info.get("nickname") or "")
     message_type = data.get("message_type")
     if message_type == "private":
@@ -137,11 +142,13 @@ class OneBotAdapter(QQAdapter):
         logger.info("OneBot 接入已停止")
 
     async def _run_forever(self) -> None:
-        interval = max(self._config.reconnect_interval, 1.0)
+        base = max(self._config.reconnect_interval, 1.0)
+        interval = base
         while self._running:
             try:
                 async with self._connect_factory() as ws:
                     self._ws = ws
+                    interval = base  # 连上了就归位，下次断开从基础间隔重新退避
                     logger.info("OneBot 协议端已连接")
                     await self._recv_loop(ws)
             except asyncio.CancelledError:
@@ -152,6 +159,7 @@ class OneBotAdapter(QQAdapter):
             if self._running:
                 logger.info("将在 %.1fs 后重连 OneBot 协议端", interval)
                 await asyncio.sleep(interval)
+                interval = min(interval * _RECONNECT_BACKOFF, _RECONNECT_MAX_SECONDS)
 
     async def _recv_loop(self, ws: Any) -> None:
         while self._running:
@@ -175,7 +183,11 @@ class OneBotAdapter(QQAdapter):
         if data.get("post_type") == "meta_event":
             # 心跳 / 生命周期事件：保持连接即可，无需处理
             return
-        parsed = parse_onebot_event(data)
+        try:
+            parsed = parse_onebot_event(data)
+        except Exception:  # noqa: BLE001 — 单帧解析失败不能掀掉整条连接
+            logger.warning("OneBot 上报帧解析失败，已忽略")
+            return
         if parsed is not None:
             self.ingest(parsed)
 

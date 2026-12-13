@@ -99,6 +99,8 @@ class FeedVideoPlugin(Plugin):
         self._agent = agent
         self._platform = platform
         self._task: asyncio.Task[None] | None = None
+        # 「检查到期 → 投递 → 记录」整轮互斥：并发 feed 不会把同一条视频推两次
+        self._feed_lock = asyncio.Lock()
 
     # ---------- 兴趣与打分 ----------
 
@@ -150,35 +152,40 @@ class FeedVideoPlugin(Plugin):
 
     async def feed(self, user_id: str, force: bool = False) -> list[VideoInfo]:
         """为指定用户投喂一轮；返回本次实际送达的视频列表。"""
-        if not force and not self._due(user_id):
-            logger.info("用户 %s 未到投喂间隔，跳过", user_id)
-            return []
-        keywords = self.keywords_for(user_id)
-        if not keywords:
-            logger.info("用户 %s 无兴趣关键词，跳过投喂", user_id)
-            return []
-        candidates = await self.fetch_candidates(keywords)
-        scored = [(self.score(video, keywords), i, video) for i, video in enumerate(candidates)]
-        scored = [s for s in scored if s[0] > 0]
-        scored.sort(key=lambda s: (-s[0], s[1]))
-        picked = [
-            video
-            for _, _, video in scored
-            if not self._dedup.already_pushed(video.bvid, user_id)
-        ][: self._config.max_push]
-        delivered: list[VideoInfo] = []
-        for video in picked:
-            ok = True
-            if self._agent is not None:
-                ok = await self._agent.deliver_proactive(self._platform, user_id, self.render(video))
-            if ok:
-                self._dedup.record(video.bvid, user_id)
-                delivered.append(video)
-            else:
-                logger.warning("用户 %s 平台 %s 未注册投递通道，本条投喂丢弃", user_id, self._platform)
-        if delivered:
-            self._dedup.set_last_push(user_id, time.time())
-        return delivered
+        async with self._feed_lock:
+            if not force and not self._due(user_id):
+                logger.info("用户 %s 未到投喂间隔，跳过", user_id)
+                return []
+            keywords = self.keywords_for(user_id)
+            if not keywords:
+                logger.info("用户 %s 无兴趣关键词，跳过投喂", user_id)
+                return []
+            candidates = await self.fetch_candidates(keywords)
+            scored = [(self.score(video, keywords), i, video) for i, video in enumerate(candidates)]
+            scored = [s for s in scored if s[0] > 0]
+            scored.sort(key=lambda s: (-s[0], s[1]))
+            picked = [
+                video
+                for _, _, video in scored
+                if not self._dedup.already_pushed(video.bvid, user_id)
+            ][: self._config.max_push]
+            delivered: list[VideoInfo] = []
+            for video in picked:
+                ok = True
+                if self._agent is not None:
+                    ok = await self._agent.deliver_proactive(
+                        self._platform, user_id, self.render(video)
+                    )
+                if ok:
+                    self._dedup.record(video.bvid, user_id)
+                    delivered.append(video)
+                else:
+                    logger.warning(
+                        "用户 %s 平台 %s 未注册投递通道，本条投喂丢弃", user_id, self._platform
+                    )
+            if delivered:
+                self._dedup.set_last_push(user_id, time.time())
+            return delivered
 
     # ---------- 自动调度 ----------
 
@@ -220,5 +227,6 @@ class FeedVideoPlugin(Plugin):
         self._task = None
 
     async def aclose(self) -> None:
-        """释放底层 HTTP 连接池。"""
+        """释放底层 HTTP 连接池与去重库连接。"""
         await self._client.aclose()
+        self._dedup.close()

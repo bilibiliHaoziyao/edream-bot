@@ -35,6 +35,9 @@ _PARAGRAPHS = {
     "items": {"type": "string"},
     "description": "正文段落；以 # 或 ## 开头的段落会作为标题",
 }
+_WRITE_TOOL_NAMES = frozenset(
+    {"workspace_write", "doc_create_docx", "doc_create_xlsx", "doc_create_pdf"}
+)
 
 
 def _write_schemas() -> list[dict[str, Any]]:
@@ -100,9 +103,8 @@ def _read_schemas() -> list[dict[str, Any]]:
             "workspace_search",
             "在工作区文本文件里搜索关键词，返回命中的文件、行号与内容。",
             {
-                "query": {"type": "string", "description": "关键词或正则表达式"},
+                "query": {"type": "string", "description": "关键词（不解析正则）"},
                 "path": {"type": "string", "description": "限定目录或文件，留空为整个工作区"},
-                "regex": {"type": "boolean", "description": "query 是否按正则解析，默认 false"},
             },
             ["query"],
         ),
@@ -178,11 +180,8 @@ class AgentToolset:
         if name == "workspace_read":
             return self._workspace.read_text(path) or "（文件为空）"
         if name == "workspace_search":
-            hits = self._workspace.search(
-                str(args.get("query") or ""),
-                path or ".",
-                regex=bool(args.get("regex")),
-            )
+            # 工具层不提供正则：模型传的 regex 一律忽略，避免 ReDoS 卡死事件循环
+            hits = self._workspace.search(str(args.get("query") or ""), path or ".")
             return self._dump(hits) if hits else "（没有命中）"
         if name == "doc_read_docx":
             return documents.read_docx(self._workspace.read_bytes(path)) or "（文档为空）"
@@ -196,6 +195,8 @@ class AgentToolset:
             return documents.read_pdf(
                 self._workspace.read_bytes(path), int(args.get("max_pages") or 20)
             )
+        if name not in _WRITE_TOOL_NAMES:
+            return f"错误：未知工具 {name}"
         if not self._config.allow_write:
             return f"错误：当前配置 agent.allow_write=false，禁止调用写入工具 {name}"
         if name == "workspace_write":

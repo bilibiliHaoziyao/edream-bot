@@ -57,15 +57,19 @@ class ToolRouter:
                 continue
             if not _provides(source, call.name):
                 continue
-            timeout = float(getattr(source, "tool_timeout", DEFAULT_TOOL_TIMEOUT))
             try:
-                return await asyncio.wait_for(runner(call, event), timeout=timeout)
+                # 超时解析也算这个来源的一部分：属性缺失/类型不对不能掀掉整轮决策
+                timeout = float(getattr(source, "tool_timeout", DEFAULT_TOOL_TIMEOUT))
+                if timeout <= 0:
+                    timeout = DEFAULT_TOOL_TIMEOUT
+                result = await asyncio.wait_for(runner(call, event), timeout=timeout)
             except asyncio.TimeoutError:
                 logger.warning("工具 %s（来源 %s）超时", call.name, _source_name(source))
                 return f"工具 {call.name} 执行超时"
             except Exception as exc:  # noqa: BLE001 — 工具异常回喂模型，不中断决策
                 logger.exception("工具 %s（来源 %s）异常", call.name, _source_name(source))
                 return f"工具 {call.name} 执行失败: {exc}"
+            return "" if result is None else str(result)
         return f"工具 {call.name} 不存在或已停用"
 
 

@@ -72,11 +72,19 @@ class AdapterSupervisor:
         if build is None:
             logger.warning("未知的平台接入: %s", platform)
             return
+        adapter: QQAdapter | None = None
         try:
             adapter = build(self._config, self._agent)
             await adapter.start()
         except Exception:  # noqa: BLE001 — 单个平台起不来不影响其它平台与服务
             logger.exception("平台接入 %s 启动失败", platform)
+            # 启动失败可能已经挂了出站通道：必须摘掉，否则回复会发给一个没跑起来的接入
+            self._agent.unregister_reply_handler(platform)
+            if adapter is not None:
+                try:
+                    await adapter.stop()
+                except Exception:  # noqa: BLE001
+                    logger.exception("平台接入 %s 启动失败后的清理异常", platform)
             return
         self._running[platform] = adapter
         self._sync_list()
@@ -84,15 +92,16 @@ class AdapterSupervisor:
 
     async def _stop_one(self, platform: str) -> None:
         adapter = self._running.pop(platform, None)
-        if adapter is None:
-            return
-        try:
-            await adapter.stop()
-        except Exception:  # noqa: BLE001 — 停不掉也要把出站通道摘掉，避免回给已停的接入
-            logger.exception("平台接入 %s 停止失败", platform)
+        if adapter is not None:
+            try:
+                await adapter.stop()
+            except Exception:  # noqa: BLE001 — 停不掉也要把出站通道摘掉，避免回给已停的接入
+                logger.exception("平台接入 %s 停止失败", platform)
+        # 没有运行记录也要摘：启动失败留下的悬挂通道只有这里能清
         self._agent.unregister_reply_handler(platform)
         self._sync_list()
-        logger.info("平台接入 %s 已停止", platform)
+        if adapter is not None:
+            logger.info("平台接入 %s 已停止", platform)
 
     async def apply(self, changed: Iterable[str] | None = None) -> None:
         """按当前配置对齐；`changed` 给配置点路径时只动受影响的平台。"""

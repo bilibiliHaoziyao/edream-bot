@@ -22,17 +22,147 @@ function icon(id, cls = '') {
   return `<svg class="${cls}" aria-hidden="true"><use href="#${id}"/></svg>`;
 }
 
-async function apiFetch(path, opts = {}) {
-  let res;
+/* ---------------- 访问令牌 ---------------- */
+
+const TOKEN_STORAGE_KEY = 'edream-webui-token';
+
+function getToken() {
+  try { return sessionStorage.getItem(TOKEN_STORAGE_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setToken(value) {
   try {
-    res = await fetch(path, opts);
-  } catch (e) {
-    throw new Error('网络请求失败：无法连接到忆梦后端服务');
+    if (value) sessionStorage.setItem(TOKEN_STORAGE_KEY, value);
+    else sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch (e) { /* 隐私模式下 sessionStorage 不可用：令牌只在本次页面内有效 */ }
+}
+
+/* 启动器用 #token=xxx 打开内嵌面板：取出令牌后立刻用 replaceState 抹掉，
+   免得留在地址栏、历史记录或截图里；其余 hash 内容（路由等）原样保留。
+   令牌只走 hash，不放 query（query 会进服务端访问日志）。 */
+function absorbHashToken() {
+  const hash = location.hash;
+  if (!hash || !hash.includes('token=')) return;
+  let token = '';
+  const kept = hash.slice(1).split('#').map((segment) => {
+    const cut = segment.indexOf('?');
+    const params = new URLSearchParams(cut >= 0 ? segment.slice(cut + 1) : segment);
+    if (!params.has('token')) return segment;
+    token = (params.get('token') || '').trim();
+    params.delete('token');
+    const rest = params.toString();
+    return cut >= 0 ? `${segment.slice(0, cut)}${rest ? `?${rest}` : ''}` : rest;
+  }).filter((segment) => segment !== '');
+  if (token) setToken(token);
+  const next = kept.join('#');
+  history.replaceState(null, '', `${location.pathname}${location.search}${next ? `#${next}` : ''}`);
+}
+
+let tokenPrompting = null;
+/* 用户取消或令牌仍然无效：不再自动弹窗，刷新页面可重新输入 */
+let tokenPromptBlocked = false;
+
+function openTokenDialog() {
+  return new Promise((resolve) => {
+    const host = document.querySelector('.ba-theme') || document.body;
+    const wrap = document.createElement('div');
+    wrap.className = 'token-modal';
+    wrap.innerHTML = `<div class="ba-panel panel token-modal__box" role="dialog" aria-modal="true" aria-labelledby="token-modal-title">
+      <header class="panel-head">${icon('i-alert', 'panel-icon')}<h3 id="token-modal-title">需要访问令牌</h3></header>
+      <div class="panel-body">
+        <p class="ba-help">后端已启用访问令牌（配置项 webui.token），输入后继续。</p>
+        <input class="ba-input" type="password" id="token-modal-input" autocomplete="off" aria-label="访问令牌">
+        <div class="token-modal__actions">
+          <button type="button" class="ba-button ba-button--secondary" id="token-modal-cancel">取消</button>
+          <button type="button" class="ba-button" id="token-modal-ok">确定</button>
+        </div>
+      </div>
+    </div>`;
+    const input = $('#token-modal-input', wrap);
+    const close = (value) => {
+      document.removeEventListener('keydown', onKey, true);
+      wrap.remove();
+      resolve(value);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(''); }
+      else if (e.key === 'Enter') { e.preventDefault(); close(input.value); }
+    };
+    $('#token-modal-ok', wrap).addEventListener('click', () => close(input.value));
+    $('#token-modal-cancel', wrap).addEventListener('click', () => close(''));
+    document.addEventListener('keydown', onKey, true);
+    host.appendChild(wrap);
+    input.focus();
+  });
+}
+
+/* 并发请求同时 401 时只弹一次；取消后不再自动弹 */
+function askToken() {
+  if (tokenPromptBlocked) return Promise.resolve('');
+  if (!tokenPrompting) {
+    tokenPrompting = openTokenDialog().then((value) => {
+      tokenPrompting = null;
+      const token = String(value || '').trim();
+      if (!token) tokenPromptBlocked = true;
+      return token;
+    });
+  }
+  return tokenPrompting;
+}
+
+/* ---------------- 请求 ---------------- */
+
+const API_TIMEOUT_MS = 60000;
+
+function detailText(data) {
+  const detail = data && data.detail;
+  if (Array.isArray(detail)) {
+    /* FastAPI 422 的 detail 是数组：[{loc:[...], msg:"..."}] */
+    return detail.map((d) => {
+      if (!d || typeof d !== 'object') return String(d);
+      const loc = Array.isArray(d.loc) ? d.loc.join('.') : '';
+      return `${loc ? `${loc}：` : ''}${d.msg || JSON.stringify(d)}`;
+    }).filter(Boolean).join('；');
+  }
+  if (detail && typeof detail === 'object') return JSON.stringify(detail);
+  return detail == null ? '' : String(detail);
+}
+
+async function apiFetch(path, opts = {}) {
+  const request = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    const token = getToken();
+    const headers = Object.assign({}, opts.headers || {});
+    if (token) headers.Authorization = `Bearer ${token}`;
+    try {
+      return await fetch(path, Object.assign({}, opts, { headers, signal: controller.signal }));
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('请求超时：后端在 60 秒内没有响应');
+      throw new Error('网络请求失败：无法连接到忆梦后端服务');
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let res = await request();
+  if (res.status === 401) {
+    const token = await askToken();
+    if (token) {
+      setToken(token);
+      res = await request();
+      if (res.status === 401) tokenPromptBlocked = true;
+    }
   }
   let data = null;
   try { data = await res.json(); } catch (e) { /* 非 JSON 响应 */ }
   if (!res.ok) {
-    throw new Error((data && data.detail) || `请求失败（HTTP ${res.status}）`);
+    const message = res.status === 401
+      ? `${detailText(data) || '未授权'}（刷新页面可重新输入访问令牌）`
+      : detailText(data) || `请求失败（HTTP ${res.status}）`;
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -46,8 +176,11 @@ const sendJSON = (method, path, body) => apiFetch(path, {
 
 /* ---------------- Toast ---------------- */
 
+const MAX_TOASTS = 4;
+
 function toast(msg, kind = 'success') {
   const host = $('#toast-host');
+  while (host.children.length >= MAX_TOASTS) host.firstElementChild.remove();
   const div = document.createElement('div');
   div.className = `toast toast-${kind}`;
   div.setAttribute('role', 'status');
@@ -95,9 +228,13 @@ function fmtUptime(sec) {
 }
 
 function fmtTs(ts) {
+  /* 0 与空值一律视同「没有时间」。后端时间戳单位没有统一约定（秒或毫秒），
+     这里保留启发式：小于 1e12 当秒乘 1000，否则当毫秒；
+     代价是 2001 年之前的毫秒时间戳会被再乘一次 1000。 */
   if (ts == null || ts === '') return '—';
   const n = Number(ts);
-  const d = Number.isFinite(n) && String(ts).trim() !== ''
+  if (n === 0) return '—';
+  const d = Number.isFinite(n)
     ? new Date(n < 1e12 ? n * 1000 : n)
     : new Date(ts);
   if (Number.isNaN(d.getTime())) return String(ts);
@@ -152,7 +289,7 @@ function kvTable(items) {
   const body = rows.map((r) => `<tr>${keys.map((k) => {
     const v = r[k];
     const cls = k === 'ts' || k === 'time' ? 'mono' : 'wrap';
-    const text = k === 'ts' || k === 'time' ? fmtTs(v) : esc(v);
+    const text = k === 'ts' || k === 'time' ? esc(fmtTs(v)) : esc(v);
     return `<td class="${cls}">${text}</td>`;
   }).join('')}</tr>`).join('');
   return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
@@ -170,15 +307,51 @@ const ROUTES = {
 
 let activeTimers = [];
 function clearTimers() {
-  activeTimers.forEach((t) => clearInterval(t));
+  activeTimers.forEach((stop) => stop());
   activeTimers = [];
 }
 
+/* 在途保护：同一任务未返回时不重复发起，避免慢后端下乱序响应互相覆盖 */
+function once(fn) {
+  let pending = null;
+  return (...args) => {
+    if (pending) return pending;
+    pending = Promise.resolve().then(() => fn(...args)).finally(() => { pending = null; });
+    return pending;
+  };
+}
+
+/* 轮询：页面隐藏时暂停，恢复可见时立即补一次；返回停止函数 */
+function startPolling(fn, intervalMs) {
+  const tick = () => {
+    if (document.hidden) return;
+    Promise.resolve().then(fn).catch(() => { /* 轮询失败静默，保留上次数据 */ });
+  };
+  const timer = setInterval(tick, intervalMs);
+  const onVisible = () => { if (!document.hidden) tick(); };
+  document.addEventListener('visibilitychange', onVisible);
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+}
+
+/* 路由代次：慢响应回来时页面可能已切换，旧渲染不能覆盖新渲染 */
+let routeSeq = 0;
+let activeRoute = '';
+let configDirty = false;
+
 function route() {
-  clearTimers();
   const name = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('?')[0];
   const r = ROUTES[name] || ROUTES.dashboard;
   const current = ROUTES[name] ? name : 'dashboard';
+  if (configDirty && activeRoute === 'config' && current !== 'config') {
+    if (!window.confirm('配置页有未保存的修改，切换页面会丢弃它们。确定继续吗？')) {
+      history.replaceState(null, '', `#/${activeRoute}`);
+      return;
+    }
+    configDirty = false;
+  }
+  clearTimers();
+  routeSeq += 1;
+  activeRoute = current;
   $$('#nav a').forEach((a) => {
     if (a.dataset.route === current) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -188,6 +361,7 @@ function route() {
   view.innerHTML = loadingBox();
   window.scrollTo(0, 0);
   Promise.resolve(r.render(view)).catch((e) => {
+    if (view.querySelector('.state-error')) return; /* 内层已渲染错误态与重试按钮，外层不再覆盖 */
     view.innerHTML = errorState(e, () => route());
     bindRetry(view, () => route());
   });
@@ -196,7 +370,8 @@ function route() {
 /* ---------------- 视图 1：仪表盘 ---------------- */
 
 async function renderDashboard(view) {
-  const load = async () => {
+  const seq = routeSeq;
+  const load = once(async () => {
     /* 既有两端点仍为必需；M3 两端点单独兜底，失败不影响主体面板 */
     const [statusR, dashR, relR, proR] = await Promise.allSettled([
       getJSON('/api/status'),
@@ -210,19 +385,18 @@ async function renderDashboard(view) {
     const dash = dashR.value || {};
     const relations = relR.status === 'fulfilled' ? (relR.value || {}) : { __error: relR.reason };
     const proactive = proR.status === 'fulfilled' ? (proR.value || {}) : { __error: proR.reason };
+    if (seq !== routeSeq) return; /* 慢响应回来时已切到别的页面：不要覆盖新渲染 */
     view.innerHTML = dashboardHTML(status, dash, relations, proactive);
-  };
+  });
   try {
     await load();
   } catch (e) {
+    if (seq !== routeSeq) return;
     view.innerHTML = errorState(e, load);
     bindRetry(view, load);
-    throw e; /* 上层不再重复渲染，直接返回 */
+    throw e; /* 交给 route() 的兜底捕获；外层见已有错误态就不再覆盖 */
   }
-  const timer = setInterval(async () => {
-    try { await load(); } catch (e) { /* 轮询失败静默，保留上次数据 */ }
-  }, 10000);
-  activeTimers.push(timer);
+  activeTimers.push(startPolling(load, 10000));
 }
 
 /* 关系分数卡：好感 / 信任双维度 + 综合分 + 档位 */
@@ -443,10 +617,10 @@ async function renderChat(view) {
     }
   }
 
-  const bubble = (role, content, ts) => `
+  const bubble = (role, content, ts, tag) => `
     <div class="msg-row ${role === 'user' ? 'user' : 'bot'}">
       <div class="msg">${esc(content)}
-        ${ts ? `<span class="msg-meta">${esc(fmtTs(ts))}</span>` : ''}
+        ${ts || tag ? `<span class="msg-meta">${tag ? esc(tag) : ''}${tag && ts ? ' · ' : ''}${ts ? esc(fmtTs(ts)) : ''}</span>` : ''}
       </div>
     </div>`;
 
@@ -454,27 +628,26 @@ async function renderChat(view) {
     box.innerHTML = emptyBox('暂无会话记录，发送一条消息开始对话');
   };
 
-  /* 历史记录形状兜底：条目可能是 {role,content} 或 {message,reply} 成对记录 */
+  /* 历史记录形状兜底：短期会话是 {role,content}，长期记忆是 {text,type,ts} */
   function normalizeHistory(data) {
-    let items = Array.isArray(data) ? data
-      : Array.isArray(data && data.messages) ? data.messages
-      : Array.isArray(data && data.conversations) ? data.conversations
-      : Array.isArray(data && data.items) ? data.items : [];
-    const out = [];
-    for (const it of items) {
-      if (!it || typeof it !== 'object') continue;
-      const ts = it.ts || it.time || null;
-      if (it.reply != null && it.message != null) {
-        out.push({ role: 'user', content: it.message, ts });
-        out.push({ role: 'bot', content: it.reply, ts: it.reply_ts || ts });
-      } else {
-        const role = it.role || it.sender || 'user';
-        const isBot = role === 'assistant' || role === 'bot' || role === 'edream' || role === '忆梦';
-        const content = it.content || it.text || it.message || '';
-        if (content) out.push({ role: isBot ? 'bot' : 'user', content, ts });
-      }
-    }
-    return out;
+    const arr = (v) => (Array.isArray(v) ? v : []);
+    const short = Array.isArray(data) ? data
+      : arr(data && data.short_term).length ? data.short_term
+      : arr(data && data.messages).length ? data.messages
+      : arr(data && data.conversations).length ? data.conversations
+      : arr(data && data.items);
+    const long = Array.isArray(data) ? [] : arr(data && data.long_term);
+    const toMsg = (it, tag) => {
+      if (!it || typeof it !== 'object') return null;
+      const role = it.role || it.sender || 'user';
+      const isBot = role === 'assistant' || role === 'bot' || role === 'edream' || role === '忆梦';
+      const content = it.content || it.text || it.message || '';
+      if (!content) return null;
+      return { role: tag || isBot ? 'bot' : 'user', content, ts: it.ts || it.time || null, tag };
+    };
+    return short.map((it) => toMsg(it, ''))
+      .concat(long.map((it) => toMsg(it, '长期记忆')))
+      .filter(Boolean);
   }
 
   async function loadHistory() {
@@ -485,7 +658,7 @@ async function renderChat(view) {
       const data = await getJSON(`/api/conversations?user_id=${encodeURIComponent(chatUserId)}&limit=50`);
       const msgs = normalizeHistory(data);
       box.innerHTML = msgs.length
-        ? msgs.map((m) => bubble(m.role, m.content, m.ts)).join('')
+        ? msgs.map((m) => bubble(m.role, m.content, m.ts, m.tag)).join('')
         : emptyBox('暂无会话记录，发送一条消息开始对话');
     } catch (e) {
       box.innerHTML = `<div class="error-banner">${icon('i-alert')}<span>${esc(e.message)}</span></div>${emptyBox('暂无会话记录')}`;
@@ -505,7 +678,10 @@ async function renderChat(view) {
     box.appendChild(sendingEl);
     box.scrollTop = box.scrollHeight;
     const sendBtn = $('#chat-send-btn', view);
+    const historyBtn = $('#chat-history-btn', view);
     sendBtn.disabled = true;
+    /* 发送期间重绘 chat-box 会让回复气泡脱离文档，回复静默丢失 */
+    historyBtn.disabled = true;
     try {
       const resp = await sendJSON('POST', '/api/chat', { user_id: chatUserId, message: text });
       const parts = resp && Array.isArray(resp.messages) && resp.messages.length
@@ -517,6 +693,7 @@ async function renderChat(view) {
       sendingEl.outerHTML = `<div class="error-banner">${icon('i-alert')}<span>${esc(e.message)}</span></div>`;
     } finally {
       sendBtn.disabled = false;
+      historyBtn.disabled = false;
       box.scrollTop = box.scrollHeight;
       input.focus();
     }
@@ -524,7 +701,10 @@ async function renderChat(view) {
 
   $('#chat-history-btn', view).addEventListener('click', loadHistory);
   $('#chat-send-btn', view).addEventListener('click', send);
-  input.addEventListener('keydown', (e0) => { if (e0.key === 'Enter') send(); });
+  /* 中文输入法组合期按回车只是上屏候选，不发送 */
+  input.addEventListener('keydown', (e0) => {
+    if (e0.key === 'Enter' && !e0.isComposing && e0.keyCode !== 229) send();
+  });
 
   await loadHistory();
 }
@@ -535,6 +715,8 @@ async function renderChat(view) {
    是否需重启都在那里声明；这里只负责渲染与回填，字段没登记时退化为原始字段名。 */
 const CONFIG_SCHEMA_URL = 'config_schema.json';
 const configState = { section: '', query: '', showKeys: false, notice: null };
+/* 后端对 type:"secret" 字段只回掩码：原样提交即保留原值，清空即清除 */
+const SECRET_MASK = '********';
 
 function emptyConfigSchema() {
   return { sections: [], groups: {}, fields: {}, serverFields: {}, keyLabels: {} };
@@ -683,7 +865,9 @@ function controlHTML(schema, path, value, type, id) {
     return { hasId: true, html: `<textarea class="ba-input${path.endsWith('prompt') ? ' prompt' : ''}" id="${esc(id)}" ${common} data-vtype="str">${esc(value)}</textarea>` };
   }
   if (type === 'secret') {
-    return { hasId: true, html: `<input class="ba-input" type="password" id="${esc(id)}" ${common} data-vtype="str" autocomplete="off" value="${esc(value)}">` };
+    /* 已保存的密钥只回掩码：显示成占位符而不是真实值；没动过就原样提交掩码 */
+    const masked = value === SECRET_MASK;
+    return { hasId: true, html: `<input class="ba-input" type="password" id="${esc(id)}" ${common} data-vtype="str" data-secret="1"${masked ? ' data-masked="1"' : ''} autocomplete="off" value="${esc(masked ? '' : value)}"${masked ? ` placeholder="${SECRET_MASK}"` : ''}>` };
   }
   if (type === 'strlist') return { hasId: false, html: strListHTML(path, value) };
   if (type === 'servers') return { hasId: false, html: serversHTML(schema, path, value) };
@@ -780,6 +964,7 @@ function applyConfigFilter(root) {
 }
 
 function setConfigDirty(root, dirty) {
+  configDirty = dirty;
   const badge = $('#config-dirty', root);
   if (badge) badge.hidden = !dirty;
   if (dirty) {
@@ -866,6 +1051,11 @@ function collectConfig(root, schema, base) {
       if (raw === '' || !Number.isFinite(num)) { errors.push(`「${label}」需要填写数字`); return; }
       if (input.dataset.ntype === 'int' && !Number.isInteger(num)) { errors.push(`「${label}」必须是整数`); return; }
       setPath(path, num);
+      return;
+    }
+    if (input.dataset.secret) {
+      /* 没动过的掩码框原样提交掩码（后端保留原值）；改过就提交真实输入，清空即清除 */
+      setPath(path, input.dataset.masked === '1' ? SECRET_MASK : input.value);
       return;
     }
     setPath(path, input.value);
@@ -969,6 +1159,23 @@ async function renderConfig(view) {
     renumberServers(root);
     showConfigSection(root, configState.section);
     applyConfigFilter(root);
+    setConfigDirty(root, false);
+
+    const tablist = $('.config-nav-inner', root);
+    if (tablist) {
+      /* tablist 的方向键导航：左右键在分组页签之间循环切换 */
+      tablist.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        const tabs = $$('[role="tab"]', tablist);
+        const index = tabs.indexOf(document.activeElement);
+        if (!tabs.length || index < 0) return;
+        event.preventDefault();
+        const step = event.key === 'ArrowRight' ? 1 : -1;
+        const next = tabs[(index + step + tabs.length) % tabs.length];
+        next.focus();
+        showConfigSection(root, next.dataset.target);
+      });
+    }
 
     const save = async () => {
       const errorBox = $('#config-error', root);
@@ -979,18 +1186,18 @@ async function renderConfig(view) {
         return;
       }
       errorBox.innerHTML = '';
-      const btn = $('#config-save-btn', root);
-      btn.disabled = true;
+      /* 保存期间禁用整张表单：成功后要全量重渲染，期间的新编辑会被丢弃 */
+      const enabled = $$('input, select, textarea, button', root).filter((el) => !el.disabled);
+      enabled.forEach((el) => { el.disabled = true; });
       let resp;
       try {
         resp = await sendJSON('PUT', '/api/config', out);
       } catch (err) {
+        enabled.forEach((el) => { el.disabled = false; });
         errorBox.innerHTML = `<div class="inline-error">${esc(err.message)}</div>`;
         toast(`保存失败：${err.message}`, 'error');
-        btn.disabled = false;
         return;
       }
-      btn.disabled = false;
       const reloaded = (resp && resp.reloaded) || [];
       const restart = (resp && resp.restart_required) || [];
       setConfigDirty(root, false);
@@ -1007,6 +1214,7 @@ async function renderConfig(view) {
       try {
         await load();
       } catch (err) {
+        enabled.forEach((el) => { el.disabled = false; });
         toast(`配置已保存，但刷新页面失败：${err.message}`, 'warn');
       }
     };
@@ -1016,6 +1224,7 @@ async function renderConfig(view) {
       if (!target || !root.contains(target)) return;
       if (target.id === 'config-save-btn') { save(); return; }
       if (target.id === 'config-reload-btn') {
+        if (configDirty && !window.confirm('有未保存的修改，重新载入会丢弃它们。确定继续吗？')) return;
         load().catch((err) => toast(`重新载入失败：${err.message}`, 'error'));
         return;
       }
@@ -1042,6 +1251,8 @@ async function renderConfig(view) {
         applyConfigFilter(root);
         return;
       }
+      /* 动过掩码框就按真实输入提交（清空即清除），不再原样回传掩码 */
+      if (event.target.dataset && event.target.dataset.secret) event.target.dataset.masked = '0';
       setConfigDirty(root, true);
     });
 
@@ -1051,6 +1262,7 @@ async function renderConfig(view) {
         root.classList.toggle('show-keys', configState.showKeys);
         return;
       }
+      if (event.target.id === 'config-search') return; /* 搜索框失焦 / 回车不算修改 */
       if (event.target.dataset && event.target.dataset.sfield === 'transport') {
         toggleServerTransport(event.target.closest('[data-server-row]'));
       }
@@ -1103,13 +1315,19 @@ function pluginCardHTML(p) {
     </div>
     <p class="plugin-desc">${esc(p.description || '暂无描述')}</p>
     <div class="plugin-perms">${perms}</div>
-    <div class="plugin-counts">指令 ${counts.commands || 0} · 工具 ${counts.tools || 0} · 钩子 ${counts.hooks || 0} · 定时 ${counts.schedules || 0}</div>
+    <div class="plugin-counts">指令 ${esc(counts.commands || 0)} · 工具 ${esc(counts.tools || 0)} · 钩子 ${esc(counts.hooks || 0)} · 定时 ${esc(counts.schedules || 0)}</div>
     ${error}
     <div class="plugin-foot">${actions}</div>
   </article>`;
 }
 
+const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+
 function readFileAsBase64(file) {
+  /* 超过后端请求体上限的文件直接拒绝，不必先读进内存再等 413 */
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return Promise.reject(new Error(`文件超过 32MB 上限（当前 ${(file.size / 1048576).toFixed(1)}MB），请换一个小一点的文件`));
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -1157,6 +1375,14 @@ async function renderPlugins(view) {
       return { filename: file.name, content_b64: await readFileAsBase64(file) };
     };
 
+    let previewToken = '';
+    const clearPreview = () => {
+      previewToken = '';
+      preview.innerHTML = '';
+    };
+    fileInput.addEventListener('change', clearPreview);
+    urlInput.addEventListener('input', clearPreview);
+
     const showPreview = (manifest, payload) => {
       const perms = (manifest.permissions || []).length
         ? manifest.permissions.map((x) => `<span class="badge badge-off">${esc(x)}</span>`).join(' ')
@@ -1170,22 +1396,30 @@ async function renderPlugins(view) {
           <button class="ba-button ba-button--secondary ba-button--sm" id="plugin-cancel">取消</button>
         </div>
       </div>`;
-      $('#plugin-confirm', preview).addEventListener('click', async () => {
+      const confirmBtn = $('#plugin-confirm', preview);
+      confirmBtn.addEventListener('click', async () => {
+        if (confirmBtn.disabled) return; /* 连点只装一次 */
+        confirmBtn.disabled = true;
         try {
-          await sendJSON('POST', '/api/plugins/install', Object.assign({}, payload, { confirm: true }));
+          /* install_token：确认时复用预览那份字节，避免远端在两次请求之间换包 */
+          const confirmPayload = Object.assign({}, payload, { confirm: true });
+          if (previewToken) confirmPayload.install_token = previewToken;
+          await sendJSON('POST', '/api/plugins/install', confirmPayload);
           toast(`已安装 ${manifest.name}`);
           await load();
         } catch (e) {
           toast(`安装失败：${e.message}`, 'error');
+          confirmBtn.disabled = false;
         }
       });
-      $('#plugin-cancel', preview).addEventListener('click', () => { preview.innerHTML = ''; });
+      $('#plugin-cancel', preview).addEventListener('click', clearPreview);
     };
 
     $('#plugin-inspect', view).addEventListener('click', async () => {
       try {
         const payload = await currentPayload();
         const resp = await sendJSON('POST', '/api/plugins/inspect', payload);
+        previewToken = resp.install_token || '';
         showPreview(resp.manifest, payload);
       } catch (e) {
         toast(e.message, 'error');
@@ -1252,7 +1486,7 @@ async function renderLogs(view) {
 
   const body = $('#log-body', view);
 
-  async function load() {
+  const load = once(async () => {
     try {
       const logs = await getJSON('/api/logs?tail=200');
       const list = Array.isArray(logs) ? logs : [];
@@ -1271,13 +1505,13 @@ async function renderLogs(view) {
     } catch (e) {
       body.innerHTML = `<div class="error-banner">${icon('i-alert')}<span>${esc(e.message)}</span></div>${emptyBox('暂无日志')}`;
     }
-  }
+  });
 
   $('#log-refresh-btn', view).addEventListener('click', load);
   const autoBox = $('#log-auto', view);
   autoBox.addEventListener('change', () => {
     clearTimers();
-    if (autoBox.checked) activeTimers.push(setInterval(load, 10000));
+    if (autoBox.checked) activeTimers.push(startPolling(load, 10000));
   });
 
   await load();
@@ -1294,11 +1528,20 @@ async function initConnStatus() {
     text.textContent = '后端已连接';
   } catch (e) {
     dot.className = 'conn-dot conn-offline';
-    text.textContent = '后端离线';
+    /* 401 是令牌问题，不是后端离线 */
+    text.textContent = e && e.status === 401 ? '未授权：需要访问令牌' : '后端离线';
   }
 }
 
+window.addEventListener('beforeunload', (e) => {
+  if (!configDirty) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+
 window.addEventListener('hashchange', route);
+absorbHashToken();
 route();
-initConnStatus();
-setInterval(initConnStatus, 15000);
+const pollConn = once(initConnStatus);
+pollConn();
+startPolling(pollConn, 15000);

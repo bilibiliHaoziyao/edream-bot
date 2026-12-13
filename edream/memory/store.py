@@ -27,6 +27,8 @@ logger = logging.getLogger("edream.memory")
 MAX_GLOBAL_SCAN_ROWS: int = 50_000
 WARN_GLOBAL_SCAN_ROWS: int = 20_000
 DEFAULT_RECALL_WINDOW_DAYS: int = 90
+# 单条记忆的正文上限：超长文本截断后再嵌入，避免一条消息把向量化和上下文撑爆
+MAX_MEMORY_TEXT_CHARS: int = 4000
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -141,10 +143,12 @@ class LongTermMemory:
         metadata: dict | None = None,
     ) -> int:
         """写入一条长期记忆，返回记录 id。"""
-        if not text.strip():
+        if not isinstance(text, str) or not text.strip():
             raise ValueError("记忆文本不能为空")
         if not user_id:
             raise ValueError("user_id 不能为空")
+        if len(text) > MAX_MEMORY_TEXT_CHARS:
+            text = text[:MAX_MEMORY_TEXT_CHARS] + "…（内容过长，已截断）"
         prepared = _prepare_metadata(metadata, user_id)
         vector = await self._embedder.embed(text)
         cursor = self._conn.execute(
@@ -168,10 +172,19 @@ class LongTermMemory:
         """一次矩阵乘算出全部相似度，禁止逐条 embed 或逐条点积。"""
         if not rows:
             return []
+        for index, row in enumerate(rows):
+            blob = row[2]
+            if not isinstance(blob, (bytes, bytearray)) or len(blob) % 4 != 0:
+                raise ValueError(f"第 {index} 条记忆的向量数据损坏（长度不是 float32 的整数倍）")
         vectors = [np.frombuffer(blob, dtype=np.float32) for _, _, blob, _, _ in rows]
         dim = len(vectors[0])
         if dim == 0 or any(len(vec) != dim for vec in vectors):
             raise ValueError("记忆向量维度不一致，已中止本轮检索")
+        if query_vec.shape[0] != dim:
+            raise ValueError(
+                f"查询向量维度 {query_vec.shape[0]} 与记忆库维度 {dim} 不一致："
+                "换过嵌入器的话需要重建向量库"
+            )
         matrix = np.stack(vectors).astype(np.float32)
         norms = np.linalg.norm(matrix, axis=1)
         q_norm = float(np.linalg.norm(query_vec))
@@ -196,13 +209,14 @@ class LongTermMemory:
         return hits
 
     async def search(self, query: str, user_id: str, top_k: int = 3) -> list[MemoryHit]:
-        """M2 语义不变：只检索指定用户的记忆。"""
+        """M2 语义不变：只检索指定用户的记忆（带行数上限，避免把整段历史读进内存）。"""
         if not query.strip() or top_k <= 0:
             return []
         query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
         rows = self._conn.execute(
-            "SELECT text, metadata, vector, created_at, user_id FROM memories WHERE user_id = ?",
-            (user_id,),
+            "SELECT text, metadata, vector, created_at, user_id FROM memories "
+            "WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+            (user_id, MAX_GLOBAL_SCAN_ROWS),
         ).fetchall()
         return self._hits_from_rows(list(rows), query_vec)[:top_k]
 

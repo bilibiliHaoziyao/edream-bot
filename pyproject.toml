@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "edream"
-version = "0.4.0"
+version = "0.4.1"
 description = "慕寒忆梦 (EDream) — 主动式跨平台 AI 陪伴伙伴"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,7 +23,7 @@ dependencies = [
     "numpy>=1.26",
     "fastapi>=0.110",
     "uvicorn>=0.29",
-    "websockets>=13.0",
+    "websockets>=14.0",
     "cryptography>=42.0",
 ]
 

@@ -28,8 +28,18 @@ def test_from_dict_overrides():
     assert cfg.core.attention_queue_maxsize == 256
 
 
-def test_load_missing_file_returns_defaults(tmp_path: Path):
-    cfg = AppConfig.load(tmp_path / "not_exist.toml")
+def test_load_missing_explicit_file_raises(tmp_path: Path):
+    """显式路径不存在必须报错：否则拼错路径会静默用全默认配置（mock、无 adapter）跑起来。"""
+    import pytest
+
+    with pytest.raises(FileNotFoundError):
+        AppConfig.load(tmp_path / "not_exist.toml")
+
+
+def test_load_without_path_falls_back_to_defaults(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    cfg = AppConfig.load()
     assert cfg.llm.provider == "mock"
 
 

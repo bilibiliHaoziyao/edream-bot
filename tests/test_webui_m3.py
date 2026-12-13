@@ -20,7 +20,7 @@ def _make_agent(tmp_path, token=""):
 
 
 def _client(app):
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:6185")
 
 
 async def test_new_endpoints_and_legacy_key_sets(tmp_path):
@@ -34,7 +34,7 @@ async def test_new_endpoints_and_legacy_key_sets(tmp_path):
         status = (await client.get("/api/status")).json()
         dashboard = (await client.get("/api/dashboard")).json()
         assert set(status) == {
-            "version", "uptime_s", "heartbeat_interval", "queue_len", "persona_name", "adapters"
+            "service", "version", "uptime_s", "heartbeat_interval", "queue_len", "persona_name", "adapters"
         }
         assert set(dashboard) == {"attention_queue", "recent_emotions", "memory", "persona_prompt"}
 

@@ -1,27 +1,37 @@
 """WebUI API：FastAPI 路由 + 静态目录挂载（契约锁定，逐字实现）。
 
 - 所有响应 JSON；错误统一 {"detail": "..."}；CORS 不开（同源）。
-- 默认绑定 127.0.0.1；token 非空时启用 Bearer 鉴权。
+- 默认绑定 127.0.0.1；token 非空时启用 Bearer 鉴权（每次请求读当前值，改了立即生效）。
+- 请求守卫：Host 头白名单（挡 DNS rebinding）、写操作同源校验（挡 CSRF）、请求体上限。
+- 密钥字段在 GET 里回掩码，PUT 里原样回传掩码即保留原值，清空表示清除。
 - edream/webui/ 目录不存在时优雅跳过静态挂载。
 """
 
 from __future__ import annotations
 
 import base64
+import copy
 import dataclasses
+import json
 import logging
+import os
+import re
+import secrets
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from edream import __version__
 from edream.config import DEFAULT_CONFIG_FILENAME, AppConfig, dump_config_toml
 from edream.core.agent import AgentCore
+from edream.core.conversation import build_session_key
 from edream.core.relation import ScoreDelta
 from edream.emotion.engine import EmotionState
 from edream.plugins.base import Plugin
@@ -30,6 +40,45 @@ from edream.plugins.manifest import PluginError
 WEBUI_DIR = Path(__file__).resolve().parent / "webui"
 _LOG_BUFFER_SIZE = 1000
 _EMOTION_HISTORY_SIZE = 50
+# 请求体上限：插件上传走 base64，64MB 足够装下体积上限内的插件包
+MAX_BODY_BYTES = 64 * 1024 * 1024
+# GET /api/config 里密钥字段的掩码；PUT 原样回传即保留原值
+SECRET_MASK = "********"
+# 插件预览结果的缓存：确认安装时凭令牌复用同一份字节，避免「预览的包 ≠ 装上的包」
+_PREVIEW_TTL_SECONDS = 600
+_PREVIEW_CACHE_SIZE = 8
+_PLUGIN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# 单条对话消息的字符上限
+_MAX_CHAT_CHARS = 4000
+
+_SCHEMA_PATH = WEBUI_DIR / "config_schema.json"
+_FALLBACK_SECRET_FIELDS = frozenset(
+    {
+        "llm.api_key",
+        "feed.cookie",
+        "adapters.qq_official.secret",
+        "adapters.qq_official.token",
+        "adapters.qq_onebot.access_token",
+        "webui.token",
+    }
+)
+
+
+def _load_secret_fields() -> frozenset[str]:
+    """密钥字段清单以配置页说明表为准（type == secret），说明表缺失时退回内置清单。"""
+    try:
+        schema = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return _FALLBACK_SECRET_FIELDS
+    fields = schema.get("fields")
+    if not isinstance(fields, dict):
+        return _FALLBACK_SECRET_FIELDS
+    found = {path for path, spec in fields.items() if isinstance(spec, dict) and spec.get("type") == "secret"}
+    return frozenset(found) or _FALLBACK_SECRET_FIELDS
+
+
+_SECRET_FIELDS = _load_secret_fields()
 
 
 def resolve_config_path(config_path: str | Path | None) -> Path:
@@ -43,14 +92,129 @@ def resolve_config_path(config_path: str | Path | None) -> Path:
 
 
 def save_config_file(saved_config: dict[str, Any], path: Path) -> bool:
-    """把合并补丁后的完整配置落盘为 TOML；IO 失败只记日志不中断请求。"""
+    """把合并补丁后的完整配置落盘为 TOML；失败只记日志不中断请求。
+
+    配置文件里有 API Key / Cookie / 令牌，写完收紧到 0600（本机其它用户读不到）。
+    """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(dump_config_toml(saved_config), encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            logging.getLogger("edream.webui").warning("配置权限收紧失败: %s", path)
         return True
-    except OSError:
+    except Exception:  # noqa: BLE001 — 落盘失败（含 TOML 渲染失败）不能把请求打成 500
         logging.getLogger("edream.webui").warning("配置落盘失败: %s", path, exc_info=True)
         return False
+
+
+def _mask_secrets(data: dict[str, Any]) -> dict[str, Any]:
+    """返回一份把密钥字段换成掩码的副本；原值为空时保持空串。"""
+    masked = copy.deepcopy(data)
+    for path in _SECRET_FIELDS:
+        parts = path.split(".")
+        node: Any = masked
+        for part in parts[:-1]:
+            node = node.get(part) if isinstance(node, dict) else None
+            if not isinstance(node, dict):
+                break
+        if isinstance(node, dict):
+            value = node.get(parts[-1])
+            if isinstance(value, str) and value:
+                node[parts[-1]] = SECRET_MASK
+    servers = masked.get("mcp", {}).get("servers") if isinstance(masked.get("mcp"), dict) else None
+    if isinstance(servers, list):
+        for server in servers:
+            env = server.get("env") if isinstance(server, dict) else None
+            if isinstance(env, dict):
+                for key, value in list(env.items()):
+                    if isinstance(value, str) and value:
+                        env[key] = SECRET_MASK
+    return masked
+
+
+def _restore_masked(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """把补丁里仍是掩码的密钥换回当前值（用户没改）；其它值原样保留。"""
+    restored = copy.deepcopy(patch)
+    for path in _SECRET_FIELDS:
+        parts = path.split(".")
+        node: Any = restored
+        base: Any = current
+        for part in parts[:-1]:
+            node = node.get(part) if isinstance(node, dict) else None
+            base = base.get(part) if isinstance(base, dict) else None
+            if not isinstance(node, dict) or not isinstance(base, dict):
+                break
+        if isinstance(node, dict) and node.get(parts[-1]) == SECRET_MASK and isinstance(base, dict):
+            node[parts[-1]] = base.get(parts[-1], "")
+    patch_servers = (
+        restored.get("mcp", {}).get("servers") if isinstance(restored.get("mcp"), dict) else None
+    )
+    current_servers = (
+        current.get("mcp", {}).get("servers") if isinstance(current.get("mcp"), dict) else None
+    )
+    if isinstance(patch_servers, list):
+        originals = {
+            server.get("name"): server.get("env")
+            for server in (current_servers if isinstance(current_servers, list) else [])
+            if isinstance(server, dict)
+        }
+        for server in patch_servers:
+            if not isinstance(server, dict) or not isinstance(server.get("env"), dict):
+                continue
+            original_env = originals.get(server.get("name"))
+            original_env = original_env if isinstance(original_env, dict) else {}
+            for key, value in list(server["env"].items()):
+                if value != SECRET_MASK:
+                    continue
+                if key in original_env:
+                    server["env"][key] = original_env[key]
+                else:
+                    # 新服务器里的掩码值没有原值可保留，当作用户没填
+                    server["env"].pop(key, None)
+    return restored
+
+
+def _host_allowed(host_header: str, configured_host: str) -> bool:
+    """Host 头白名单：只接受 IP 字面量、localhost 与配置的监听地址。
+
+    DNS rebinding 的特征是 Host 是个域名（解析到 127.0.0.1），这里直接拒绝域名，
+    局域网用 IP 访问不受影响。
+    """
+    host = (host_header or "").strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):  # IPv6 字面量：[::1]:6185
+        closing = host.find("]")
+        if closing == -1:
+            return False
+        literal, rest = host[1:closing], host[closing + 1 :]
+        if rest and not rest.startswith(":"):
+            return False
+    else:
+        literal = host.split(":", 1)[0]
+    if literal in ("localhost", "localhost.localdomain"):
+        return True
+    try:
+        import ipaddress
+
+        ipaddress.ip_address(literal)
+        return True
+    except ValueError:
+        pass
+    return literal == configured_host.strip().lower()
+
+
+def _same_origin(source: str, host_header: str) -> bool:
+    """Origin / Referer 的主机端口必须与 Host 头一致（大小写不敏感）。"""
+    if not source:
+        return False
+    try:
+        parsed = urlparse(source)
+    except ValueError:
+        return False
+    return bool(parsed.netloc) and parsed.netloc.lower() == (host_header or "").strip().lower()
 
 
 class RingLogHandler(logging.Handler):
@@ -88,12 +252,16 @@ class RelationAdjustIn(BaseModel):
 
 
 class PluginUploadIn(BaseModel):
-    """插件安装入参：二选一（上传 base64 / 直链 URL），confirm 表示已看过权限声明。"""
+    """插件安装入参：二选一（上传 base64 / 直链 URL），confirm 表示已看过权限声明。
+
+    install_token 是预览时拿到的缓存令牌：带上它就复用预览那份字节，不再重新下载。
+    """
 
     filename: str = ""
     content_b64: str = ""
     url: str = ""
     confirm: bool = False
+    install_token: str = ""
 
 
 def _decode_upload(body: PluginUploadIn) -> tuple[str, bytes]:
@@ -106,14 +274,18 @@ def _decode_upload(body: PluginUploadIn) -> tuple[str, bytes]:
     return Path(body.filename).name, data
 
 
-def _token_dependency(token: str):
-    """构造鉴权依赖；token 为空时放行。"""
+def _token_dependency(config: AppConfig):
+    """构造鉴权依赖；token 为空时放行。每次请求读当前值，改了立即生效。"""
 
     async def check(request: Request) -> None:
+        token = config.webui.token
         if not token:
             return
         supplied = request.headers.get("authorization", "")
-        if supplied == f"Bearer {token}" or request.headers.get("x-api-token") == token:
+        bearer = supplied[7:] if supplied.startswith("Bearer ") else ""
+        if secrets.compare_digest(bearer, token) or secrets.compare_digest(
+            request.headers.get("x-api-token", ""), token
+        ):
             return
         raise HTTPException(status_code=401, detail="未授权：缺少或错误的访问 token")
 
@@ -124,6 +296,10 @@ def _emotion_record(state: EmotionState) -> dict[str, Any]:
     return {"label": state.label, "intensity": state.intensity, "ts": time.time()}
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"配置里不允许 {name}")
+
+
 def create_webui_app(
     agent: AgentCore,
     config: AppConfig,
@@ -132,35 +308,85 @@ def create_webui_app(
     config_path: str | Path | None = None,
     plugin_manager: Any | None = None,
 ) -> FastAPI:
-    """构建 WebUI API 应用。adapters 为已实例化的 adapter（读 running 状态）。"""
+    """构建 WebUI API 应用。adapters 为活列表（配置热更后原地增删，状态读它）。"""
     plugins = list(plugins or [])
-    adapters = list(adapters or [])
+    # 保留调用方给的列表引用：平台接入热更后原地增删，拷贝会让状态页永远显示未连接
+    live_adapters = adapters if adapters is not None else []
     started = time.monotonic()
     app = FastAPI(title="EDream WebUI API", docs_url=None, redoc_url=None, openapi_url=None)
-    auth = _token_dependency(config.webui.token)
+    auth = _token_dependency(config)
     log_handler = RingLogHandler()
-    logging.getLogger("edream").addHandler(log_handler)
-    if not logging.getLogger("edream").level or logging.getLogger("edream").level > logging.INFO:
-        logging.getLogger("edream").setLevel(logging.INFO)
+    edream_logger = logging.getLogger("edream")
+    edream_logger.addHandler(log_handler)
+    if not edream_logger.level or edream_logger.level > logging.INFO:
+        edream_logger.setLevel(logging.INFO)
     emotion_history: deque[dict[str, Any]] = deque(maxlen=_EMOTION_HISTORY_SIZE)
     agent.decision_engine.emotion_sink = lambda state: emotion_history.append(_emotion_record(state))
 
-    # console 平台投递通道（/api/chat 的回复经 run_once 决策返回，此处理器保证不丢）
-    # console 平台投递通道：捕获指令/钩子的直接回复，供 /api/chat 返回（否则会被丢弃）
-    console_replies: deque[str] = deque(maxlen=64)
+    # console 平台投递通道：按事件 id 收集本次 /api/chat 实际送达的回复
+    console_waiters: dict[str, list[str]] = {}
 
-    async def _console_capture(event, reply: str) -> None:
-        console_replies.append(reply)
+    async def _console_capture(event: Any, reply: str) -> None:
+        buffer = console_waiters.get(event.event_id)
+        if buffer is not None:
+            buffer.append(reply)
 
     if "console" not in getattr(agent, "_reply_handlers", {}):
         agent.register_reply_handler("console", _console_capture)
 
+    # 插件预览缓存：token -> (data, filename, 过期时间)
+    preview_cache: OrderedDict[str, tuple[bytes, str, float]] = OrderedDict()
+
+    def _cache_preview(data: bytes, filename: str) -> str:
+        token = secrets.token_urlsafe(16)
+        now = time.monotonic()
+        for key, (_d, _f, expires) in list(preview_cache.items()):
+            if expires <= now:
+                preview_cache.pop(key, None)
+        preview_cache[token] = (data, filename, now + _PREVIEW_TTL_SECONDS)
+        while len(preview_cache) > _PREVIEW_CACHE_SIZE:
+            preview_cache.popitem(last=False)
+        return token
+
+    def _take_preview(token: str) -> tuple[bytes, str] | None:
+        entry = preview_cache.pop(token, None)
+        if entry is None:
+            return None
+        data, filename, expires = entry
+        return (data, filename) if expires > time.monotonic() else None
+
+    @app.middleware("http")
+    async def guard_request(request: Request, call_next: Any) -> Any:
+        """请求守卫：Host 白名单 → 写操作同源 → 请求体上限。
+
+        配了 token 时不限制 Host：反向代理 / 域名访问靠鉴权把关（跨站页面拿不到
+        token，所有接口都是 401）；没配 token 时必须是回环 / IP / 配置的监听地址。
+        """
+        host = request.headers.get("host", "")
+        if not config.webui.token and not _host_allowed(host, config.webui.host):
+            return JSONResponse({"detail": "非法 Host 头"}, status_code=400)
+        if request.method not in _SAFE_METHODS:
+            origin = request.headers.get("origin") or request.headers.get("referer") or ""
+            if origin and not _same_origin(origin, host):
+                return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+            length = request.headers.get("content-length")
+            if length:
+                try:
+                    if int(length) > MAX_BODY_BYTES:
+                        return JSONResponse(
+                            {"detail": f"请求体超过 {MAX_BODY_BYTES // 1024 // 1024}MB 上限"},
+                            status_code=413,
+                        )
+                except ValueError:
+                    return JSONResponse({"detail": "Content-Length 非法"}, status_code=400)
+        return await call_next(request)
+
     def adapter_states() -> list[dict[str, Any]]:
-        live = {type(a).__name__: a for a in adapters}
+        live = {type(a).__name__: a for a in live_adapters}
         states: list[dict[str, Any]] = []
         for name, adapter_cfg, obj in (
             ("qq_official", config.adapters.qq_official, live.get("QQOfficialAdapter")),
-            ("qq_onebot", config.adapters.qq_onebot, live.get("QQOneBotAdapter")),
+            ("qq_onebot", config.adapters.qq_onebot, live.get("OneBotAdapter")),
         ):
             connected = False
             if obj is not None:
@@ -173,6 +399,8 @@ def create_webui_app(
     @app.get("/api/status", dependencies=[Depends(auth)])
     async def status() -> dict[str, Any]:
         return {
+            # 启动器就绪探测靠这个字段确认「6185 上跑的是自己」
+            "service": "edream",
             "version": __version__,
             "uptime_s": int(time.monotonic() - started),
             "heartbeat_interval": config.core.heartbeat_interval,
@@ -196,7 +424,8 @@ def create_webui_app(
 
     @app.get("/api/config", dependencies=[Depends(auth)])
     async def get_config() -> dict[str, Any]:
-        return dataclasses.asdict(config)
+        """全量配置；密钥字段回掩码（前端原样提交掩码即保留原值）。"""
+        return _mask_secrets(dataclasses.asdict(config))
 
     @app.put("/api/config", dependencies=[Depends(auth)])
     async def put_config(request: Request) -> dict[str, Any]:
@@ -205,15 +434,21 @@ def create_webui_app(
         契约（M4）：{"saved": bool, "reloaded": [热更字段], "restart_required": [需重启字段]}。
         GET 响应保持全量配置原样，仅 PUT 响应扩展为此结构。
         """
+        raw = await request.body()
+        if len(raw) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="请求体过大")
         try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(status_code=400, detail="请求体不是合法 JSON")
+            # parse_constant：拒绝 NaN / Infinity（Python 的 json 默认会接受，
+            # 写进配置后心跳会 sleep(inf) 永久挂起）
+            body = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"请求体不是合法 JSON: {exc}")
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="配置必须是 JSON 对象")
+        patch = _restore_masked(body, dataclasses.asdict(config))
         try:
-            result = config.apply_runtime_patch(body)
-        except (ValueError, TypeError) as exc:
+            result = config.apply_runtime_patch(patch)
+        except (ValueError, TypeError, AttributeError) as exc:
             raise HTTPException(status_code=400, detail=f"配置校验失败: {exc}")
         if result.reloaded:
             agent.sync_runtime_config(result.reloaded)
@@ -230,12 +465,22 @@ def create_webui_app(
 
     @app.get("/api/conversations", dependencies=[Depends(auth)])
     async def conversations(
-        user_id: str = Query("", description="长期记忆按用户过滤；留空返回全部"),
+        user_id: str = Query("", description="按用户过滤（短期会话与长期记忆都只给这个用户）；留空返回全部"),
         limit: int = Query(20, ge=1, le=200),
     ) -> dict[str, Any]:
-        short_term = [
-            {"role": m["role"], "content": m["content"]} for m in agent.history[-limit:]
-        ]
+        store = agent.conversation_store
+        if user_id:
+            key = build_session_key(
+                "private",
+                user_id,
+                "",
+                private_isolated=config.conversation.private_isolated,
+                compat_mode=not config.conversation.enabled,
+            )
+            recent = store.get_history(key)[-limit:]
+        else:
+            recent = agent.history[-limit:]
+        short_term = [{"role": m["role"], "content": m["content"]} for m in recent]
         long_term: list[dict[str, Any]] = []
         if agent.memory is not None:
             hits = agent.memory.recent(limit=limit, user_id=user_id or None)
@@ -271,7 +516,7 @@ def create_webui_app(
         if engine is None or agent.profiles is None:
             return {"items": []}
         items: list[dict[str, Any]] = []
-        for user_id in agent.profiles.all_user_ids()[:limit]:
+        for user_id in agent.profiles.all_user_ids(limit):
             state = engine.get(user_id)
             items.append(
                 {
@@ -334,25 +579,31 @@ def create_webui_app(
 
     @app.post("/api/chat", dependencies=[Depends(auth)])
     async def chat(body: ChatIn) -> dict[str, Any]:
-        if not body.user_id.strip():
+        """WebUI 对话：只处理这一条消息，不与心跳抢队列、不返回别的会话的回复。"""
+        user_id = body.user_id.strip()
+        message = body.message.strip()
+        if not user_id:
             raise HTTPException(status_code=400, detail="user_id 不能为空")
-        if not body.message.strip():
+        if len(user_id) > 128:
+            raise HTTPException(status_code=400, detail="user_id 过长")
+        if not message:
             raise HTTPException(status_code=400, detail="message 不能为空")
+        if len(message) > _MAX_CHAT_CHARS:
+            raise HTTPException(status_code=400, detail=f"消息超过 {_MAX_CHAT_CHARS} 字上限")
         from edream.core.events import MessageEvent
 
-        before = len(console_replies)
-        agent.submit(
-            MessageEvent(platform="console", user_id=body.user_id, content=body.message)
-        )
-        decision = await agent.run_once()
-        replied = decision is not None and decision.action == "reply"
-        reply = decision.reply if replied and decision.reply else ""
-        messages = list(decision.messages()) if replied else []
-        if not reply:
-            captured = list(console_replies)[before:]
-            reply = captured[-1] if captured else ""
-            messages = captured or ([reply] if reply else [])
-        return {"reply": reply, "messages": messages}
+        event = MessageEvent(platform="console", user_id=user_id, content=message)
+        delivered: list[str] = []
+        console_waiters[event.event_id] = delivered
+        try:
+            decision = await agent.run_for_event(event)
+        finally:
+            console_waiters.pop(event.event_id, None)
+        messages = [text for text in delivered if isinstance(text, str) and text.strip()]
+        if not messages and decision.action == "reply" and decision.reply:
+            # 出站通道被别的处理器接走时，至少把本轮决策的回复回显出来
+            messages = [text for text in decision.messages() if text and text.strip()]
+        return {"reply": "\n".join(messages), "messages": messages}
 
     @app.get("/api/plugins", dependencies=[Depends(auth)])
     async def plugins_list() -> list[dict[str, Any]]:
@@ -395,10 +646,18 @@ def create_webui_app(
         manager = _manager()
         try:
             if body.url.strip():
-                manifest, _data, filename = await manager.inspect_url(body.url.strip())
-                return {"manifest": manifest, "filename": filename}
+                manifest, data, filename = await manager.inspect_url(body.url.strip())
+                return {
+                    "manifest": manifest,
+                    "filename": filename,
+                    "install_token": _cache_preview(data, filename),
+                }
             filename, data = _decode_upload(body)
-            return {"manifest": manager.inspect_bytes(filename, data), "filename": filename}
+            return {
+                "manifest": manager.inspect_bytes(filename, data),
+                "filename": filename,
+                "install_token": _cache_preview(data, filename),
+            }
         except PluginError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -409,15 +668,32 @@ def create_webui_app(
         try:
             if body.url.strip():
                 url = body.url.strip()
+                cached = _take_preview(body.install_token) if body.install_token else None
                 if not body.confirm:
-                    manifest, _data, _name = await manager.inspect_url(url)
-                    return {"status": "confirm_required", "manifest": manifest}
-                return {"status": "installed", "plugin": await manager.install_url(url)}
+                    if cached is not None:
+                        data, filename = cached
+                        manifest = manager.inspect_bytes(filename, data)
+                    else:
+                        manifest, data, filename = await manager.inspect_url(url)
+                    return {
+                        "status": "confirm_required",
+                        "manifest": manifest,
+                        "install_token": _cache_preview(data, filename),
+                    }
+                if cached is not None:
+                    data, filename = cached
+                    plugin = await manager.install_bytes(
+                        filename, data, source_url=url
+                    )
+                else:
+                    plugin = await manager.install_url(url)
+                return {"status": "installed", "plugin": plugin}
             filename, data = _decode_upload(body)
             if not body.confirm:
                 return {
                     "status": "confirm_required",
                     "manifest": manager.inspect_bytes(filename, data),
+                    "install_token": _cache_preview(data, filename),
                 }
             return {"status": "installed", "plugin": await manager.install_bytes(filename, data)}
         except PluginError as exc:
@@ -425,6 +701,8 @@ def create_webui_app(
 
     @app.post("/api/plugins/{name}/{action}", dependencies=[Depends(auth)])
     async def plugins_action(name: str, action: str) -> dict[str, Any]:
+        if not _PLUGIN_NAME_RE.match(name):
+            raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
         manager = _manager()
         try:
             if action == "enable":

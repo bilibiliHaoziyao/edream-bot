@@ -19,7 +19,13 @@ from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
 from edream.core.events import AttentionQueue, MessageEvent
 from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef, mask_identifiers
 from edream.core.proactive import ProactiveEngine, ProactiveSession
-from edream.core.relation import RelationEngine, RelationScorer
+from edream.core.relation import (
+    RelationEngine,
+    RelationScorer,
+    RelationTier,
+    directive_of,
+    tier_rank,
+)
 from edream.core.segments import send_segments
 from edream.core.tool_router import ToolRouter
 from edream.emotion.engine import EmotionEngine, LLMEmotionFallback
@@ -140,11 +146,25 @@ class AgentCore(AgentDeliveryMixin):
         keys = set(reloaded)
         if any(key.startswith("persona.") for key in keys):
             self.set_persona_prompt(self._config.persona.prompt)
+            if self.persona_store is not None:
+                # 用户在面板里改的人格要落进人格库，否则重启会被旧的进化记录覆盖回去
+                try:
+                    self.persona_store.save(self._config.persona.prompt)
+                except Exception:  # noqa: BLE001 — 落库失败不影响本次运行
+                    logger.exception("人格落库失败，重启后可能恢复为旧人格")
         if any(key.startswith("reply.") for key in keys):
             self.decision_engine.set_reply_options(
                 segmented=self._config.reply.segmented,
                 max_segments=self._config.reply.max_segments,
             )
+        if any(key.startswith("core.") for key in keys):
+            # 工具输出上限在装配时被快照进决策引擎，热更要重新下发
+            self.decision_engine.set_tool_output_policy(
+                self._filter_tool_output, self._config.core.max_tool_output_chars
+            )
+        if any(key.startswith("conversation.") for key in keys):
+            # 已有会话的窗口在首次写入时固定，热更要按新窗口重建
+            self.conversation_store.rebind(self._config.conversation)
         adapter_keys = [key for key in keys if key.startswith("adapters.")]
         if adapter_keys and self._adapter_supervisor is not None:
             self._spawn(self._adapter_supervisor.apply(adapter_keys))
@@ -254,7 +274,11 @@ class AgentCore(AgentDeliveryMixin):
     # ---------- 决策 ----------
 
     async def run_once(self) -> Decision | None:
-        """单次心跳：兼容模式走旧广播；否则一次 drain 后按会话分组决策。"""
+        """单次心跳：兼容模式走旧广播；否则一次 drain 后按会话分组决策。
+
+        单个会话处理失败只影响它自己：异常记日志、该会话的消息放回队列，
+        其余会话照常处理（批次已经 drain 出队，不隔离就会整批静默丢失）。
+        """
         if not self._config.conversation.enabled:
             return await self._run_legacy()
         batch = self.queue.drain(limit=self._config.core.decision_batch_size)
@@ -268,11 +292,39 @@ class AgentCore(AgentDeliveryMixin):
         for event in batch:
             groups.setdefault(self._key_for(event), []).append(event)
         first: Decision | None = None
+        scored_users: set[str] = set()
         for key, events in groups.items():
-            decision = await self._run_group(key, events)
+            try:
+                decision = await self._run_group(key, events, scored_users)
+            except Exception:  # noqa: BLE001 — 单个会话失败不影响其余会话
+                logger.exception("会话 %s 本轮处理失败，消息已放回队列", key)
+                for event in events:
+                    self.queue.submit(event)
+                continue
             if first is None and decision.action != "silence":
                 first = decision
         return first or Decision(action="silence", reason="所有会话本轮沉默")
+
+    async def run_for_event(self, event: MessageEvent) -> Decision:
+        """直接处理单条事件（不进注意力队列）。
+
+        WebUI 对话用：与心跳抢队列会拿到别的会话的决策（跨会话串线），
+        自己处理这一条则结果确定。指令与钩子照常先跑。
+        """
+        key = self._key_for(event)
+        if self.proactive is not None:
+            chat_type = event.chat_type or ("group" if event.group_id else "private")
+            self.proactive.register_session(
+                ProactiveSession(key, event.platform, chat_type, event.group_id, event.user_id)
+            )
+            self.proactive.note_inbound(key, event.timestamp)
+        events = [event]
+        if self._plugins is not None:
+            remaining = await self._plugins.filter_inbound(events)
+            if not remaining:
+                return Decision(action="silence", reason="消息已由插件处理")
+            events = list(remaining)
+        return await self._run_group(key, events, set())
 
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""
@@ -308,16 +360,25 @@ class AgentCore(AgentDeliveryMixin):
             )
         if decision.action == "reply" and decision.reply and events:
             for event in events:
-                if await self._dispatch_segments(event, decision.messages()):
+                delivered = await self._dispatch_segments(event, decision.messages())
+                self._release_target(event)
+                if delivered:
                     self.conversation_store.append_pair(LEGACY_KEY, event.content, decision.reply)
-                    await self._remember_long_term(event, decision.reply)
+                    await self._remember_user_message(event)
+                    await self._remember_reply(event, decision.reply)
         return decision if events else None
 
-    async def _run_group(self, key: SessionKey, events: list[MessageEvent]) -> Decision:
+    async def _run_group(
+        self,
+        key: SessionKey,
+        events: list[MessageEvent],
+        scored_users: set[str] | None = None,
+    ) -> Decision:
         history = self.conversation_store.get_history(key)
         hits = await self._recall_grouped(events)
         others = tuple(hit for hit in hits if hit.user_id != events[0].user_id)
-        directive = self.relation_engine.directive(events[0].user_id) if self.relation_engine else ""
+        tier = self._disclosure_tier(key, events)
+        directive = directive_of(tier) if self.relation_engine else ""
         decision = await self.decision_engine.decide_batch(
             SessionDecisionInput(
                 session_key=key,
@@ -332,7 +393,6 @@ class AgentCore(AgentDeliveryMixin):
         segments = decision.messages()
         reply = decision.reply
         if others:
-            tier = self.relation_engine.get(events[0].user_id).tier if self.relation_engine else "familiar"
             ref = SourceMemoryRef(
                 recipient=RecipientRef(events[0].user_id, events[0].sender_name),
                 hits=others,
@@ -343,28 +403,53 @@ class AgentCore(AgentDeliveryMixin):
             for segment in segments:
                 sanitized = await self.privacy.sanitize(segment, ref)
                 if sanitized is None:
-                    return decision  # 整条丢弃：不发送、不写历史，但保留本轮决策结果
+                    # 整条丢弃：不发送、不写历史，返回值也不能带原文（WebUI 会直接回显）
+                    logger.info("脱敏层整条丢弃: reason=privacy_drop")
+                    return replace(
+                        decision, action="silence", reply=None, segments=(), reason="脱敏丢弃"
+                    )
                 if sanitized.strip():
                     cleaned.append(sanitized)
             if not cleaned:
-                return decision
+                return replace(
+                    decision, action="silence", reply=None, segments=(), reason="脱敏丢弃"
+                )
             segments = tuple(cleaned)
             reply = "\n".join(segments)
             decision = replace(decision, reply=reply, segments=segments)
         anchor = min(events, key=lambda event: (event.timestamp, event.event_id))
         if key.startswith("group:") and len(key.split(":")) == 2:  # 共享群会话
             self._discard_extra_targets(events, anchor)
-        if not await self._dispatch_segments(anchor, segments):
+        delivered = await self._dispatch_segments(anchor, segments)
+        self._release_target(anchor)
+        if not delivered:
             return decision  # 未送达不写记忆；决策结果仍按 M0-M2 语义返回
         self.conversation_store.append_pair(
             key, "\n".join(event.content for event in events), reply
         )
         for event in events:
             self._bump_profile(event)
-            await self._remember_long_term(event, reply)
+            await self._remember_user_message(event)
+        await self._remember_reply(anchor, reply)
         if self.relation_scorer is not None:
-            self._schedule_scoring(events, reply, history)
+            self._schedule_scoring(events, reply, history, scored_users)
         return decision
+
+    def _disclosure_tier(self, key: SessionKey, events: list[MessageEvent]) -> RelationTier:
+        """本轮披露尺度：共享群会话取所有发言者里最低的档位。
+
+        否则挚友先发言就能让同批里的陌生人拿到 bestie 级指令。
+        """
+        if self.relation_engine is None:
+            return "familiar"
+        speakers = {event.user_id for event in events}
+        shared_group = key.startswith("group:") and len(key.split(":")) == 2
+        if shared_group and len(speakers) > 1:
+            return min(
+                (self.relation_engine.get(user_id).tier for user_id in speakers),
+                key=tier_rank,
+            )
+        return self.relation_engine.get(events[0].user_id).tier
 
     def _discard_extra_targets(self, events: list[MessageEvent], anchor: MessageEvent) -> None:
         handler = self._reply_handlers.get(anchor.platform)
@@ -372,6 +457,14 @@ class AgentCore(AgentDeliveryMixin):
         discard = getattr(adapter, "discard_targets", None)
         if callable(discard):
             discard([event.event_id for event in events if event is not anchor])
+
+    def _release_target(self, event: MessageEvent) -> None:
+        """出站完成（含分段全部发完）后清掉这条事件的回复目标，避免目标表无限增长。"""
+        handler = self._reply_handlers.get(event.platform)
+        adapter = getattr(handler, "__self__", None)
+        discard = getattr(adapter, "discard_targets", None)
+        if callable(discard):
+            discard([event.event_id])
 
     async def _recall_legacy(self, pending: list[MessageEvent]) -> list[str]:
         if self.memory is None or not pending:
@@ -386,9 +479,6 @@ class AgentCore(AgentDeliveryMixin):
             logger.exception("长期记忆检索失败，本轮跳过记忆注入")
             return []
         return [hit.text for hit in hits]
-
-    async def _recall(self, pending: list[MessageEvent]) -> list[str]:
-        return await self._recall_legacy(pending)
 
     async def _recall_grouped(self, events: list[MessageEvent]) -> list[MemoryHit]:
         if self.memory is None:
@@ -412,7 +502,11 @@ class AgentCore(AgentDeliveryMixin):
         if handler is None:
             logger.warning("平台 %s 未注册回复处理器，回复被丢弃", event.platform)
             return False
-        await handler(event, reply)
+        try:
+            await handler(event, reply)
+        except Exception:  # noqa: BLE001 — 出站失败只影响这一条，不掀掉整批消息
+            logger.exception("平台 %s 出站失败，回复未送达", event.platform)
+            return False
         return True
 
     async def _dispatch_segments(self, event: MessageEvent, segments: Sequence[str]) -> bool:
@@ -433,7 +527,9 @@ class AgentCore(AgentDeliveryMixin):
         self, event: MessageEvent, reply: str, *, remember: bool = True
     ) -> bool:
         """插件指令/钩子触发的直接回复：走统一钩子与出站收口，并写入会话历史。"""
-        if not await self._dispatch_reply(event, reply):
+        delivered = await self._dispatch_reply(event, reply)
+        self._release_target(event)
+        if not delivered:
             return False
         if remember and self._config.conversation.enabled:
             self.conversation_store.append_pair(self._key_for(event), event.content, reply)

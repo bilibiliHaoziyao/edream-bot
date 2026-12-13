@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>慕寒忆梦 · 管理面板</title>
+<!-- 没有图标文件：空 data URI 让浏览器不去请求 /favicon.ico（否则控制台常驻一条 404） -->
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="ba/ba.css">
 <link rel="stylesheet" href="ba/ba-variants.css">
 <link rel="stylesheet" href="style.css">
@@ -29,7 +31,7 @@
     <header class="page-head">
       <h2 class="ba-section-title" id="view-title">仪表盘</h2>
     </header>
-    <main class="view" id="view" aria-live="polite"></main>
+    <main class="view" id="view"></main>
   </div>
 
   <!-- 主功能导航：底部图标栏，路由高亮用 aria-current="page" -->
@@ -56,7 +58,7 @@
     </a>
   </nav>
 
-  <div id="toast-host" class="toast-host" aria-live="assertive"></div>
+  <div id="toast-host" class="toast-host"></div>
 </div>
 
 <!-- 内联 SVG 图标（全站唯一图标来源，统一描边风格） -->
@@ -92,7 +94,8 @@
     }
   })();
 </script>
-<!-- 点击光效：未修改的 ba-click-fx 原版引擎（ES 模块，需 HTTP 访问） -->
+<!-- 点击光效：宿主适配器（ba/ba-effects-upstream.js，负责挂载 / 输入 / 生命周期），
+     引擎本体是 ba/vendor/ba-click-fx/ 下的原版 ba-click-fx（ES 模块，需 HTTP 访问） -->
 <script type="module" src="ba/ba-effects-upstream.js"></script>
 </body>
 </html>

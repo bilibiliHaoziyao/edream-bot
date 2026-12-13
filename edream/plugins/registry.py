@@ -5,12 +5,18 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from edream.plugins.manifest import PluginError
 
 HOOK_EVENTS = ("message", "reply", "start", "stop")
+
+# 工具名会原样进入 OpenAI 兼容接口的 tools 字段，非法名字会让整包 400、所有工具一起失效
+_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# 主程序内置工具名：插件抢注会让模型看到两个同名工具，内置逻辑还会吞掉插件的调用
+RESERVED_TOOL_NAMES = frozenset({"send_message"})
 
 
 @dataclass(frozen=True)
@@ -81,10 +87,13 @@ class PluginRegistry:
             usage=usage or f"/{key}",
             handler=handler,
         )
+        # 先整体校验再写入：别名冲突时不能留下「主指令已登记、别名没登记」的半截状态
+        conflicts = [alias for alias in entry.aliases if alias in self._commands]
+        if conflicts:
+            alias = conflicts[0]
+            raise PluginError(f"指令别名 /{alias} 已被插件 {self._commands[alias].plugin} 占用")
         self._commands[key] = entry
         for alias in entry.aliases:
-            if alias in self._commands:
-                raise PluginError(f"指令别名 /{alias} 已被插件 {self._commands[alias].plugin} 占用")
             self._commands[alias] = entry
         return entry
 
@@ -98,8 +107,12 @@ class PluginRegistry:
         parameters: dict[str, Any] | None = None,
     ) -> ToolEntry:
         key = name.strip()
-        if not key or any(ch.isspace() for ch in key):
-            raise PluginError(f"工具名 {name!r} 不合法（不能为空或含空白）")
+        if not _TOOL_NAME_RE.match(key):
+            raise PluginError(
+                f"工具名 {name!r} 不合法：只允许字母、数字、下划线、连字符，最长 64 位"
+            )
+        if key in RESERVED_TOOL_NAMES:
+            raise PluginError(f"工具名 {key} 是主程序内置工具，插件不能抢注")
         if key in self._tools:
             raise PluginError(f"工具 {key} 已被插件 {self._tools[key].plugin} 占用")
         entry = ToolEntry(
@@ -168,11 +181,13 @@ class PluginRegistry:
         body = stripped[1:]
         if not body:
             return None
-        head, _, rest = body.partition(" ")
+        # 按任意空白切分：/feed\t参数 也要能匹配上
+        parts = body.split(None, 1)
+        head = parts[0]
         entry = self._commands.get(head.lower())
         if entry is None:
             return None
-        return entry, rest.strip()
+        return entry, parts[1].strip() if len(parts) > 1 else ""
 
     def tool_schemas(self) -> list[dict[str, Any]]:
         """OpenAI function calling 格式的工具列表。"""

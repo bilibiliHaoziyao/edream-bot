@@ -6,11 +6,16 @@
 
 from __future__ import annotations
 
+import os
 import re
+import stat as stat_module
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+# search 最多扫描的文件数：避免把整个工作区的路径一次性物化
+MAX_SEARCH_FILES = 2000
 
 
 class WorkspaceError(Exception):
@@ -69,18 +74,28 @@ class Workspace:
         target = self.resolve(relative)
         if not target.is_dir():
             raise WorkspaceError(f"{self.display(target)} 不是目录")
-        entries: list[dict[str, Any]] = []
-        for item in sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name.lower())):
-            if len(entries) >= self.max_list_entries:
-                break
+        items: list[tuple[Path, os.stat_result]] = []
+        for item in target.iterdir():
             try:
-                stat = item.stat()
+                # lstat：不跟随软链接，外部文件的大小/时间不会被统计进来
+                items.append((item, item.lstat()))
             except OSError:
                 continue
+        items.sort(key=lambda pair: (not stat_module.S_ISDIR(pair[1].st_mode), pair[0].name.lower()))
+        entries: list[dict[str, Any]] = []
+        for item, stat in items:
+            if len(entries) >= self.max_list_entries:
+                break
+            if stat_module.S_ISLNK(stat.st_mode):
+                kind = "symlink"
+            elif stat_module.S_ISDIR(stat.st_mode):
+                kind = "dir"
+            else:
+                kind = "file"
             entries.append(
                 {
                     "path": self.display(item),
-                    "type": "dir" if item.is_dir() else "file",
+                    "type": kind,
                     "size": stat.st_size,
                     "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
                 }
@@ -88,7 +103,9 @@ class Workspace:
         return entries
 
     def read_bytes(self, relative: str) -> bytes:
-        target = self.resolve(relative, allow_root=False)
+        return self._read_resolved(self.resolve(relative, allow_root=False))
+
+    def _read_resolved(self, target: Path) -> bytes:
         if not target.is_file():
             raise WorkspaceError(f"{self.display(target)} 不存在")
         size = target.stat().st_size
@@ -100,7 +117,7 @@ class Workspace:
 
     def read_text(self, relative: str) -> str:
         target = self.resolve(relative, allow_root=False)
-        data = self.read_bytes(relative)
+        data = self._read_resolved(target)
         if b"\x00" in data[:4096]:
             raise WorkspaceError(
                 f"{self.display(target)} 看起来是二进制文件；"
@@ -137,27 +154,36 @@ class Workspace:
     # ---------- 搜索 ----------
 
     def search(
-        self, query: str, relative: str = ".", *, regex: bool = False, max_results: int = 50
+        self, query: str, relative: str = ".", *, max_results: int = 50
     ) -> list[dict[str, Any]]:
+        """按关键词（大小写不敏感的纯文本）搜索；不支持正则，避免 ReDoS 卡死事件循环。"""
         if not query:
             raise WorkspaceError("搜索词不能为空")
-        pattern = re.compile(query if regex else re.escape(query), re.IGNORECASE)
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
         base = self.resolve(relative)
-        files = [base] if base.is_file() else sorted(p for p in base.rglob("*") if p.is_file())
         hits: list[dict[str, Any]] = []
-        for path in files:
-            if len(hits) >= max_results:
+        scanned = 0
+        candidates = iter([base]) if base.is_file() else base.rglob("*")
+        for path in candidates:
+            if len(hits) >= max_results or scanned >= MAX_SEARCH_FILES:
                 break
             try:
-                if path.stat().st_size > self.max_file_bytes:
+                # rglob 扫出的路径不再经过 resolve：软链一律跳过，解析后的真实路径也要在根内
+                if path.is_symlink() or not path.is_file():
                     continue
-                text = path.read_text(encoding="utf-8", errors="replace")
+                resolved = path.resolve()
+                if resolved != self.root and self.root not in resolved.parents:
+                    continue
+                if resolved.stat().st_size > self.max_file_bytes:
+                    continue
+                text = resolved.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+            scanned += 1
             for number, line in enumerate(text.splitlines(), start=1):
                 if pattern.search(line):
                     hits.append(
-                        {"path": self.display(path), "line": number, "text": line.strip()[:200]}
+                        {"path": self.display(resolved), "line": number, "text": line.strip()[:200]}
                     )
                     if len(hits) >= max_results:
                         break

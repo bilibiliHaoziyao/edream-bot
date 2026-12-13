@@ -20,13 +20,6 @@ logger = logging.getLogger("edream.core")
 class AgentDeliveryMixin:
     """主动单收口、来源 metadata 归一、异步打分任务登记。"""
 
-    def _discard_extra_targets(self, events: list[MessageEvent], anchor: MessageEvent) -> None:
-        handler = self._reply_handlers.get(anchor.platform)  # type: ignore[attr-defined]
-        adapter = getattr(handler, "__self__", None)
-        discard = getattr(adapter, "discard_targets", None)
-        if callable(discard):
-            discard([event.event_id for event in events if event is not anchor])
-
     async def deliver_proactive(
         self,
         platform: str,
@@ -71,7 +64,8 @@ class AgentDeliveryMixin:
         self.conversation_store.append(  # type: ignore[attr-defined]
             key, {"role": "assistant", "content": content}
         )
-        await self._remember_long_term(event, content, memory_type="proactive")
+        # 主动消息没有用户输入，只写回复本身（用户消息是空串，写不进去）
+        await self._remember_reply(event, content, memory_type="proactive")
         if proactive is not None:
             proactive.note_delivery(key, time.time())
         return True
@@ -85,32 +79,50 @@ class AgentDeliveryMixin:
         except Exception:  # noqa: BLE001 — 只记原因，不记用户身份
             logger.warning("用户画像互动计数更新失败: reason=profile_write_error")
 
-    async def _remember_long_term(
+    async def _remember_user_message(self, event: MessageEvent) -> None:
+        """把用户这条消息写进长期记忆；来源 metadata 由 build_memory_metadata 统一生成。"""
+        memory = self.memory  # type: ignore[attr-defined]
+        if memory is None or not event.content.strip():
+            return
+        try:
+            meta = build_memory_metadata(event, "user_message")
+            await memory.add(event.content, user_id=event.user_id, metadata=meta)
+        except Exception:  # noqa: BLE001 — 只记原因，不记记忆正文或身份
+            logger.warning("长期记忆写入失败: reason=memory_write_error")
+
+    async def _remember_reply(
         self,
         event: MessageEvent,
         reply: str,
         memory_type: str = "assistant_reply",
     ) -> None:
-        """来源 metadata 统一由 build_memory_metadata 生成；失败不阻塞心跳。"""
+        """把回复写进长期记忆；同一轮回复只写一次（共享群里多人发言也只记一条）。"""
         memory = self.memory  # type: ignore[attr-defined]
-        if memory is None:
+        if memory is None or not reply.strip():
             return
         try:
-            user_meta = build_memory_metadata(event, "user_message")
-            await memory.add(event.content, user_id=event.user_id, metadata=user_meta)
-            reply_meta = build_memory_metadata(event, memory_type)
-            await memory.add(reply, user_id=event.user_id, metadata=reply_meta)
-        except Exception:  # noqa: BLE001 — 只记计数与原因，不记记忆正文或身份
+            meta = build_memory_metadata(event, memory_type)
+            await memory.add(reply, user_id=event.user_id, metadata=meta)
+        except Exception:  # noqa: BLE001 — 只记原因，不记记忆正文或身份
             logger.warning("长期记忆写入失败: reason=memory_write_error")
 
     def _schedule_scoring(
-        self, events: list[MessageEvent], reply: str, history: list[Message]
+        self,
+        events: list[MessageEvent],
+        reply: str,
+        history: list[Message],
+        scored_users: set[str] | None = None,
     ) -> None:
         scorer = self.relation_scorer  # type: ignore[attr-defined]
         engine = self.relation_engine  # type: ignore[attr-defined]
         if scorer is None or engine is None:
             return
         event = events[-1]
+        if scored_users is not None:
+            # 同一轮心跳里同一个用户只排一个打分任务：多会话并发会把限幅按任务数放大
+            if event.user_id in scored_users:
+                return
+            scored_users.add(event.user_id)
         profiles = self.profiles  # type: ignore[attr-defined]
         interactions = profiles.get(event.user_id)["interactions"] if profiles else 0
         turn = ScoreTurn(
@@ -123,8 +135,11 @@ class AgentDeliveryMixin:
         )
 
         async def score_task() -> None:
-            delta = await scorer.score(turn)
-            engine.apply(event.user_id, delta, time.time())
+            try:
+                delta = await scorer.score(turn)
+                engine.apply(event.user_id, delta, time.time())
+            except Exception:  # noqa: BLE001 — 后台任务异常不能变成「never retrieved」
+                logger.warning("关系打分任务失败: reason=score_task_error")
 
         task = asyncio.create_task(score_task())
         self._bg_tasks.add(task)  # type: ignore[attr-defined]

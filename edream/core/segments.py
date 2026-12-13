@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any, Awaitable, Callable, Iterable, Sequence
 
 from edream.core.events import MessageEvent
+
+logger = logging.getLogger("edream.core")
 
 SEND_MESSAGE_TOOL_NAME = "send_message"
 
@@ -50,6 +53,8 @@ Dispatch = Callable[[MessageEvent, str], Awaitable[bool]]
 
 def parse_send_message(arguments: dict[str, Any]) -> list[str]:
     """从 send_message 的参数里取出消息数组；不是字符串数组就返回空列表。"""
+    if not isinstance(arguments, dict):
+        return []
     raw = arguments.get("messages")
     if isinstance(raw, str):
         try:
@@ -87,10 +92,19 @@ async def send_segments(
     cap: float,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> bool:
-    """逐条调用 dispatch，段与段之间按上一段字数停顿；中途失败即停并返回 False。"""
+    """逐条调用 dispatch，段与段之间按上一段字数停顿；中途失败即停并返回 False。
+
+    出站异常（平台未连接、接口报错）在这里吞掉并返回 False，不让它冒到心跳把
+    同一批次里其它会话的消息一起带下水。
+    """
     for index, segment in enumerate(segments):
         if index:
             await sleep(segment_pause(segments[index - 1], base, cap))
-        if not await dispatch(event, segment):
+        try:
+            delivered = await dispatch(event, segment)
+        except Exception:  # noqa: BLE001 — 单段出站失败只记日志
+            logger.exception("分段回复第 %d/%d 段投递失败", index + 1, len(segments))
+            return False
+        if not delivered:
             return False
     return True

@@ -38,7 +38,7 @@ def make_manager(tmp_path: Path, agent: AgentCore) -> PluginManager:
 
 
 def make_client(app) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:6185")
 
 
 async def test_manage_list_empty_then_after_install(tmp_path):

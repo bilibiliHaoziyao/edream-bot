@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
+
+logger = logging.getLogger("edream.memory")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS user_profiles (
@@ -57,13 +60,25 @@ class UserProfileStore:
         if row is None:
             return copy.deepcopy(DEFAULT_PROFILE)
         merged = copy.deepcopy(DEFAULT_PROFILE)
-        merged.update(json.loads(row[0]))
+        try:
+            stored = json.loads(row[0])
+        except (json.JSONDecodeError, TypeError):
+            # 库文件损坏时不能让关系引擎整轮抛错：按默认画像继续，并留一条告警
+            logger.warning("用户画像解析失败，按默认画像处理: user_id=%s", user_id)
+            return merged
+        if isinstance(stored, dict):
+            merged.update(stored)
         return merged
 
     def update(self, user_id: str, patch: dict) -> dict:
-        """合并更新画像并返回更新后的完整画像。"""
+        """合并更新画像并返回更新后的完整画像（未知键丢弃并告警）。"""
+        if not isinstance(patch, dict):
+            raise ValueError("画像 patch 必须是 dict")
+        unknown = [key for key in patch if key not in DEFAULT_PROFILE]
+        if unknown:
+            logger.warning("画像更新丢弃未知字段: %s", ",".join(sorted(map(str, unknown))))
         profile = self.get(user_id)
-        profile.update(patch)
+        profile.update({key: value for key, value in patch.items() if key in DEFAULT_PROFILE})
         self._conn.execute(
             "INSERT INTO user_profiles (user_id, profile, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET profile = excluded.profile, updated_at = excluded.updated_at",
@@ -108,9 +123,18 @@ class UserProfileStore:
         self.update(user_id, profile)
         return int(profile["interactions"])
 
-    def all_user_ids(self) -> list[str]:
-        """全部已建画像的用户 id（自动投喂遍历用）。"""
-        rows = self._conn.execute("SELECT user_id FROM user_profiles ORDER BY user_id").fetchall()
+    def all_user_ids(self, limit: int | None = None) -> list[str]:
+        """全部已建画像的用户 id（自动投喂遍历用）；limit 给定时在 SQL 层截断。"""
+        if limit is not None and limit <= 0:
+            return []
+        if limit is None:
+            rows = self._conn.execute(
+                "SELECT user_id FROM user_profiles ORDER BY user_id"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT user_id FROM user_profiles ORDER BY user_id LIMIT ?", (limit,)
+            ).fetchall()
         return [str(row[0]) for row in rows]
 
     def close(self) -> None:

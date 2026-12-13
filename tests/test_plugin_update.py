@@ -7,10 +7,12 @@ import json
 import zipfile
 from pathlib import Path
 
+import httpx
 import pytest
 
 from edream.config import AppConfig
 from edream.plugins import PluginError, PluginHost, PluginManager
+from edream.plugins import manager as manager_module
 from edream.plugins.manifest import parse_manifest
 from edream.plugins.version import compare_versions, is_newer, parse_version
 
@@ -235,8 +237,152 @@ async def test_check_update_requires_source_and_rejects_name_mismatch(tmp_path):
         await manager.check_update("alpha")
 
 
-async def test_builtin_plugin_cannot_update(tmp_path):
+def test_builtin_plugin_cannot_update(tmp_path):
     manager = make_manager(tmp_path)
     manager.register_builtin({"name": "builtin_demo", "version": "1.0.0"}, lambda ctx: None)
     with pytest.raises(PluginError, match="内置插件"):
         manager.update_source("builtin_demo")
+
+
+# ---------- 版本解析边界 ----------
+
+def test_version_build_metadata_is_not_prerelease():
+    assert parse_version("1.0.0+build").is_prerelease is False
+    assert is_newer("1.0.0", "1.0.0+build") is False
+    assert parse_version("1.0.0-beta.1+build").pre == "beta.1"
+    assert is_newer("1.0.0-beta.1+build", "1.0.0-beta.1") is False
+
+
+def test_parse_version_never_raises_on_huge_numbers():
+    assert parse_version("9" * 5000) is None
+    assert parse_version("1.0.0-" + "9" * 5000) is not None
+    assert compare_versions("9" * 5000, "1.0.0") != 0
+
+
+# ---------- 预览与安装只下载一次（TOCTOU） ----------
+
+async def test_install_url_reuses_preview_data_without_second_download(tmp_path):
+    manager = make_manager(tmp_path)
+    manifest_url = "https://example.com/alpha.json"
+    package_url = "https://example.com/alpha-1.0.0.zip"
+    routes = {
+        manifest_url: (
+            "alpha.json",
+            json.dumps({"name": "alpha", "version": "1.0.0", "url": package_url}).encode(),
+        ),
+        package_url: ("alpha-1.0.0.zip", zip_package("alpha", "1.0.0")),
+    }
+    calls: list[str] = []
+
+    async def fake_download(url: str) -> tuple[str, bytes]:
+        calls.append(url)
+        if url not in routes:
+            raise PluginError(f"下载失败: {url}")
+        return routes[url]
+
+    manager._download = fake_download  # type: ignore[method-assign]
+
+    # 发布清单源：inspect_url 返回的是插件包本身（顺带修掉 .json 源无法预览的问题）
+    manifest, data, filename = await manager.inspect_url(manifest_url)
+    assert manifest["name"] == "alpha"
+    assert manifest["permissions"] == ["commands"]
+    assert filename == "alpha-1.0.0.zip"
+    assert calls == [manifest_url, package_url]
+
+    installed = await manager.install_url(
+        manifest_url, load=False, data=data, filename=filename
+    )
+    assert installed["version"] == "1.0.0"
+    assert installed["source_url"] == manifest_url
+    assert calls == [manifest_url, package_url]  # 安装阶段不再下载
+
+
+async def test_install_url_without_data_still_downloads(tmp_path):
+    manager = make_manager(tmp_path)
+    url = "https://example.com/alpha-1.0.0.zip"
+    serve(manager, {url: ("alpha-1.0.0.zip", zip_package("alpha", "1.0.0"))})
+    installed = await manager.install_url(url, load=False)
+    assert installed["version"] == "1.0.0"
+
+
+# ---------- 下载：私网拒绝 + 流式体积上限 ----------
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1/evil.zip",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/x.zip",
+        "http://192.168.1.1/x.zip",
+        "http://172.16.0.1/x.zip",
+        "http://[::1]/x.zip",
+        "http://0.0.0.0/x.zip",
+    ],
+)
+async def test_download_rejects_private_and_loopback_addresses(tmp_path, url):
+    manager = make_manager(tmp_path)
+    with pytest.raises(PluginError, match="内网/回环"):
+        await manager._download(url)
+
+
+def _patch_client(monkeypatch, handler) -> None:
+    real = httpx.AsyncClient
+
+    def factory(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(manager_module.httpx, "AsyncClient", factory)
+
+
+async def test_download_rejects_redirect_to_private_address(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302, headers={"location": "http://169.254.169.254/latest/meta-data/"}
+        )
+
+    _patch_client(monkeypatch, handler)
+    with pytest.raises(PluginError, match="内网/回环"):
+        await manager._download("https://93.184.216.34/redirect.zip")
+
+
+async def test_download_aborts_when_stream_exceeds_limit(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    monkeypatch.setattr(manager_module, "MAX_DOWNLOAD_BYTES", 1024)
+    _patch_client(monkeypatch, lambda request: httpx.Response(200, content=b"x" * 8192))
+    with pytest.raises(PluginError, match="上限"):
+        await manager._download("https://93.184.216.34/big.zip")
+
+
+async def test_download_follows_public_redirect(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    payload = zip_package("alpha", "1.0.0")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start.zip":
+            return httpx.Response(302, headers={"location": "https://93.184.216.35/final.zip"})
+        return httpx.Response(200, content=payload)
+
+    _patch_client(monkeypatch, handler)
+    filename, data = await manager._download("https://93.184.216.34/start.zip")
+    assert data == payload
+    assert filename == "start.zip"
+
+
+# ---------- 备份排序与回滚前置条件 ----------
+
+def test_backups_prefer_release_over_prerelease(tmp_path):
+    manager = make_manager(tmp_path)
+    base = manager.plugins_dir / ".backup" / "alpha"
+    for version in ("1.0.0", "1.0.0-beta", "0.9.0"):
+        (base / version).mkdir(parents=True)
+    assert manager.backups("alpha") == ["1.0.0", "1.0.0-beta", "0.9.0"]
+
+
+async def test_rollback_requires_installed_plugin(tmp_path):
+    manager = make_manager(tmp_path)
+    with pytest.raises(PluginError, match="未安装"):
+        await manager.rollback("ghost")
+

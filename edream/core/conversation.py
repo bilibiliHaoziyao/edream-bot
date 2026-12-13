@@ -112,6 +112,16 @@ class ConversationStore:
     def bind_config(self, config: ConversationConfig) -> None:
         self._config = config
 
+    def rebind(self, config: ConversationConfig) -> None:
+        """热更会话配置：按新窗口重建已有会话的 deque，保留最近的消息。"""
+        self._config = config
+        for key, session in list(self._sessions.items()):
+            window = self.window_for(key)
+            if session.maxlen == window:
+                continue
+            kept = list(session)[-window:]
+            self._sessions[key] = deque(kept, maxlen=window)
+
     def window_for(self, key: SessionKey) -> int:
         return resolve_session_window(self._config, self._default_window, key)
 

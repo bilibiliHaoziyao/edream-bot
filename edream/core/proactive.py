@@ -172,6 +172,14 @@ class ProactiveEngine:
         record.last_proactive_attempt_at = max(record.last_proactive_attempt_at, ts)
         return True
 
+    def can_attempt(self, session_key: str, ts: float) -> bool:
+        """只读判断是否还在最小间隔内：生成内容前先问一句，免得白烧一次 LLM。"""
+        record = self._records.get(session_key)
+        if record is None:
+            return True
+        gap = self._config.min_gap_seconds
+        return not (gap > 0 and ts - record.last_proactive_attempt_at < gap)
+
     def try_acquire(self, session_key: str) -> bool:
         record = self._records.get(session_key)
         if record is None or record.locked:
@@ -194,7 +202,13 @@ class ProactiveEngine:
         if record.chat_type == "group":
             interval = int(interval * self._config.group_interval_multiplier)
         due = 0.0
-        if interval > 0 and not record.paused and score >= self._config.min_score_to_activate:
+        if (
+            interval > 0
+            and not record.paused
+            and score >= self._config.min_score_to_activate
+            # 从没互动过的会话（时间戳还是 0）不算「已经静默了很久」，否则刚登记就到期
+            and record.last_interaction_at > 0
+        ):
             due = max(record.last_interaction_at, record.last_proactive_at) + interval
         return ProactiveSessionState(
             session_key=record.session_key,
@@ -306,6 +320,7 @@ class ProactiveEngine:
                 if (
                     state.score < self._config.min_score_to_activate
                     or interval <= 0
+                    or record.last_interaction_at <= 0
                     or now - record.last_interaction_at < interval
                 ):
                     continue
@@ -313,6 +328,9 @@ class ProactiveEngine:
                     key, record.platform, record.chat_type, record.chat_id, record.user_id
                 )
                 if not self._gates_pass(session, now):
+                    continue
+                if not self.can_attempt(key, now):
+                    # 上一次尝试还在最小间隔内：投递失败后的重试不该每轮都重新生成一遍
                     continue
                 content = await self._compose(session)
                 if not content:

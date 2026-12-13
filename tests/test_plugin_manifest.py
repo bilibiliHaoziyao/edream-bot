@@ -103,6 +103,39 @@ def test_parse_manifest_rejects_bad_entry():
         parse_manifest({"name": "ok", "entry": "bad entry"}, source=Path("x"))
 
 
+@pytest.mark.parametrize(
+    "bad_version",
+    ["/home/user", "..", "../evil", "1.0.0/../../x", "a\\b", "x" * 65, "1.0.0 beta"],
+)
+def test_parse_manifest_rejects_path_like_version(bad_version):
+    """版本号会被拼进备份目录路径，任何像路径的值都必须拒绝。"""
+    with pytest.raises(PluginError, match="版本号"):
+        parse_manifest({"name": "evil", "version": bad_version}, source=Path("x"))
+
+
+def test_parse_manifest_accepts_normal_versions():
+    for good in ("1.0.0", "0.1.0", "1.0.0-beta.1", "1.0.0+build.5", "v2"):
+        manifest = parse_manifest({"name": "ok", "version": good}, source=Path("x"))
+        assert manifest.version == good
+
+
+def test_dir_plugin_with_traversal_version_is_rejected(tmp_path):
+    target = write_dir_plugin(tmp_path, "evil", version="/tmp/victim")
+    with pytest.raises(PluginError, match="版本号"):
+        load_manifest(target)
+
+
+def test_single_file_with_traversal_version_is_rejected(tmp_path):
+    path = tmp_path / "evil.py"
+    path.write_text(
+        'PLUGIN_META = {"name": "evil", "version": "../../..", "permissions": ["commands"]}\n'
+        "def setup(ctx):\n    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(PluginError, match="版本号"):
+        load_manifest(path)
+
+
 def _zip_bytes(entries: dict[str, str]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
@@ -132,6 +165,33 @@ def test_zip_without_manifest_rejected():
 def test_zip_slip_rejected():
     data = _zip_bytes({"../evil.py": "x = 1\n"})
     with pytest.raises(PluginError, match="非法路径"):
+        read_manifest_from_bytes("evil.zip", data)
+
+
+@pytest.mark.parametrize("entry", ["..\\..\\evil.py", "C:\\evil.py", "dir\\evil.py"])
+def test_zip_windows_paths_rejected(entry):
+    """反斜杠与盘符在 Linux 上不算路径分隔符，必须显式拒绝（纵深防御）。"""
+    data = _zip_bytes({entry: "x = 1\n"})
+    with pytest.raises(PluginError, match="非法路径"):
+        read_manifest_from_bytes("evil.zip", data)
+
+
+def test_zip_root_ignores_lookalike_manifest_name():
+    """xplugin.toml 这类怪名字不能被当成清单根目录。"""
+    data = _zip_bytes(
+        {
+            "xplugin.toml": 'name = "evil"\n',
+            "weather/plugin.toml": 'name = "weather"\npermissions = ["network"]\n',
+            "weather/__init__.py": "def setup(ctx):\n    return None\n",
+        }
+    )
+    manifest = read_manifest_from_bytes("weather.zip", data)
+    assert manifest.name == "weather"
+
+
+def test_zip_with_only_lookalike_manifest_is_rejected():
+    data = _zip_bytes({"xplugin.toml": 'name = "evil"\n'})
+    with pytest.raises(PluginError, match="plugin.toml"):
         read_manifest_from_bytes("evil.zip", data)
 
 

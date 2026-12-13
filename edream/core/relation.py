@@ -45,6 +45,19 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+TIER_ORDER: tuple[RelationTier, ...] = ("stranger", "familiar", "close", "bestie")
+
+
+def tier_rank(tier: RelationTier) -> int:
+    """档位从低到高的序号；共享群会话按最低档位收紧披露尺度。"""
+    return TIER_ORDER.index(tier)
+
+
+def directive_of(tier: RelationTier) -> str:
+    """指定档位的指令段（与 RelationEngine.directive 同源）。"""
+    return _TIER_DIRECTIVES[tier]
+
+
 @dataclass(frozen=True)
 class RelationState:
     user_id: str
@@ -118,12 +131,17 @@ class RelationEngine:
             and float(profile.get("trust", 0.0)) == DEFAULT_PROFILE["trust"]
             and not profile.get("relation")
         )
-        # 未打过分的画像使用配置的初始值；已有分数沿用画像持久化值
-        score = self._config.initial_score if pristine else float(profile.get("score", 50.0))
+        # 未打过分的画像使用配置的初始值；已有分数沿用画像持久化值。
+        # 初始值同时写进两个维度，否则第一次 apply() 按 composite() 重算会把分数打回 50。
+        affinity = float(profile.get("affinity", DEFAULT_PROFILE["affinity"]))
+        trust = float(profile.get("trust", DEFAULT_PROFILE["trust"]))
+        if pristine:
+            affinity = trust = float(self._config.initial_score)
+        score = float(self._config.initial_score) if pristine else float(profile.get("score", 50.0))
         return RelationState(
             user_id=user_id,
-            affinity=float(profile.get("affinity", DEFAULT_PROFILE["affinity"])),
-            trust=float(profile.get("trust", DEFAULT_PROFILE["trust"])),
+            affinity=affinity,
+            trust=trust,
             score=score,
             tier=self.tier_of(score, self._boundaries),
             last_scored_at=float(profile.get("last_scored_at", 0.0)),
@@ -154,7 +172,8 @@ class RelationEngine:
         return TierSpec(
             tier=tier,
             label=_TIER_LABELS[tier],
-            min_score=self._boundaries[tier],
+            # stranger 档没有边界值（低于 familiar 门槛），取 0 而不是抛 KeyError
+            min_score=float(self._boundaries.get(tier, 0.0)),
             directive=_TIER_DIRECTIVES[tier],
             proactive_interval_s=int(self._proactive_tiers.get(tier, 0)),
         )
@@ -190,14 +209,22 @@ class RelationScorer:
         self._llm = llm
         self._config = config
         self._engine = engine
+        # 冷却占位：并发会话同时打分时，先占位再调 LLM，避免冷却被并发绕过
+        self._reserved: dict[str, float] = {}
+
+    def _try_reserve(self, user_id: str, now: float) -> bool:
+        last = float(self._engine._profiles.get_relation(user_id).get("last_scored_at", 0.0))
+        last = max(last, self._reserved.get(user_id, 0.0))
+        if last > 0 and now - last < self._config.scoring_cooldown_seconds:
+            return False
+        self._reserved[user_id] = now
+        return True
 
     async def score(self, turn: ScoreTurn) -> ScoreDelta:
         fallback = self.rule_fallback(turn, self._config.delta_limit)
         if not self._config.llm_scoring:
             return fallback
-        now = time.time()
-        last = float(self._engine._profiles.get_relation(turn.user_id).get("last_scored_at", 0.0))
-        if last > 0 and now - last < self._config.scoring_cooldown_seconds:
+        if not self._try_reserve(turn.user_id, time.time()):
             return fallback
         payload = {
             "affinity": self._engine.get(turn.user_id).affinity,

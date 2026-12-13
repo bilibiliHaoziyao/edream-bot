@@ -6,11 +6,10 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import json
 import logging
 import time
+from collections import OrderedDict
 from typing import Any
 
 import httpx
@@ -19,7 +18,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget, strip_mention
+from edream.adapters.base import (
+    ParsedInbound,
+    QQAdapter,
+    ReplyTarget,
+    clamp_inbound,
+    strip_mention,
+)
 from edream.config import QQOfficialConfig
 from edream.core.agent import AgentCore
 
@@ -28,11 +33,24 @@ logger = logging.getLogger("edream.adapters.official")
 API_BASE = "https://api.sgroup.qq.com"
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 
+# 签名时间戳允许的偏差（秒）：超出一律拒绝，防止抓包重放
+SIGNATURE_TOLERANCE_SECONDS = 300
+# 已处理事件 id 的去重窗口
+_REPLAY_CACHE_SIZE = 4096
+
 
 def _seed_from_secret(secret: str) -> bytes:
-    """官方 secret 作为 Ed25519 私钥种子；长度不是 32 字节时用 sha256 归一。"""
-    raw = secret.encode("utf-8")
-    return raw if len(raw) == 32 else hashlib.sha256(raw).digest()
+    """官方 secret 作为 Ed25519 私钥种子：重复拼接直到不少于 32 字节再截断。
+
+    与官方文档一致（``seed = secret; while len(seed) < 32: seed *= 2; seed = seed[:32]``），
+    早期用 sha256 归一会导出完全不同的公钥，平台回调一律验签失败。
+    """
+    seed = secret.encode("utf-8")
+    if not seed:
+        raise ValueError("secret 不能为空")
+    while len(seed) < 32:
+        seed = seed * 2
+    return seed[:32]
 
 
 def _sign_payload(secret: str, content: str) -> bytes:
@@ -40,12 +58,35 @@ def _sign_payload(secret: str, content: str) -> bytes:
     return key.sign(content.encode("utf-8"))
 
 
-def verify_webhook_signature(secret: str, timestamp: str, signature_b64: str, body: str) -> bool:
-    """校验 Webhook 回调的 Ed25519 签名（X-Signature-Ed25519 / X-Signature-Timestamp）。"""
-    if not secret or not timestamp or not signature_b64:
+def verify_webhook_signature(
+    secret: str,
+    timestamp: str,
+    signature_hex: str,
+    body: str,
+    *,
+    now: float | None = None,
+) -> bool:
+    """校验 Webhook 回调的 Ed25519 签名（X-Signature-Ed25519 / X-Signature-Timestamp）。
+
+    头部签名按官方文档做十六进制解码；签名体是 ``timestamp + body``；
+    时间戳偏差超过 5 分钟直接拒绝（防重放）。
+    """
+    if not secret or not timestamp or not signature_hex:
         return False
     try:
-        signature = base64.b64decode(signature_b64)
+        signature = bytes.fromhex(signature_hex.strip())
+    except ValueError:
+        return False
+    if len(signature) != 64:
+        return False
+    try:
+        sent_at = int(timestamp)
+    except (TypeError, ValueError):
+        return False
+    current = time.time() if now is None else now
+    if abs(current - sent_at) > SIGNATURE_TOLERANCE_SECONDS:
+        return False
+    try:
         key = Ed25519PrivateKey.from_private_bytes(_seed_from_secret(secret))
         key.public_key().verify(signature, (timestamp + body).encode("utf-8"))
         return True
@@ -54,14 +95,40 @@ def verify_webhook_signature(secret: str, timestamp: str, signature_b64: str, bo
 
 
 def build_validation_response(payload: dict, secret: str) -> dict | None:
-    """平台回调校验（op=13）：返回 challenge 签名响应；非校验请求返回 None。"""
+    """平台回调校验（op=13）：返回签名响应；非校验请求返回 None。
+
+    请求体 ``d`` 里是 ``plain_token`` 与 ``event_ts``，签名体是
+    ``event_ts + plain_token``，签名十六进制编码，响应是扁平的
+    ``{"plain_token": ..., "signature": ...}``。
+    """
     if payload.get("op") != 13:
         return None
     data = payload.get("d") or {}
     plain_token = str(data.get("plain_token", ""))
-    challenge = str(data.get("challenge", ""))
-    signature = _sign_payload(secret, plain_token + challenge).hex()
-    return {"op": 13, "d": {"plain_token": plain_token, "signature": signature}}
+    event_ts = str(data.get("event_ts", ""))
+    if not plain_token or not event_ts:
+        return None
+    signature = _sign_payload(secret, event_ts + plain_token).hex()
+    return {"plain_token": plain_token, "signature": signature}
+
+
+class _ReplayGuard:
+    """按事件 id 去重：同一条回调重放时不再入队。"""
+
+    def __init__(self, maxsize: int = _REPLAY_CACHE_SIZE) -> None:
+        self._seen: OrderedDict[str, None] = OrderedDict()
+        self._maxsize = maxsize
+
+    def check_and_add(self, event_id: str) -> bool:
+        """首次见到返回 True；已见过返回 False。"""
+        if not event_id:
+            return True
+        if event_id in self._seen:
+            return False
+        self._seen[event_id] = None
+        while len(self._seen) > self._maxsize:
+            self._seen.popitem(last=False)
+        return True
 
 
 def parse_inbound(payload: dict) -> ParsedInbound | None:
@@ -73,7 +140,7 @@ def parse_inbound(payload: dict) -> ParsedInbound | None:
         chat_id = str(data.get("group_openid", ""))
         author = data.get("author") or {}
         sender_id = str(author.get("member_openid") or author.get("user_openid") or "")
-        content = strip_mention(str(data.get("content", "")))
+        content = clamp_inbound(strip_mention(str(data.get("content", ""))))
         if chat_id and sender_id:
             # 本期不做成员昵称 API，群消息用 openid 占位
             return ParsedInbound(
@@ -82,7 +149,7 @@ def parse_inbound(payload: dict) -> ParsedInbound | None:
         return None
     if event_type == "C2C_MESSAGE_CREATE":
         user_id = str(data.get("user_openid", ""))
-        content = strip_mention(str(data.get("content", "")))
+        content = clamp_inbound(strip_mention(str(data.get("content", ""))))
         if user_id:
             return ParsedInbound(
                 "private", user_id, user_id, content, msg_id=msg_id, sender_name=""
@@ -184,6 +251,8 @@ class QQOfficialAdapter(QQAdapter):
         self._client = client or QQOfficialClient(config)
         self._server: uvicorn.Server | None = None
         self._server_task: Any = None
+        self._replay = _ReplayGuard()
+        self._stopping = False
 
     def build_app(self) -> FastAPI:
         """构造 Webhook 接收器（独立方法便于测试）。"""
@@ -192,7 +261,13 @@ class QQOfficialAdapter(QQAdapter):
 
         @app.post(self._config.webhook_path)
         async def webhook(request: Request) -> JSONResponse:
-            body = (await request.body()).decode("utf-8")
+            raw = await request.body()
+            if len(raw) > 1024 * 1024:
+                return JSONResponse({"message": "payload too large"}, status_code=413)
+            try:
+                body = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return JSONResponse({"message": "invalid body"}, status_code=400)
             signature = request.headers.get("X-Signature-Ed25519", "")
             timestamp = request.headers.get("X-Signature-Timestamp", "")
             if not verify_webhook_signature(self._config.secret, timestamp, signature, body):
@@ -201,9 +276,15 @@ class QQOfficialAdapter(QQAdapter):
                 payload = json.loads(body)
             except json.JSONDecodeError:
                 return JSONResponse({"message": "invalid body"}, status_code=400)
+            if not isinstance(payload, dict):
+                return JSONResponse({"message": "invalid body"}, status_code=400)
             validation = build_validation_response(payload, self._config.secret)
             if validation is not None:
                 return JSONResponse(validation)
+            event_id = str((payload.get("d") or {}).get("id", ""))
+            if not adapter._replay.check_and_add(event_id):
+                logger.info("官方回调重复事件已忽略: reason=replay")
+                return JSONResponse({"message": "ok"})
             parsed = parse_inbound(payload)
             if parsed is not None:
                 adapter.ingest(parsed)
@@ -219,23 +300,47 @@ class QQOfficialAdapter(QQAdapter):
         else:
             await self._client.send_c2c_message(target.chat_id, text, msg_id=target.msg_id or None)
 
+    def _on_server_done(self, task: asyncio.Task[None]) -> None:
+        """端口占用等启动失败发生在后台任务里：没人取异常就会一直显示「已连接」。"""
+        if self._stopping or task.cancelled():
+            return
+        error = task.exception()
+        started = bool(getattr(self._server, "started", False))
+        if error is not None or not started:
+            self._running = False
+            logger.error(
+                "官方 Bot Webhook 未能监听 %s:%s: %s",
+                self._config.webhook_host,
+                self._config.webhook_port,
+                error or "端口未监听（可能被占用）",
+            )
+
     async def start(self) -> None:
         if self._running:
             return
-        self.register()
-        self._running = True
+        self._stopping = False
         server_config = uvicorn.Config(
             self.build_app(),
-            host="0.0.0.0",
+            host=self._config.webhook_host,
             port=self._config.webhook_port,
             log_level="warning",
             lifespan="off",
         )
         self._server = uvicorn.Server(server_config)
         self._server_task = asyncio.create_task(self._server.serve())
-        logger.info("官方 Bot Webhook 已启动: 0.0.0.0:%s%s", self._config.webhook_port, self._config.webhook_path)
+        self._server_task.add_done_callback(self._on_server_done)
+        # 构造全部成功后才挂出站通道：启动失败不能留下一个「能发消息」的幽灵 adapter
+        self.register()
+        self._running = True
+        logger.info(
+            "官方 Bot Webhook 已启动: %s:%s%s",
+            self._config.webhook_host,
+            self._config.webhook_port,
+            self._config.webhook_path,
+        )
 
     async def stop(self) -> None:
+        self._stopping = True
         self._running = False
         if self._server is not None:
             self._server.should_exit = True

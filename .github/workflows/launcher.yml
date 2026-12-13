@@ -6,9 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要附到哪个 Release tag（默认 v0.4.0）"
+        description: "要附到哪个 Release tag（留空则用当前分支/tag）"
         required: false
-        default: "v0.4.0"
 
 jobs:
   # 核心包：Python + edream + 全部依赖（含 Agent / MCP），打成 zip 供启动器下载
@@ -37,7 +36,7 @@ jobs:
 
       - name: 写入 core.json 版本清单
         run: |
-          python -c "import json, pathlib, sys; from edream import __version__; p = pathlib.Path('dist-core/edream/core.json'); p.write_text(json.dumps({'version': __version__, 'python': sys.version.split()[0], 'platform': 'win64'}, ensure_ascii=False), encoding='utf-8'); print(p.read_text(encoding='utf-8'))"
+          python -c "import json, pathlib, sys; from edream import __version__; from launcher import __version__ as launcher_version; p = pathlib.Path('dist-core/edream/core.json'); p.write_text(json.dumps({'version': __version__, 'launcher_version': launcher_version, 'python': sys.version.split()[0], 'platform': 'win64'}, ensure_ascii=False), encoding='utf-8'); print(p.read_text(encoding='utf-8'))"
 
       - name: 冒烟自检（核心 exe 能跑）
         run: |
@@ -50,18 +49,30 @@ jobs:
           Compress-Archive -Path dist-core\edream\* -DestinationPath edream-core-win64.zip -Force
           Get-Item edream-core-win64.zip | Select-Object Name, Length
 
+      # 启动器下载后先校验 sha256 再解压；校验值只从 GitHub 官方来源取
+      - name: 生成 sha256 校验清单
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash edream-core-win64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  edream-core-win64.zip" | Set-Content -Path edream-core-win64.zip.sha256 -Encoding ascii
+          Get-Content edream-core-win64.zip.sha256
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: edream-core-windows
-          path: edream-core-win64.zip
+          path: |
+            edream-core-win64.zip
+            edream-core-win64.zip.sha256
           if-no-files-found: error
 
       - name: 附到 Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          files: edream-core-win64.zip
+          files: |
+            edream-core-win64.zip
+            edream-core-win64.zip.sha256
           append_body: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

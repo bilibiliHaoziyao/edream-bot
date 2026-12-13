@@ -32,7 +32,7 @@ def make_plugin(tmp_path, agent) -> FeedVideoPlugin:
 
 def make_client_for(app) -> httpx.AsyncClient:
     transport = httpx.ASGITransport(app=app)
-    return httpx.AsyncClient(transport=transport, base_url="http://test")
+    return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:6185")
 
 
 async def test_status_contract(tmp_path):
@@ -42,7 +42,11 @@ async def test_status_contract(tmp_path):
         resp = await client.get("/api/status")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"version", "uptime_s", "heartbeat_interval", "queue_len", "persona_name", "adapters"}
+    assert set(body.keys()) == {
+        "service", "version", "uptime_s", "heartbeat_interval", "queue_len", "persona_name", "adapters"
+    }
+    # 启动器就绪探测靠 service 字段确认「6185 上跑的是自己」
+    assert body["service"] == "edream"
     assert isinstance(body["uptime_s"], int)
     assert body["persona_name"] == "忆梦"
     assert body["heartbeat_interval"] == agent._config.core.heartbeat_interval

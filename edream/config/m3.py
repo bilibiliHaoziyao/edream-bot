@@ -5,7 +5,82 @@
 
 from __future__ import annotations
 
+import dataclasses
+import math
+import types
+import typing
 from dataclasses import dataclass, field
+
+
+def _describe(value: object) -> str:
+    return f"{type(value).__name__}"
+
+
+def _check_value(value: object, expected: object, label: str) -> None:
+    """按类型标注校验单个值；bool 不算 int/float，float 必须是有限数值。"""
+    if expected is None or expected is typing.Any:
+        return
+    origin = typing.get_origin(expected)
+    if origin is typing.Union or origin is types.UnionType:
+        for arg in typing.get_args(expected):
+            try:
+                _check_value(value, arg, label)
+                return
+            except ValueError:
+                continue
+        raise ValueError(f"{label} 类型不合法：期望 {expected}，实际 {_describe(value)}")
+    if origin is dict:
+        if not isinstance(value, dict):
+            raise ValueError(f"{label} 必须是表（dict），实际 {_describe(value)}")
+        args = typing.get_args(expected)
+        value_type = args[1] if len(args) == 2 else typing.Any
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{label} 的键必须是字符串，实际 {_describe(key)}")
+            _check_value(item, value_type, f"{label}.{key}")
+        return
+    if origin in (list, set, frozenset, tuple):
+        if not isinstance(value, origin):
+            raise ValueError(f"{label} 必须是 {origin.__name__}，实际 {_describe(value)}")
+        args = typing.get_args(expected)
+        for index, item in enumerate(value):
+            item_type = args[index] if index < len(args) and args[index] is not Ellipsis else typing.Any
+            _check_value(item, item_type, f"{label}[{index}]")
+        return
+    if expected is bool:
+        if not isinstance(value, bool):
+            raise ValueError(f"{label} 必须是 bool，实际 {_describe(value)}")
+        return
+    if expected is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{label} 必须是 int，实际 {_describe(value)}")
+        return
+    if expected is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{label} 必须是数值，实际 {_describe(value)}")
+        if not math.isfinite(float(value)):
+            raise ValueError(f"{label} 必须是有限数值，实际 {value}")
+        return
+    if expected is str:
+        if not isinstance(value, str):
+            raise ValueError(f"{label} 必须是 str，实际 {_describe(value)}")
+        return
+    if dataclasses.is_dataclass(expected):
+        if not isinstance(value, expected):
+            raise ValueError(f"{label} 必须是 {expected.__name__}，实际 {_describe(value)}")
+        _check_types(value, label)
+        return
+
+
+def _check_types(instance: object, label: str) -> None:
+    """按数据类字段的类型标注递归校验；标量范围仍由各 validate() 负责。"""
+    hints = typing.get_type_hints(type(instance))
+    for spec in dataclasses.fields(instance):
+        _check_value(
+            getattr(instance, spec.name),
+            hints.get(spec.name),
+            f"{label}.{spec.name}" if label else spec.name,
+        )
 
 
 def _require_bool(value: object, label: str) -> None:
@@ -67,7 +142,7 @@ class ConversationConfig:
         if not isinstance(self.groups, dict):
             raise ValueError(f"conversation.groups 必须是 dict，实际 {type(self.groups).__name__}")
         for group_id, group in self.groups.items():
-            if not isinstance(group_id, str) or not group_id.isdigit():
+            if not isinstance(group_id, str) or not group_id.isascii() or not group_id.isdigit():
                 raise ValueError(f"conversation.groups 的键必须是纯数字群号，实际 {group_id!r}")
             if not isinstance(group, GroupConversationConfig):
                 raise ValueError(

@@ -21,6 +21,8 @@ from typing import Any
 PLUGIN_API_VERSION = 1
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _ENTRY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+# 版本号会被拼进备份目录路径，必须是「不可能变成路径」的白名单字符
+_VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]{1,64}$")
 
 # 权限声明是「告知」而非强制沙箱：插件与主服务同进程执行，装了什么就拥有什么。
 KNOWN_PERMISSIONS = (
@@ -104,9 +106,15 @@ def parse_manifest(
     if update_url and not update_url.lower().startswith(("http://", "https://")):
         raise PluginError(f"update_url 只支持 http/https 链接: {update_url!r}")
 
+    version = str(data.get("version") or "0.0.0").strip()
+    if not _VERSION_RE.match(version) or ".." in version:
+        raise PluginError(
+            f"版本号 {version!r} 不合法：只允许字母、数字与 . + -，最长 64 位，且不能包含路径分隔符"
+        )
+
     return PluginManifest(
         name=name,
-        version=str(data.get("version") or "0.0.0"),
+        version=version,
         description=str(data.get("description") or ""),
         author=str(data.get("author") or ""),
         api_version=api_version,
@@ -237,7 +245,13 @@ def _guard_zip(zf, name: str) -> None:
     total = 0
     for info in infos:
         target = info.filename
-        if target.startswith("/") or ".." in Path(target).parts:
+        # 纵深防御：除 ../ 与绝对路径外，Windows 分隔符与盘符在 Linux 上也要显式拒绝
+        if (
+            target.startswith("/")
+            or ".." in Path(target).parts
+            or "\\" in target
+            or (len(target) > 1 and target[1] == ":")
+        ):
             raise PluginError(f"{name} 含非法路径 {target!r}（拒绝解压）")
         total += info.file_size
         if total > MAX_ZIP_TOTAL_BYTES:
@@ -246,10 +260,14 @@ def _guard_zip(zf, name: str) -> None:
 
 def _zip_plugin_root(zf, name: str) -> str:
     """定位 plugin.toml 所在目录（相对路径，末尾带 /）；找不到则报错。"""
+    suffix = "plugin.toml"
     candidates = [
-        info.filename[: -len("plugin.toml")]
+        info.filename[: -len(suffix)]
         for info in zf.infolist()
-        if info.filename.endswith("plugin.toml") and not info.is_dir()
+        if info.filename.endswith(suffix)
+        and not info.is_dir()
+        # 只认「正好叫 plugin.toml」或「某个目录下的 plugin.toml」，避免 xplugin.toml 这类怪名字
+        and (len(info.filename) == len(suffix) or info.filename[-len(suffix) - 1] == "/")
     ]
     if not candidates:
         raise PluginError(f"{name} 内找不到 plugin.toml")

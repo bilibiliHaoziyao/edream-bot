@@ -508,6 +508,27 @@ textarea.ba-input.json {
 }
 .inline-error ul { margin: 0; padding-left: 1.2rem; }
 
+/* ---------- 访问令牌对话框 ---------- */
+
+.token-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: var(--ba-scrim);
+}
+.token-modal__box { width: min(420px, 100%); }
+.token-modal__box .ba-input { width: 100%; }
+.token-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: .7rem;
+  margin-top: 1rem;
+}
+
 /* ---------- Toast：停在底部图标栏上方 ---------- */
 
 .toast-host {

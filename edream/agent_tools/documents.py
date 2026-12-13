@@ -102,6 +102,11 @@ def create_xlsx(rows: Any, sheet: str = "Sheet1") -> bytes:
         if index == 0:
             for cell in worksheet[1]:
                 cell.font = openpyxl.styles.Font(bold=True)
+    # 公式注入：= + - @ 开头的文本强制按字符串写出，不让表格软件当公式执行
+    for row in worksheet.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str) and cell.value[:1] in ("=", "+", "-", "@"):
+                cell.data_type = "s"
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()

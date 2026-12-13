@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -94,12 +95,16 @@ def parse_fallback_reply(text: str) -> EmotionState | None:
     try:
         data = json.loads(match.group(0))
         label = str(data["label"]).strip().lower()
-        intensity = float(data["intensity"])
+        raw_intensity = data["intensity"]
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
         return None
     if label not in RULES and label != "neutral":
         return None
-    if not 0.0 <= intensity <= 1.0:
+    # bool 不算数值（float(True) 会变成 1.0），非有限值一律拒绝
+    if isinstance(raw_intensity, bool) or not isinstance(raw_intensity, (int, float)):
+        return None
+    intensity = float(raw_intensity)
+    if not math.isfinite(intensity) or not 0.0 <= intensity <= 1.0:
         return None
     return EmotionState(label=label, intensity=intensity)
 

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from edream.config.loader import MCPConfig, MCPServerConfig
 from edream.core.tool_router import ToolRouter
 from edream.llm.base import ToolCall
-from edream.mcp import MCPManager
+from edream.mcp import MCPError, MCPManager
 
 SERVER_SCRIPT = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
 mcp_sdk = pytest.importorskip("mcp", reason="MCP 测试需要可选依赖 mcp")
@@ -165,3 +168,163 @@ async def test_tool_names_are_sanitized_and_unique():
     assert _expose_name("srv", "some tool!", taken) == "mcp_srv_some_tool__2"
     long_name = _expose_name("s" * 30, "t" * 60, taken)
     assert len(long_name) == 64
+
+
+# ---------- 子进程环境变量 ----------
+
+def test_stdio_env_excludes_host_secrets(monkeypatch):
+    from edream.mcp.manager import _stdio_env
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setenv("EDREAM_BOT_TOKEN", "tok")
+    env = _stdio_env({"MY_VAR": "1"})
+    assert env["MY_VAR"] == "1"
+    assert "OPENAI_API_KEY" not in env
+    assert "EDREAM_BOT_TOKEN" not in env
+    assert "PATH" in env
+
+
+def test_stdio_env_falls_back_to_minimal_whitelist(monkeypatch):
+    from edream.mcp.manager import _MINIMAL_ENV_KEYS, _stdio_env
+
+    monkeypatch.setitem(sys.modules, "mcp.client.stdio", None)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = _stdio_env({})
+    assert "OPENAI_API_KEY" not in env
+    assert env["PATH"] == "/usr/bin"
+    assert set(env) <= set(_MINIMAL_ENV_KEYS)
+
+
+def _fake_sdk(transport, session_cls) -> dict:
+    from mcp import StdioServerParameters
+
+    return {
+        "StdioServerParameters": StdioServerParameters,
+        "stdio_client": transport,
+        "ClientSession": session_cls,
+    }
+
+
+class _OkSession:
+    def __init__(self, read, write) -> None:
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def initialize(self):
+        return None
+
+    async def list_tools(self):
+        return SimpleNamespace(tools=[])
+
+
+async def test_stdio_transport_env_has_no_host_secrets(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setenv("EDREAM_BOT_TOKEN", "tok")
+    captured: dict = {}
+
+    @asynccontextmanager
+    async def fake_stdio_client(params):
+        captured["env"] = params.env
+        yield (object(), object())
+
+    manager = MCPManager(MCPConfig(enabled=True, servers=[stdio_server(env={"MY_VAR": "1"})]))
+    manager._sdk = _fake_sdk(fake_stdio_client, _OkSession)
+    await manager._connect(manager._config.servers[0])
+
+    assert captured["env"]["MY_VAR"] == "1"
+    assert "OPENAI_API_KEY" not in captured["env"]
+    assert "EDREAM_BOT_TOKEN" not in captured["env"]
+
+
+async def test_connect_failure_rolls_back_transport():
+    closed: list[str] = []
+
+    @asynccontextmanager
+    async def fake_stdio_client(params):
+        try:
+            yield (object(), object())
+        finally:
+            closed.append("transport")
+
+    class BoomSession(_OkSession):
+        async def initialize(self):
+            raise RuntimeError("boom")
+
+    manager = MCPManager(MCPConfig(enabled=True, servers=[stdio_server()]))
+    manager._sdk = _fake_sdk(fake_stdio_client, BoomSession)
+    with pytest.raises(RuntimeError):
+        await manager._connect(manager._config.servers[0])
+
+    assert closed == ["transport"]  # 失败当下就关掉，不挂到 stop()
+    assert manager._connections == {}
+    assert manager.tool_schemas() == []
+
+
+async def test_connect_timeout_rolls_back_transport():
+    closed: list[str] = []
+
+    @asynccontextmanager
+    async def fake_stdio_client(params):
+        try:
+            yield (object(), object())
+        finally:
+            closed.append("transport")
+
+    class SlowSession(_OkSession):
+        async def initialize(self):
+            await asyncio.sleep(5)
+
+    server = MCPServerConfig(
+        name="echo",
+        transport="stdio",
+        command=sys.executable,
+        args=[SERVER_SCRIPT],
+        timeout=0.05,
+    )
+    manager = MCPManager(MCPConfig(enabled=True, servers=[server]))
+    manager._sdk = _fake_sdk(fake_stdio_client, SlowSession)
+    with pytest.raises((asyncio.TimeoutError, TimeoutError)):
+        await manager._connect(server)
+
+    assert closed == ["transport"]
+    assert manager._connections == {}
+
+
+# ---------- 工具表与状态 ----------
+
+async def test_tool_schemas_are_deep_copies():
+    manager = MCPManager(MCPConfig(enabled=True, servers=[stdio_server()]))
+    await manager.start()
+    try:
+        schemas = manager.tool_schemas()
+        schemas[0]["function"]["parameters"]["properties"]["text"]["type"] = "mutated"
+        again = manager.tool_schemas()
+        assert again[0]["function"]["parameters"]["properties"]["text"]["type"] == "string"
+        assert schemas[0]["function"]["parameters"] is not again[0]["function"]["parameters"]
+    finally:
+        await manager.stop()
+
+
+async def test_status_surfaces_global_error(monkeypatch):
+    from edream.mcp import manager as mcp_manager_module
+
+    def boom():
+        raise MCPError("缺少依赖 mcp（测试）")
+
+    monkeypatch.setattr(mcp_manager_module, "_sdk", boom)
+    manager = MCPManager(MCPConfig(enabled=True, servers=[stdio_server()]))
+    await manager.start()
+    try:
+        items = manager.status()
+        assert items[-1]["name"] == "*"
+        assert "mcp" in items[-1]["error"]
+        assert items[-1]["connected"] is False
+    finally:
+        await manager.stop()
+

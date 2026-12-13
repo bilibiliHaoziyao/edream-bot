@@ -2,6 +2,8 @@
 
 import sys
 
+import pytest
+
 from launcher.core import autostart
 
 
@@ -78,3 +80,23 @@ def test_noop_when_winreg_missing(monkeypatch):
     assert item.is_enabled() is False
     item.enable()  # 不抛
     item.disable()  # 不抛
+
+
+def test_enable_raises_readable_error_when_key_unavailable(monkeypatch):
+    class BrokenWinreg(FakeWinreg):
+        def OpenKey(self, root, subkey, reserved=0, access=0):
+            raise PermissionError("拒绝访问")
+
+    monkeypatch.setattr(autostart, "_load_winreg", lambda: BrokenWinreg())
+    with pytest.raises(autostart.AutostartError, match="无法打开"):
+        autostart.Autostart(exe_path="/x").enable()
+
+
+def test_enable_raises_readable_error_when_write_denied(monkeypatch):
+    class BrokenWinreg(FakeWinreg):
+        def SetValueEx(self, key, name, reserved, typ, value):
+            raise PermissionError("拒绝访问")
+
+    monkeypatch.setattr(autostart, "_load_winreg", lambda: BrokenWinreg())
+    with pytest.raises(autostart.AutostartError, match="无法写入"):
+        autostart.Autostart(exe_path="/x").enable()

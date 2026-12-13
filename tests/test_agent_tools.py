@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
+import io
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -45,6 +48,46 @@ def test_workspace_rejects_symlink_pointing_outside(tmp_path):
         workspace.read_text("link/secret.txt")
 
 
+def test_search_and_list_dir_do_not_follow_symlinks(tmp_path):
+    """search/list_dir 不能再顺着软链接读到工作区外的内容。"""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("root:x:0:0 机密", encoding="utf-8")
+    workspace = Workspace.create(tmp_path / "ws")
+    (workspace.root / "leak.txt").symlink_to(outside / "secret.txt")
+    (workspace.root / "ok.txt").write_text("root: 工作区内", encoding="utf-8")
+
+    hits = workspace.search("root:")
+    assert [hit["path"] for hit in hits] == ["ok.txt"]
+    assert all("机密" not in hit["text"] for hit in hits)
+
+    listed = {item["path"]: item for item in workspace.list_dir(".")}
+    assert listed["leak.txt"]["type"] == "symlink"
+    # lstat：大小是链接本身的长度，不是外部文件的大小
+    assert listed["leak.txt"]["size"] == len(str(outside / "secret.txt"))
+    assert listed["ok.txt"]["type"] == "file"
+
+
+def test_workspace_search_has_no_regex_parameter():
+    assert "regex" not in inspect.signature(Workspace.search).parameters
+
+
+async def test_tool_layer_cannot_trigger_regex(tmp_path):
+    """模型就算传 regex=true 也只是按关键词搜，指数回溯的 pattern 不会卡死事件循环。"""
+    toolset = make_toolset(tmp_path)
+    toolset.workspace.write_text("a.txt", "a" * 40 + "!")
+    schema = next(
+        s for s in toolset.tool_schemas() if s["function"]["name"] == "workspace_search"
+    )
+    assert "regex" not in schema["function"]["parameters"]["properties"]
+    assert "不解析正则" in schema["function"]["parameters"]["properties"]["query"]["description"]
+
+    started = time.perf_counter()
+    result = await call(toolset, "workspace_search", query="(a+)+$", regex=True)
+    assert time.perf_counter() - started < 1.0
+    assert "没有命中" in result
+
+
 def test_workspace_write_read_list_and_search(tmp_path):
     workspace = Workspace.create(tmp_path / "ws")
     workspace.write_text("notes/a.md", "# 标题\n第一行\n第二行")
@@ -58,7 +101,9 @@ def test_workspace_write_read_list_and_search(tmp_path):
 
     hits = workspace.search("关键词")
     assert hits == [{"path": "b.txt", "line": 1, "text": "关键词在这里"}]
-    assert workspace.search("^第一", "notes", regex=True)[0]["line"] == 2
+    # 关键词搜索：不再有 regex 能力，^ 只会被当成普通字符
+    assert workspace.search("^第一", "notes") == []
+    assert workspace.search("第一行", "notes")[0]["line"] == 2
 
 
 def test_workspace_rejects_binary_and_oversized(tmp_path):
@@ -113,6 +158,23 @@ async def test_xlsx_roundtrip(tmp_path):
     assert "错误" in missing and "成绩" in missing
 
 
+def test_xlsx_formula_injection_is_written_as_text():
+    """= + - @ 开头的字符串必须按文本写出，不能变成公式。"""
+    openpyxl = pytest.importorskip("openpyxl")
+    rows = [['=HYPERLINK("http://evil","点我")', "+1", "-2", "@SUM(1)", "正常"]]
+    data = documents.create_xlsx(rows)
+    workbook = openpyxl.load_workbook(io.BytesIO(data))
+    cells = workbook.active[1]
+    assert [cell.data_type for cell in cells] == ["s", "s", "s", "s", "s"]
+    assert cells[0].value == '=HYPERLINK("http://evil","点我")'
+
+
+async def test_doc_create_xlsx_tool_neutralizes_formula(tmp_path):
+    toolset = make_toolset(tmp_path)
+    await call(toolset, "doc_create_xlsx", path="f.xlsx", rows=[["=1+1", "正常"]])
+    assert "=1+1" in await call(toolset, "doc_read_xlsx", path="f.xlsx")
+
+
 async def test_pdf_roundtrip(tmp_path):
     toolset = make_toolset(tmp_path)
     await call(
@@ -142,6 +204,13 @@ async def test_errors_return_text_instead_of_raising(tmp_path):
     assert "错误" in await call(toolset, "workspace_read", path="不存在.txt")
     assert "超出工作区" in await call(toolset, "workspace_read", path="../../etc/passwd")
     assert "未知工具" in await call(toolset, "no_such_tool")
+
+
+async def test_unknown_tool_reported_before_write_guard(tmp_path):
+    """只读模式下未知工具要先报「未知工具」，而不是误导成写入权限问题。"""
+    toolset = make_toolset(tmp_path, allow_write=False)
+    assert "未知工具" in await call(toolset, "no_such_tool")
+    assert "allow_write=false" in await call(toolset, "workspace_write", path="a.txt", content="x")
 
 
 async def test_missing_optional_dependency_reports_install_hint(tmp_path, monkeypatch):

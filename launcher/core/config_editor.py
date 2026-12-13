@@ -6,13 +6,22 @@ FIELD_SPECS 是启动器配置页的唯一字段表：ConfigView 字段、配置
 
 from __future__ import annotations
 
+import ipaddress
+import os
+import re
+import shutil
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from edream.config import AppConfig, dump_config_toml
 from edream.config.loader import MCPServerConfig
+
+from launcher.core.readiness import connect_host, format_host
+
+_HOSTNAME_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$")
 
 
 @dataclass(frozen=True)
@@ -274,6 +283,74 @@ def _write(data: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
     node[path[-1]] = value
 
 
+def _app_config_from_dict(data: dict[str, Any]) -> AppConfig:
+    """读配置一律用 ``strict=False``；后端尚未支持该参数时退回旧签名。
+
+    核心比启动器新、配置里出现启动器不认识的字段时，strict 模式会抛 TypeError，
+    配置页就既读不了也存不了。
+    """
+    try:
+        return AppConfig.from_dict(data, strict=False)
+    except TypeError as exc:
+        if "unexpected keyword argument 'strict'" not in str(exc):
+            raise
+        return AppConfig.from_dict(data)
+
+
+def is_loopback_host(host: str) -> bool:
+    """监听地址是否只本机可达（127.0.0.0/8、::1、localhost）。"""
+    text = str(host).strip()
+    if text.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(text.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_webui_host(host: str) -> None:
+    """监听地址必须是 IP 字面量或合法主机名；不合法直接拒绝写盘。"""
+    text = str(host).strip()
+    if not text:
+        raise ValueError("监听地址不能为空")
+    candidate = text[1:-1] if text.startswith("[") and text.endswith("]") else text
+    try:
+        ipaddress.ip_address(candidate)
+        return
+    except ValueError:
+        pass
+    if not _HOSTNAME_RE.match(text):
+        raise ValueError(f"监听地址 {text!r} 不是合法的 IP 地址或主机名")
+
+
+def check_webui_exposure(host: str, token: str) -> None:
+    """非回环监听 + 空令牌：后端会直接拒绝启动管理面板，启动器不能静默写盘。"""
+    if not is_loopback_host(host) and not str(token):
+        raise ValueError(
+            "监听地址不是本机回环地址时必须填写访问令牌，否则管理面板会裸露在网络上"
+        )
+
+
+def _write_toml(path: Path, data: dict[str, Any]) -> None:
+    """原子写盘：临时文件 → 回读校验（必须能被 tomllib 解析）→ 备份 .bak → os.replace。
+
+    序列化器一旦写出无法解析的 TOML，回读校验就会拦下：宁可报错也不能把坏配置
+    落盘后提示「配置已保存」——服务重启时会直接拒绝加载。
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        temp.write_text(dump_config_toml(data), encoding="utf-8")
+        tomllib.loads(temp.read_text(encoding="utf-8"))
+        if target.exists():
+            shutil.copy2(target, target.with_name(f"{target.name}.bak"))
+        os.replace(temp, target)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+
+
 def view_from_config(config: AppConfig) -> ConfigView:
     """把完整配置投影成启动器表单视图（未展示字段不进入视图）。"""
     values = {spec.view_key: _read(config, spec.path) for spec in FIELD_SPECS}
@@ -287,8 +364,19 @@ def default_view() -> ConfigView:
 
 
 def load_config(path: Path) -> ConfigView:
-    """用 AppConfig.load 读盘；缺失字段由 dataclass 默认值补齐。"""
-    return view_from_config(AppConfig.load(path))
+    """读盘并投影成表单视图；缺失字段由 dataclass 默认值补齐。
+
+    读配置用 ``strict=False``：核心比启动器新、配置里出现启动器不认识的字段时，
+    配置页仍然能打开和保存。
+    """
+    target = Path(path)
+    if not target.is_file():
+        return view_from_config(AppConfig())
+    with open(target, "rb") as fh:
+        data = tomllib.load(fh)
+    config = _app_config_from_dict(data)
+    config.validate()
+    return view_from_config(config)
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -316,19 +404,38 @@ def apply_view(data: dict[str, Any], view: ConfigView) -> dict[str, Any]:
     return merged
 
 
+def merge_dirty(disk: ConfigView, initial: ConfigView, edited: ConfigView) -> ConfigView:
+    """只保留表单里真正改过的字段；没动过的字段以磁盘最新值为准。
+
+    表单是打开时的快照：保存期间 WebUI 或手工编辑改过的同名字段，不能被表单里
+    的旧值静默覆盖。
+    """
+    values: dict[str, Any] = {}
+    for spec in FIELD_SPECS:
+        key = spec.view_key
+        changed = getattr(edited, key) != getattr(initial, key)
+        values[key] = getattr(edited, key) if changed else getattr(disk, key)
+    values["mcp_servers"] = (
+        edited.mcp_servers if edited.mcp_servers != initial.mcp_servers else disk.mcp_servers
+    )
+    return replace(disk, **values)
+
+
 def save_config(path: Path, view: ConfigView) -> None:
     """序列化配置：全量默认打底 → 叠加磁盘现有内容（含未知字段）→ 覆盖展示字段。
 
-    写盘前跑一遍模型校验：不合法直接抛错、不写盘，避免写出服务启动时拒绝加载的配置。
+    写盘前跑一遍模型校验与监听地址校验：不合法直接抛错、不写盘，避免写出服务
+    启动时拒绝加载的配置；写盘走临时文件 + 回读校验 + 原子替换（见 ``_write_toml``）。
     """
+    validate_webui_host(view.webui_host)
+    check_webui_exposure(view.webui_host, view.webui_token)
     data: dict[str, Any] = asdict(AppConfig())
     if path.is_file():
         with open(path, "rb") as fh:
             data = _deep_merge(data, tomllib.load(fh))
     data = apply_view(data, view)
-    AppConfig.from_dict(data).validate()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(dump_config_toml(data), encoding="utf-8")
+    _app_config_from_dict(data).validate()
+    _write_toml(path, data)
 
 
 def ensure_webui_enabled(path: Path) -> bool:
@@ -350,12 +457,18 @@ def ensure_webui_enabled(path: Path) -> bool:
         return False
 
     webui["enabled"] = True
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(dump_config_toml(data), encoding="utf-8")
+    _write_toml(path, data)
     return True
 
 
 def webui_url(view: ConfigView) -> str:
-    """管理面板地址；监听 0.0.0.0 时用回环地址供浏览器访问。"""
-    host = "127.0.0.1" if view.webui_host == "0.0.0.0" else view.webui_host
-    return f"http://{host}:{view.webui_port}/webui/"
+    """管理面板地址；监听 0.0.0.0 / :: 时用回环地址供浏览器访问。
+
+    令牌走 URL fragment（``#token=``）：前端从 fragment 读进 sessionStorage 后带
+    Bearer 头；用 query 传会进访问日志。IPv6 字面量按规范加方括号。
+    """
+    host = format_host(connect_host(view.webui_host))
+    url = f"http://{host}:{view.webui_port}/webui/"
+    if view.webui_token:
+        url += f"#token={quote(view.webui_token, safe='')}"
+    return url

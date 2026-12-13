@@ -254,6 +254,7 @@
     "adapters.qq_official.token": {"label": "Access Token", "type": "secret", "hint": "留空则用 App ID + Secret 自动获取并刷新"},
     "adapters.qq_official.webhook_port": {"label": "Webhook 端口", "type": "int", "min": 1, "max": 65535},
     "adapters.qq_official.webhook_path": {"label": "Webhook 路径", "type": "str"},
+    "adapters.qq_official.webhook_host": {"label": "Webhook 监听地址", "type": "str", "hint": "默认 127.0.0.1；需要公网回调时改成 0.0.0.0 并自行做反向代理与 HTTPS"},
 
     "adapters.qq_onebot.enabled": {"label": "启用 OneBot 适配器", "type": "bool"},
     "adapters.qq_onebot.ws_url": {"label": "WS 地址", "type": "str", "hint": "OneBot v11 反向 WebSocket 地址"},
@@ -268,7 +269,7 @@
       "hint": "127.0.0.1 仅本机可访问；0.0.0.0 允许局域网访问"
     },
     "webui.port": { "label": "端口", "type": "int", "min": 1, "max": 65535, "restart": true },
-    "webui.token": { "label": "访问令牌", "type": "secret", "restart": true, "hint": "留空则不鉴权" }
+    "webui.token": { "label": "访问令牌", "type": "secret", "hint": "留空则不鉴权（仅限本机回环访问）；修改后立即生效" }
   },
   "key_labels": {
     "isolated": "本群独立会话",

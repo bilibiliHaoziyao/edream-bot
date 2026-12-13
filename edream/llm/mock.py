@@ -16,7 +16,9 @@ class MockProvider(LLMProvider):
     name = "mock"
 
     async def chat(self, messages: list[Message], **kwargs: Any) -> str:
-        user_texts = [m["content"] for m in messages if m.get("role") == "user"]
+        user_texts = [
+            m.get("content") or "" for m in messages if m.get("role") == "user"
+        ]
         if not user_texts:
             return "（我在呢，你想聊点什么？）"
         last = user_texts[-1].strip()

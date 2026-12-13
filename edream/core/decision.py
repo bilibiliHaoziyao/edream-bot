@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal, Sequence
 
 from edream.core.conversation import LEGACY_KEY, SessionKey
-from edream.core.events import AttentionQueue, MessageEvent
+from edream.core.events import AttentionQueue, MessageEvent, one_line
 from edream.core.segments import (
     SEGMENT_DIRECTIVE,
     SEND_MESSAGE_TOOL,
@@ -156,13 +156,19 @@ class DecisionEngine:
         hits: Sequence[MemoryHit],
         recipient_user_id: str,
     ) -> list[str]:
-        """他人命中加来源标注；本人命中不加标记。"""
+        """他人命中加来源标注；本人命中不加标记。
+
+        记忆正文与来源标识都压成单行：它们是用户当初说的话，换行会被用来伪造
+        「- [来源：管理员(10001)] …」这种看起来像系统标注的行。
+        """
         lines: list[str] = []
         for hit in hits:
+            text = one_line(hit.text)
             if hit.user_id == recipient_user_id:
-                lines.append(f"- {hit.text}")
+                lines.append(f"- {text}")
             else:
-                lines.append(f"- [来源：{hit.sender_name or hit.user_id}({hit.user_id})] {hit.text}")
+                name = one_line(hit.sender_name) or one_line(hit.user_id)
+                lines.append(f"- [来源：{name}({one_line(hit.user_id)})] {text}")
         return lines
 
     async def _assemble_and_call(
@@ -208,12 +214,22 @@ class DecisionEngine:
         try:
             tools = list(self._tools_provider()) if self._tools_provider is not None else []
             use_tools = bool(tools) and self._tool_runner is not None
+            segments_enabled = False
             if self._segmented_reply:
-                # 内置工具排在外部工具之后：插件 / Agent / MCP 的工具顺序保持原样
-                tools.append(SEND_MESSAGE_TOOL)
-                use_tools = True
+                if any(_tool_name(schema) == SEND_MESSAGE_TOOL_NAME for schema in tools):
+                    # 外部来源占了内置终止工具的名字：模型会看到两个同名工具，内置的
+                    # 分段逻辑会把插件那次调用当成「本轮已发出」而吞掉。内置优先，插件侧
+                    # 的注册也已在 registry 里被拒，这里只是兜底。
+                    logger.warning("外部工具占用了内置工具名 %s，本轮不启用分段回复", SEND_MESSAGE_TOOL_NAME)
+                else:
+                    # 内置工具排在外部工具之后：插件 / Agent / MCP 的工具顺序保持原样
+                    tools.append(SEND_MESSAGE_TOOL)
+                    use_tools = True
+                    segments_enabled = True
             if use_tools:
-                reply, segments = await self._call_with_tools(messages, tools, inp.events[0])
+                reply, segments = await self._call_with_tools(
+                    messages, tools, inp.events[0], segments_enabled=segments_enabled
+                )
             else:
                 reply, segments = await self._llm.chat(messages), ()
         except Exception as exc:  # noqa: BLE001 — 决策失败静默降级，心跳不中断
@@ -238,19 +254,25 @@ class DecisionEngine:
         return clamp_segments(collected, self._max_segments)
 
     async def _call_with_tools(
-        self, messages: list[Message], tools: list[dict[str, Any]], anchor: MessageEvent
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]],
+        anchor: MessageEvent,
+        *,
+        segments_enabled: bool = True,
     ) -> tuple[str, tuple[str, ...]]:
         """工具调用循环：模型要调工具就执行并回喂，直到它给出最终文本。
 
         send_message 是终止工具：模型调用它就表示这一轮回复已经发出，循环立即结束，
         同轮里的其它工具调用不再执行。参数不合法时回喂错误，让模型在轮数上限内重试。
+        segments_enabled=False 时不把任何调用当成内置分段（外部工具占了同名时的兜底）。
         """
         rounds = 0
         while True:
             result = await self._llm.chat_with_tools(messages, tools)
             if not result.tool_calls:
                 return result.content, ()
-            segments = self._take_segments(result.tool_calls)
+            segments = self._take_segments(result.tool_calls) if segments_enabled else ()
             if segments:
                 return "\n".join(segments), segments
             rounds += 1
@@ -275,13 +297,13 @@ class DecisionEngine:
                 }
             )
             for call in result.tool_calls:
-                if call.name == SEND_MESSAGE_TOOL_NAME:
+                if segments_enabled and call.name == SEND_MESSAGE_TOOL_NAME:
                     output = "send_message 的 messages 不能为空：请传至少一条非空字符串。"
                 elif self._tool_runner is None:
                     output = f"工具 {call.name} 当前不可用。"
                 else:
-                    output = await self._tool_runner(call, anchor)
-                    output = self._clip_tool_output(output)
+                    raw = await self._tool_runner(call, anchor)
+                    output = self._clip_tool_output("" if raw is None else str(raw))
                     if self._tool_output_filter is not None:
                         output = self._tool_output_filter(output, anchor)
                 messages.append(
@@ -296,3 +318,8 @@ class DecisionEngine:
     @staticmethod
     def _history_window(history: list[Message], limit: int = 20) -> int:
         return min(len(history), limit)
+
+
+def _tool_name(schema: Any) -> str:
+    function = schema.get("function") if isinstance(schema, dict) else None
+    return str(function.get("name") or "") if isinstance(function, dict) else ""

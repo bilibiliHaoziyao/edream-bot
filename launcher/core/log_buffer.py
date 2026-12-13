@@ -30,10 +30,14 @@ class LogBuffer:
         self._threads: list[threading.Thread] = []
 
     def attach(self, proc: subprocess.Popen) -> None:
-        """起 daemon 线程逐行读取 proc.stdout，清洗后写入缓冲。"""
+        """起 daemon 线程逐行读取 proc.stdout，清洗后写入缓冲。
+
+        每次启动服务都会 attach 一次：先清掉已结束的读取线程，避免句柄只增不减。
+        """
         thread = threading.Thread(target=self._consume, args=(proc,), daemon=True)
 
         with self._lock:
+            self._threads = [item for item in self._threads if item.is_alive()]
             self._threads.append(thread)
         thread.start()
 

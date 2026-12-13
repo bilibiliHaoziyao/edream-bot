@@ -94,7 +94,10 @@ class QQAdapter(ABC):
         return removed
 
     async def _handle_reply(self, event: MessageEvent, reply: str) -> None:
-        target = self._targets.pop(event.event_id, None)
+        # 只读不弹出：分段回复会对同一个 event 连发多条，弹掉第一条的目标后，
+        # 后面的段就丢了 msg_id（官方平台被动回复必须带 msg_id）。
+        # 目标由 AgentCore 在本轮出站结束后通过 discard_targets 统一清理。
+        target = self._targets.get(event.event_id)
         if target is None and event.chat_type == "group" and event.group_id:
             # 主动消息无登记目标：按事件自带的群信息构造出站目标
             target = ReplyTarget("group", event.group_id)
@@ -128,3 +131,14 @@ def strip_mention(content: str) -> str:
     if cleaned.startswith("@"):
         cleaned = cleaned[1:].strip()
     return cleaned
+
+
+MAX_INBOUND_CHARS = 4000
+
+
+def clamp_inbound(content: str) -> str:
+    """入站正文限长：超长消息截断，避免单条消息把事件循环和上下文撑爆。"""
+    text = content or ""
+    if len(text) <= MAX_INBOUND_CHARS:
+        return text
+    return text[:MAX_INBOUND_CHARS] + "…（消息过长，已截断）"

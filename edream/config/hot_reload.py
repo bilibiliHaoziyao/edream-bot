@@ -40,7 +40,6 @@ _RESTART_REQUIRED_FIELDS = frozenset(
         "webui.enabled",
         "webui.host",
         "webui.port",
-        "webui.token",        # 鉴权依赖启动时闭包捕获
     }
 )
 
