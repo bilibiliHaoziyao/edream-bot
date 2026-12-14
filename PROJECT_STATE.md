@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.1 已实现并本地验证，待推送 main 与打 tag `launcher-v1.0.0.1`**（核心 0.5.0 已发布，不需要更新）。1.0.0.1 内容：启动器不再是单 exe（onedir 多文件 + Inno Setup 安装程序 + 便携 zip，安装程序可用 `/PORTABLE=1` 解压）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号（核心 0.5.0 / 启动器 1.0.0，分 tag 发布）；平台接入从可连接掉成不可连接时给管理员发邮件提醒（发信配置在面板「设置 → 下线提醒」里自己填）。0.4.7（全量代码审查修复）与 0.4.6（平台接入与模型服务添加式重做、微信 / 企业微信 / 抖音 / B站）已发布。下一步：M6 剩余（游戏陪玩 Beta、插件市场）
+**启动器 1.0.0.1 已发布（tag `launcher-v1.0.0.1`，全量 pytest 964 项绿）**；核心 0.5.0 不需要更新。1.0.0.1 内容：启动器不再是单 exe（onedir 多文件 + Inno Setup 安装程序 + 便携 zip，安装程序可用 `/PORTABLE=1` 解压）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号（核心 0.5.0 / 启动器 1.0.0，分 tag 发布）；平台接入从可连接掉成不可连接时给管理员发邮件提醒（发信配置在面板「设置 → 下线提醒」里自己填）。0.4.7（全量代码审查修复）与 0.4.6（平台接入与模型服务添加式重做、微信 / 企业微信 / 抖音 / B站）已发布。下一步：M6 剩余（游戏陪玩 Beta、插件市场）
 
 ## 已完成补充（启动器 1.0.0.1，2026-12-14）
 
@@ -13,8 +13,8 @@
 - 可解压：`setup.exe /TASKS="portablemode" /VERYSILENT /DIR=...`（或在向导里勾选「便携模式」）只铺文件，不写注册表 / 不建快捷方式 / 不装卸载器：`Uninstallable=not IsTaskSelected('portablemode')`、`CreateUninstallRegKey=...`、图标 `Check: not IsTaskSelected('portablemode')`。这两个是 `[Setup]` 指令（接受脚本布尔表达式），不是 `[Code]` 变量——写成 `X := False` 编译不过（踩过两次）；脚本不含 Pascal 代码段；zip 解压即用
 - 启动器自更新检查：`launcher/core/selfupdate.py`（只认 `launcher-v*`，四段式版本按段比较，优先给安装程序直链，取不到退 Release 页面）；关于页「检查启动器更新」+「下载新版本」；开启自动检查时启动后后台查一次（失败不弹窗）；核心提示「请升级启动器」时联动查一次；只能检查不能静默自更新
 - 公共查询模块 `launcher/core/releases.py`：按 tag 规则查最新版（API latest → 列表 → 重定向 → Atom，来源之间可取消）、取资产（只认 github.com）；核心引导与自更新共用，探测逻辑不再各写一份
-- 验证：全量 pytest 962 项绿（基线 942）；`py_compile`；两个 workflow YAML 可解析。**安装程序编译只能在 Windows CI 上验证**（本机是 Linux，没有 Inno Setup）
-- 待办：推送 main；打 `launcher-v1.0.0.1`；核对启动器 Release 的两个资产（安装程序 + 便携 zip）
+- 验证：全量 pytest 964 项绿（基线 942）；`py_compile`；两个 workflow YAML 可解析。安装程序在 Windows CI 上编译通过（Inno Setup 6.7.1）；本机是 Linux，**安装 / 便携模式的实际运行没有跑过**，需要用户在 Windows 上试一次
+- 推送与发布：main（28fe630 / d7abaea / 6d018af）已推送；tag `launcher-v1.0.0.1` 指向 28fe630。头两次构建的安装程序编译失败（`WizardSilent := True`、`CreateUninstallRegKey := False` 都不是可赋值的脚本变量），修到 main 后用 `workflow_dispatch`（part=launcher，tag=launcher-v1.0.0.1）从 main 6d018af 重跑成功——**tag 指向的源码缺这两次修复，产物来自 main**。Release 含 `edream-launcher-setup-1.0.0.1.exe`（156 MB）与 `edream-launcher-1.0.0.1-win64.zip`（185 MB），已下载核对：安装程序是合法 Inno 安装包，zip 2878 个条目无损坏、含 exe 与 `_internal/`；失败记录残留 0。仓库「最新 Release」现在是 `launcher-v1.0.0.1`：1.0.0 及更新的启动器查核心时会跳过它，0.4.7 及更早的启动器检查更新会报下载失败（已知限制）
 
 ## 已完成补充（0.5.0 独立编号 + 下线提醒，2026-12-14）
 
