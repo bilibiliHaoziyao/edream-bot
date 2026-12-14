@@ -14,7 +14,7 @@
 - 启动器自更新检查：`launcher/core/selfupdate.py`（只认 `launcher-v*`，四段式版本按段比较，优先给安装程序直链，取不到退 Release 页面）；关于页「检查启动器更新」+「下载新版本」；开启自动检查时启动后后台查一次（失败不弹窗）；核心提示「请升级启动器」时联动查一次；只能检查不能静默自更新
 - 公共查询模块 `launcher/core/releases.py`：按 tag 规则查最新版（API latest → 列表 → 重定向 → Atom，来源之间可取消）、取资产（只认 github.com）；核心引导与自更新共用，探测逻辑不再各写一份
 - 验证：全量 pytest 964 项绿（基线 942）；`py_compile`；两个 workflow YAML 可解析。安装程序在 Windows CI 上编译通过（Inno Setup 6.7.1）；本机是 Linux，**安装 / 便携模式的实际运行没有跑过**，需要用户在 Windows 上试一次
-- 推送与发布：main（28fe630 / d7abaea / 6d018af）已推送；tag `launcher-v1.0.0.1` 指向 28fe630。头两次构建的安装程序编译失败（`WizardSilent := True`、`CreateUninstallRegKey := False` 都不是可赋值的脚本变量），修到 main 后用 `workflow_dispatch`（part=launcher，tag=launcher-v1.0.0.1）从 main 6d018af 重跑成功——**tag 指向的源码缺这两次修复，产物来自 main**。Release 含 `edream-launcher-setup-1.0.0.1.exe`（156 MB）与 `edream-launcher-1.0.0.1-win64.zip`（185 MB），已下载核对：安装程序是合法 Inno 安装包，zip 2878 个条目无损坏、含 exe 与 `_internal/`；失败记录残留 0。仓库「最新 Release」现在是 `launcher-v1.0.0.1`：1.0.0 及更新的启动器查核心时会跳过它，0.4.7 及更早的启动器检查更新会报下载失败（已知限制）
+- 推送与发布：main（28fe630 / d7abaea / 6d018af / 6efd57d / 2c161d8）已推送。头两次构建的安装程序编译失败（`WizardSilent := True`、`CreateUninstallRegKey := False` 都不是可赋值的脚本变量），修到 main 后用 `workflow_dispatch`（part=launcher，tag=launcher-v1.0.0.1）从 main 6d018af 重跑成功；随后把 tag `launcher-v1.0.0.1` 移到 `2c161d8`（含两次修复与文档，差异只是 PROJECT_STATE.md）并强制推送，由 tag Push 再构建一次并覆盖 Release 资产——**tag 指向与产物源码现已一致**，构建成功。Release 含 `edream-launcher-setup-1.0.0.1.exe`（156 MB）与 `edream-launcher-1.0.0.1-win64.zip`（185 MB），新产物已重新下载核对：安装程序是合法 Inno 安装包，zip 2878 个条目无损坏、含 exe 与 `_internal/`；失败记录残留 0。仓库「最新 Release」现在是 `launcher-v1.0.0.1`：1.0.0 及更新的启动器查核心时会跳过它，0.4.7 及更早的启动器检查更新会报下载失败（已知限制）
 
 ## 已完成补充（0.5.0 独立编号 + 下线提醒，2026-12-14）
 
