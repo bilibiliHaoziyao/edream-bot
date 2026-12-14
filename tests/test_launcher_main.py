@@ -34,6 +34,25 @@ def test_selftest_rebinds_stdout_when_none(monkeypatch, capfd):
     assert "运行模式" in out
 
 
+def test_selftest_reencodes_ansi_stream(monkeypatch):
+    """流存在但编码是系统 ANSI 代码页时（CI 的 cp1252、被重定向的管道），中文 print 不能崩。
+
+    onedir 打包后自检就是这样崩的：流不是 None，不会走重建分支，cp1252 编不了中文。
+    """
+    import io
+
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    try:
+        assert launcher_main.main(["--selftest"]) == 0
+        sys.stdout.flush()
+        text = raw.getvalue().decode("utf-8")
+    finally:
+        sys.stdout.detach()  # 别让 TextIOWrapper 析构时关掉 BytesIO
+    assert "启动器版本" in text
+    assert "核心版本" in text
+
+
 def test_selftest_returns_nonzero_when_data_dir_unwritable(monkeypatch, tmp_path, capsys):
     """自检发现阻断项必须返回非 0，否则 CI 冒烟永远不会失败。"""
     from launcher.core import paths

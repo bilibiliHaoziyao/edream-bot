@@ -5,8 +5,10 @@
 ; 产物：dist-installer\edream-launcher-setup-<版本>.exe
 ;
 ; 解压（免安装 / 便携）：
-;   edream-launcher-setup-<版本>.exe /PORTABLE=1 /DIR=D:\EDream
+;   edream-launcher-setup-<版本>.exe /PORTABLE=1 /VERYSILENT /DIR=D:\EDream
 ; 只把文件铺到目标目录：不写注册表、不建快捷方式、不装卸载器、装完不自动启动。
+; /VERYSILENT 可省略：静默只能由命令行给（WizardSilent 是只读函数，脚本里设不了），
+; 省略时仍是便携模式，只是会显示安装向导。
 ;
 ; 本文件含中文，必须存成 UTF-8 with BOM（Inno Setup 6 的要求）。
 
@@ -73,7 +75,6 @@ begin
   Portable := ExpandConstant('{param:PORTABLE|0}') = '1';
   if Portable then
   begin
-    WizardSilent := True;
     CreateUninstallRegKey := False;
     Uninstallable := False;
   end;

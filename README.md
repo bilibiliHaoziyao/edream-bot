@@ -333,7 +333,7 @@ pytest -v                # 836 个单元测试
 | 环境自举 | 首次启动服务自动生成默认 `edream.toml`（exe 同目录不可写时回退 `%LOCALAPPDATA%\EDream`），并确保启用 WebUI |
 | 关于页 | 跳转 B站主页与 GitHub 仓库，列出作者、许可证与界面素材来源（0.4.0）；「检查启动器更新」查到新版本后给出下载入口（1.0.0.1） |
 
-实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine + QtSvg，GPL-3.0），0.4.0 起界面为蔚蓝档案风格。源码在 `launcher/`，打包规格 `launcher/launcher.spec`（空壳，onedir）与 `launcher/core.spec`（核心包），安装脚本 `launcher/installer/edream-launcher.iss`（Inno Setup），Windows 构建 workflow 为 `.github/workflows/launcher.yml`。**0.5.0 起启动器与核心各自独立编号、分开发布**：核心打 tag `v*`（构建 `edream-core-win64.zip` + `.sha256` 附到核心 Release），启动器打 tag `launcher-v*`（构建 onedir 目录后编译成安装程序 `edream-launcher-setup-<版本>.exe` 与便携 zip `edream-launcher-<版本>-win64.zip`，附到启动器自己的 Release）；启动器版本号与核心版本号不再相同，核心仍可在启动器的「核心」页一键更新，启动器自己的新版本在「关于」页检查后手动下载安装。**免安装**：`edream-launcher-setup-<版本>.exe /PORTABLE=1 /DIR=D:\EDream` 只解压文件，不写注册表、不建快捷方式。Linux / macOS 用户请直接使用命令行方式。
+实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine + QtSvg，GPL-3.0），0.4.0 起界面为蔚蓝档案风格。源码在 `launcher/`，打包规格 `launcher/launcher.spec`（空壳，onedir）与 `launcher/core.spec`（核心包），安装脚本 `launcher/installer/edream-launcher.iss`（Inno Setup），Windows 构建 workflow 为 `.github/workflows/launcher.yml`。**0.5.0 起启动器与核心各自独立编号、分开发布**：核心打 tag `v*`（构建 `edream-core-win64.zip` + `.sha256` 附到核心 Release），启动器打 tag `launcher-v*`（构建 onedir 目录后编译成安装程序 `edream-launcher-setup-<版本>.exe` 与便携 zip `edream-launcher-<版本>-win64.zip`，附到启动器自己的 Release）；启动器版本号与核心版本号不再相同，核心仍可在启动器的「核心」页一键更新，启动器自己的新版本在「关于」页检查后手动下载安装。**免安装**：`edream-launcher-setup-<版本>.exe /PORTABLE=1 /VERYSILENT /DIR=D:\EDream` 只解压文件，不写注册表、不建快捷方式（`/VERYSILENT` 可省略）。Linux / macOS 用户请直接使用命令行方式。
 
 > 启动器配置与 QQ 风控免责声明同上：项目只做标准协议客户端，不分发、不内置任何 QQ 协议端。
 

@@ -10,28 +10,31 @@ import sys
 
 
 def _ensure_stdio() -> None:
-    """PyInstaller console=False 时 sys.stdout/stderr 为 None，从 fd 1/2 重建。
+    """保证 stdout / stderr 能写出中文并逐行刷新。
 
-    仅当为 None 时重绑（源码模式不动）；这样 headless 日志能回传父进程，
-    --selftest 的 print 也不再是空操作。抽成公共函数供两个非 GUI 模式复用。
+    两种坑都要处理：PyInstaller console=False 时流可能是 None（从 fd 1/2 重建）；
+    流存在但编码是系统 ANSI 代码页时（CI 的 cp1252、被重定向的管道），中文 print 会抛
+    UnicodeEncodeError——统一改成 UTF-8（errors=replace）。父进程按 UTF-8 读子进程
+    日志（见 core/process.py），两边一致。
     """
     import io
     import os
 
-    if sys.stdout is None:
+    for name, fd in (("stdout", 1), ("stderr", 2)):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            try:
+                stream = io.TextIOWrapper(
+                    os.fdopen(fd, "wb"), encoding="utf-8", errors="replace", line_buffering=True
+                )
+            except OSError:
+                stream = io.StringIO()
+            setattr(sys, name, stream)
+            continue
         try:
-            sys.stdout = io.TextIOWrapper(os.fdopen(1, "wb"), encoding="utf-8", errors="replace", line_buffering=True)
-        except OSError:
-            sys.stdout = io.StringIO()
-    if sys.stderr is None:
-        try:
-            sys.stderr = io.TextIOWrapper(os.fdopen(2, "wb"), encoding="utf-8", errors="replace", line_buffering=True)
-        except OSError:
-            sys.stderr = io.StringIO()
-    try:
-        sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
-    except AttributeError:
-        pass
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except (AttributeError, ValueError, OSError):
+            pass  # 不是 TextIOWrapper（已被别处换成自定义流）：保持原样
 
 
 def _run_gui() -> int:

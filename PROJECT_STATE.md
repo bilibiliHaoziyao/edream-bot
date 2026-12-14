@@ -10,7 +10,7 @@
 
 - 用户诉求：启动器更新 1.0.0.1；超级拆解，不再是单 exe；新增安装程序（可被解压）；新增可检查启动器更新
 - 拆解：PyInstaller onefile → onedir（`edream-launcher.exe` + `_internal/`）；`launcher/installer/edream-launcher.iss`（Inno Setup 6，UTF-8 with BOM）编译出 `edream-launcher-setup-1.0.0.1.exe`；另出便携 zip `edream-launcher-1.0.0.1-win64.zip`；Release 资产从单个 exe 改为这两个文件
-- 可解压：`setup.exe /PORTABLE=1 /DIR=...` 只铺文件，不写注册表 / 不建快捷方式 / 不装卸载器（`WizardSilent` + `CreateUninstallRegKey := False` + `Uninstallable := False` + 图标 `Check: NotPortable`）；zip 解压即用
+- 可解压：`setup.exe /PORTABLE=1 /VERYSILENT /DIR=...` 只铺文件，不写注册表 / 不建快捷方式 / 不装卸载器（`CreateUninstallRegKey := False` + `Uninstallable := False` + 图标 `Check: NotPortable`；静默只能由命令行给，`/VERYSILENT` 可省略）；zip 解压即用
 - 启动器自更新检查：`launcher/core/selfupdate.py`（只认 `launcher-v*`，四段式版本按段比较，优先给安装程序直链，取不到退 Release 页面）；关于页「检查启动器更新」+「下载新版本」；开启自动检查时启动后后台查一次（失败不弹窗）；核心提示「请升级启动器」时联动查一次；只能检查不能静默自更新
 - 公共查询模块 `launcher/core/releases.py`：按 tag 规则查最新版（API latest → 列表 → 重定向 → Atom，来源之间可取消）、取资产（只认 github.com）；核心引导与自更新共用，探测逻辑不再各写一份
 - 验证：全量 pytest 962 项绿（基线 942）；`py_compile`；两个 workflow YAML 可解析。**安装程序编译只能在 Windows CI 上验证**（本机是 Linux，没有 Inno Setup）
