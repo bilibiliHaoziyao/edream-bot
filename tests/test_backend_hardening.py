@@ -21,10 +21,11 @@ import httpx
 import numpy as np
 import pytest
 
-from edream.adapters.base import ParsedInbound, QQAdapter
+from edream.adapters.base import AdapterTypeSpec, ParsedInbound, QQAdapter
+from edream.adapters.registry import AdapterRegistry
 from edream.adapters.supervisor import AdapterSupervisor
 from edream.cli.start import webui_exposure_problem
-from edream.config import AppConfig, LLMConfig, MemoryConfig, WebUIConfig
+from edream.config import AdapterInstanceConfig, AppConfig, LLMConfig, MemoryConfig, WebUIConfig
 from edream.config.loader import QQOfficialConfig, QQOneBotConfig
 from edream.config.toml_writer import dump_config_toml
 from edream.core import AgentCore, MessageEvent
@@ -56,9 +57,6 @@ from edream.memory.store import LongTermMemory
         {"feed": {"keywords": [None]}},
         {"core": {"decision_batch_size": 0}},
         {"core": {"short_term_window": 0}},
-        {"adapters": {"qq_official": {"webhook_port": 99999}}},
-        {"adapters": {"qq_official": {"webhook_path": "no-slash"}}},
-        {"adapters": {"qq_onebot": {"ws_url": "http://127.0.0.1:3001"}}},
         {"llm": {"provider": "openai_compat", "base_url": "127.0.0.1:11434"}},
         {"webui": {"host": "not a host"}},
         {"conversation": {"groups": {"²": {"isolated": True}}}},
@@ -68,6 +66,29 @@ def test_config_validation_rejects_bad_values(patch):
     config = AppConfig()
     with pytest.raises(ValueError):
         config.apply_runtime_patch(patch)
+
+
+def test_adapter_type_specs_reject_bad_values():
+    """平台专有参数由平台类型的字段表与工厂校验（配置层只管结构）。"""
+    from edream.adapters.official import QQ_OFFICIAL_SPEC
+    from edream.adapters.onebot import ONEBOT_SPEC
+
+    for spec, bad in (
+        (QQ_OFFICIAL_SPEC, {"app_id": "a", "secret": "s", "webhook_port": 99999}),
+        (QQ_OFFICIAL_SPEC, {"app_id": "a", "secret": "s", "webhook_path": "no-slash"}),
+        (ONEBOT_SPEC, {"ws_url": "http://127.0.0.1:3001"}),
+    ):
+        with pytest.raises(ValueError):
+            spec.factory("x", spec.validate_config(bad), None)
+    for spec, incomplete in (
+        (QQ_OFFICIAL_SPEC, {}),
+        (QQ_OFFICIAL_SPEC, {"app_id": "a"}),
+        (ONEBOT_SPEC, {"ws_url": ""}),
+    ):
+        with pytest.raises(ValueError):
+            spec.validate_config(incomplete)
+    with pytest.raises(ValueError):
+        ONEBOT_SPEC.validate_config({"ws_url": "ws://x", "unknown": 1})
 
 
 def test_config_accepts_ipv6_and_wildcard_hosts():
@@ -90,7 +111,7 @@ def test_from_dict_rejects_non_dict_sections():
 
 
 def test_qq_official_webhook_host_defaults_to_loopback():
-    config = QQOfficialConfig(enabled=True, app_id="a", secret="s")
+    config = QQOfficialConfig(app_id="a", secret="s")
     assert config.webhook_host == "127.0.0.1"  # 旧实现硬编码 0.0.0.0
     config.validate()
 
@@ -186,13 +207,15 @@ class FailingAdapter(RecordingAdapter):
 
 async def test_supervisor_removes_dangling_handler_after_failed_start(tmp_path):
     config = AppConfig(memory=MemoryConfig(enabled=False, db_path=str(tmp_path / "mem.db")))
-    config.adapters.qq_official.enabled = True
-    config.adapters.qq_official.app_id = "app"
-    config.adapters.qq_official.secret = "s"
+    config.adapters.instances = [
+        AdapterInstanceConfig(id="qq_official", type="fake", config={})
+    ]
     agent = AgentCore(config=config, llm=MockProvider())
-    supervisor = AdapterSupervisor(
-        config, agent, builders={"qq_official": lambda _c, a: FailingAdapter(a)}
+    registry = AdapterRegistry()
+    registry.register(
+        AdapterTypeSpec(type="fake", label="假平台", factory=lambda _id, _cfg, a: FailingAdapter(a))
     )
+    supervisor = AdapterSupervisor(config, agent, registry)
     await supervisor.apply()
     assert "qq_official" not in agent._reply_handlers  # 启动失败不能留下能发消息的幽灵
     assert supervisor.adapters == []

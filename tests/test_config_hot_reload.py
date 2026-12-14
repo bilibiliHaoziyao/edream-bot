@@ -6,7 +6,13 @@ import tomllib
 import httpx
 import pytest
 
-from edream.config import AppConfig, MemoryConfig, dump_config_toml
+from edream.config import (
+    AdapterInstanceConfig,
+    AppConfig,
+    MemoryConfig,
+    ProviderConfig,
+    dump_config_toml,
+)
 from edream.core import AgentCore
 from edream.llm import MockProvider
 from edream.memory import UserProfileStore
@@ -60,43 +66,119 @@ def test_restart_required_fields_not_applied_but_saved():
     config = AppConfig()
     result = config.apply_runtime_patch(
         {
-            "llm": {"provider": "openai_compat", "base_url": "https://api.example.com/v1", "api_key": "k"},
             "memory": {"db_path": "/tmp/other.db"},
             "webui": {"port": 7000},
         }
     )
     assert result.reloaded == []
-    assert set(result.restart_required) == {
-        "llm.provider", "llm.base_url", "llm.api_key",
-        "memory.db_path", "webui.port",
-    }
+    assert set(result.restart_required) == {"memory.db_path", "webui.port"}
     # 运行时对象不被污染
-    assert config.llm.provider == "mock"
     assert config.memory.db_path == "~/.edream/memory.db"
     assert config.webui.port == 6185
     # 落盘配置含需重启字段的新值（重启后生效）
-    assert result.saved_config["llm"]["provider"] == "openai_compat"
+    assert result.saved_config["webui"]["port"] == 7000
 
 
-def test_adapter_fields_are_hot_and_applied_in_place():
+def test_llm_fields_are_hot_and_synced_to_legacy_mirror():
+    """模型服务热切换：llm.* 不再需要重启，四个旧字段跟着当前服务走。"""
+    config = AppConfig()
+    result = config.apply_runtime_patch(
+        {
+            "llm": {
+                "providers": [
+                    {
+                        "id": "deepseek",
+                        "type": "openai_compat",
+                        "base_url": "https://api.deepseek.com",
+                        "api_key": "k",
+                        "model": "deepseek-chat",
+                    },
+                    {"id": "offline", "type": "mock"},
+                ],
+                "active": "deepseek",
+            }
+        }
+    )
+    assert result.restart_required == []
+    # 旧镜像字段跟着当前服务一起变，所以也在热更列表里
+    assert set(result.reloaded) == {
+        "llm.providers", "llm.active",
+        "llm.provider", "llm.base_url", "llm.api_key", "llm.model",
+    }
+    assert config.llm.active == "deepseek"
+    assert config.llm.provider == "openai_compat"
+    assert config.llm.base_url == "https://api.deepseek.com"
+    assert config.llm.api_key == "k"
+    assert config.llm.model == "deepseek-chat"
+    # 运行时按属性读取：列表元素必须是数据类实例
+    assert all(isinstance(item, ProviderConfig) for item in config.llm.providers)
+
+    config.apply_runtime_patch({"llm": {"active": "offline"}})
+    assert config.llm.provider == "mock"
+    assert config.llm.api_key == ""
+
+
+def test_llm_provider_list_is_validated():
+    config = AppConfig()
+    for patch in (
+        {"llm": {"providers": [{"id": "a", "type": "openai_compat"}], "active": "a"}},  # 缺 base_url
+        {"llm": {"providers": [{"id": "a", "type": "openai_compat", "base_url": "127.0.0.1:1"}], "active": "a"}},
+        {"llm": {"providers": [{"id": "a", "type": "mock"}], "active": "b"}},  # active 指向不存在的服务
+        {"llm": {"providers": [{"id": "a", "type": "mock"}, {"id": "a", "type": "mock"}], "active": "a"}},
+    ):
+        with pytest.raises(ValueError):
+            config.apply_runtime_patch(patch)
+    assert config.llm.providers == []
+    assert config.llm.provider == "mock"
+
+
+def test_adapter_instances_are_hot_and_applied_in_place():
     """平台接入改完即生效：热更就地写入，由 AdapterSupervisor 在运行中启停 / 重建。"""
     config = AppConfig()
     result = config.apply_runtime_patch(
-        {"adapters": {"qq_onebot": {"enabled": True, "ws_url": "ws://10.0.0.1:3001"}}}
+        {
+            "adapters": {
+                "instances": [
+                    {"id": "bot-a", "type": "qq_onebot", "config": {"ws_url": "ws://10.0.0.1:3001"}}
+                ]
+            }
+        }
     )
     assert result.restart_required == []
-    assert set(result.reloaded) == {"adapters.qq_onebot.enabled", "adapters.qq_onebot.ws_url"}
-    assert config.adapters.qq_onebot.enabled is True
-    assert config.adapters.qq_onebot.ws_url == "ws://10.0.0.1:3001"
-    assert result.saved_config["adapters"]["qq_onebot"]["ws_url"] == "ws://10.0.0.1:3001"
+    assert result.reloaded == ["adapters.instances"]
+    instance = config.adapters.instances[0]
+    assert isinstance(instance, AdapterInstanceConfig)
+    assert instance.config["ws_url"] == "ws://10.0.0.1:3001"
+    assert result.saved_config["adapters"]["instances"][0]["config"]["ws_url"] == "ws://10.0.0.1:3001"
 
 
-def test_adapter_enable_still_validates_required_fields():
-    """热更不等于跳过校验：启用官方 Bot 缺 app_id / secret 照样拒绝，且不污染内存对象。"""
+def test_adapter_instance_structure_is_validated():
+    """热更不等于跳过校验：保留名 / 重复 id / 旧段与实例并存都拒绝，且不污染内存对象。"""
     config = AppConfig()
-    with pytest.raises(ValueError):
-        config.apply_runtime_patch({"adapters": {"qq_official": {"enabled": True}}})
-    assert config.adapters.qq_official.enabled is False
+    for patch in (
+        {"adapters": {"instances": [{"id": "console", "type": "qq_onebot"}]}},
+        {"adapters": {"instances": [{"id": "Bad Id", "type": "qq_onebot"}]}},
+        {"adapters": {"instances": [{"id": "a", "type": "qq_onebot"}, {"id": "a", "type": "qq_onebot"}]}},
+        {"adapters": {"instances": [{"id": "a", "type": "qq_onebot", "config": 5}]}},
+        {"adapters": {"instances": [{"id": "a", "type": "qq_onebot", "unknown": 1}]}},
+        {"adapters": {"qq_onebot": {"enabled": True}}},  # 0.4.5 的旧段：运行时配置里只有 instances
+    ):
+        with pytest.raises((ValueError, TypeError)):
+            config.apply_runtime_patch(patch)
+    assert config.adapters.instances == []
+
+
+def test_legacy_adapter_sections_migrate_to_instances():
+    """0.4.5 的 [adapters.qq_*] 段升级成同 id 的实例（出站键不变）；全默认的旧段不迁移。"""
+    config = AppConfig.from_dict(
+        {"adapters": {"qq_onebot": {"enabled": True, "ws_url": "ws://10.0.0.1:3001"}}}
+    )
+    instance = config.adapters.instances[0]
+    assert (instance.id, instance.type, instance.enabled) == ("qq_onebot", "qq_onebot", True)
+    assert instance.config["ws_url"] == "ws://10.0.0.1:3001"
+    assert AppConfig.from_dict({"adapters": {"qq_official": {"enabled": False}}}).adapters.instances == []
+    with pytest.raises(TypeError):
+        AppConfig.from_dict({"adapters": {"qq_onebot": {"enabled": True, "typo": 1}}})
 
 
 def test_invalid_patch_does_not_pollute_memory_object():
@@ -167,18 +249,41 @@ async def test_put_response_contract_and_file_persist(tmp_path):
     async with make_client_for(app) as client:
         current = (await client.get("/api/config")).json()
         current["persona"]["prompt"] = "热更后的人格"
-        current["llm"]["base_url"] = "https://api.example.com/v1"
+        current["core"]["heartbeat_interval"] = 15.0
         resp = await client.put("/api/config", json=current)
         assert resp.status_code == 200
         body = resp.json()
         assert body["saved"] is True
         assert body["reloaded"] == ["persona.prompt"]
-        assert "llm.base_url" in body["restart_required"]
+        assert body["restart_required"] == ["core.heartbeat_interval"]
         assert agent.persona_prompt == "热更后的人格"  # AgentCore 行为可见变化
-        assert agent._config.llm.base_url != "https://api.example.com/v1"  # 需重启不热更
+        assert agent._config.core.heartbeat_interval == 30.0  # 需重启不热更
     data = tomllib.loads(config_file.read_text(encoding="utf-8"))
-    assert data["llm"]["base_url"] == "https://api.example.com/v1"  # 落盘含需重启新值
+    assert data["core"]["heartbeat_interval"] == 15.0  # 落盘含需重启新值
     assert data["persona"]["prompt"] == "热更后的人格"
+
+
+async def test_put_config_rejects_broken_adapter_instance(tmp_path):
+    """整份配置写入时，平台实例的专有参数按平台类型的字段表校验（拼错的键、缺必填都拒绝）。"""
+    agent = make_agent(tmp_path)
+    app = create_webui_app(agent, agent._config, config_path=tmp_path / "edream.toml")
+    async with make_client_for(app) as client:
+        for type_name, config in (
+            ("qq_onebot", {"ws_url": "ws://x", "typo": 1}),  # 拼错的键
+            ("qq_official", {}),  # 缺必填
+        ):
+            resp = await client.put(
+                "/api/config",
+                json={"adapters": {"instances": [{"id": "a", "type": type_name, "config": config}]}},
+            )
+            assert resp.status_code == 400
+        assert agent._config.adapters.instances == []
+        # 类型不可用（插件没加载）时跳过字段表校验：保存成功，平台接入页显示「类型不可用」
+        resp = await client.put(
+            "/api/config",
+            json={"adapters": {"instances": [{"id": "a", "type": "not_loaded", "config": {"x": 1}}]}},
+        )
+        assert resp.status_code == 200
 
 
 async def test_get_response_keys_unchanged(tmp_path):

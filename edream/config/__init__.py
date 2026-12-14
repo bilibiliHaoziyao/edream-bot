@@ -2,7 +2,10 @@ from edream.config.toml_writer import dump_config_toml
 from edream.config.hot_reload import RuntimeApplyResult
 from edream.config.loader import (
     DEFAULT_CONFIG_FILENAME,
+    LEGACY_PROVIDER_ID,
+    RESERVED_ADAPTER_IDS,
     AdaptersConfig,
+    AdapterInstanceConfig,
     AdminConfig,
     AgentConfig,
     AppConfig,
@@ -17,6 +20,7 @@ from edream.config.loader import (
     PersonaConfig,
     PluginsConfig,
     PresetConfig,
+    ProviderConfig,
     QQOfficialConfig,
     QQOneBotConfig,
     ReplyConfig,
@@ -32,7 +36,10 @@ from edream.config.m3 import (
 
 __all__ = [
     "DEFAULT_CONFIG_FILENAME",
+    "LEGACY_PROVIDER_ID",
+    "RESERVED_ADAPTER_IDS",
     "AdaptersConfig",
+    "AdapterInstanceConfig",
     "AdminConfig",
     "AgentConfig",
     "AppConfig",
@@ -50,6 +57,7 @@ __all__ = [
     "PluginsConfig",
     "PresetConfig",
     "ProactiveConfig",
+    "ProviderConfig",
     "QQOfficialConfig",
     "QQOneBotConfig",
     "RelationConfig",

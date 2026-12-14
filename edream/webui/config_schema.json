@@ -14,14 +14,12 @@
     { "key": "feed", "label": "视频投喂", "desc": "B 站视频推荐的关键词、频率与 Cookie" },
     { "key": "agent", "label": "文档助手", "desc": "沙箱工作区读写与文档生成（默认关闭）" },
     { "key": "mcp", "label": "MCP 客户端", "desc": "把外部 MCP 服务器的工具暴露给模型（默认关闭）" },
-    { "key": "adapters", "label": "平台接入", "desc": "QQ 官方机器人与 OneBot 适配器（默认关闭）" },
+    { "key": "adapters", "label": "平台接入", "desc": "添加式平台实例，在「设置 → 平台接入」里管理", "hidden": true },
     { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" },
     { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" },
     { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" }
   ],
   "groups": {
-    "adapters.qq_official": { "label": "QQ 官方机器人", "desc": "q.qq.com 开放平台 Bot" },
-    "adapters.qq_onebot": { "label": "OneBot v11 接入", "desc": "反向 WebSocket 连接" },
     "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
     "proactive.tiers": { "label": "各档位主动间隔", "desc": "单位：秒，0 表示该档位不主动" },
     "conversation.groups": { "label": "逐群配置", "desc": "为指定群号单独设置隔离与上下文窗口" }
@@ -30,8 +28,8 @@
     "llm.provider": {
       "label": "接口协议",
       "type": "select",
-      "restart": true,
-      "hint": "mock 为离线测试，不联网；openai_compat 适配 OpenAI、Ollama 等兼容接口",
+      "hidden": true,
+      "hint": "当前模型服务的镜像，在「设置 → 模型服务」里管理",
       "options": [
         { "value": "mock", "label": "离线测试（mock）" },
         { "value": "openai_compat", "label": "OpenAI 兼容接口" }
@@ -40,16 +38,33 @@
     "llm.base_url": {
       "label": "接口地址",
       "type": "str",
-      "restart": true,
-      "hint": "需带 /v1；Ollama 示例：http://127.0.0.1:11434/v1"
+      "hidden": true,
+      "hint": "当前模型服务的镜像，在「设置 → 模型服务」里管理"
     },
     "llm.api_key": {
       "label": "API 密钥",
       "type": "secret",
-      "restart": true,
-      "hint": "仅保存在本地配置文件，不会外传"
+      "hidden": true,
+      "hint": "当前模型服务的镜像，在「设置 → 模型服务」里管理"
     },
-    "llm.model": { "label": "模型名称", "type": "str", "hint": "例如 gpt-4o-mini、qwen3" },
+    "llm.model": {
+      "label": "模型名称",
+      "type": "str",
+      "hidden": true,
+      "hint": "当前模型服务的镜像，在「设置 → 模型服务」里管理"
+    },
+    "llm.providers": {
+      "label": "模型服务列表",
+      "type": "providers",
+      "hidden": true,
+      "hint": "添加式模型服务，在「设置 → 模型服务」里管理"
+    },
+    "llm.active": {
+      "label": "当前模型服务",
+      "type": "str",
+      "hidden": true,
+      "hint": "当前使用的模型服务 id，在「设置 → 模型服务」里切换"
+    },
     "llm.temperature": {
       "label": "采样温度",
       "type": "float",
@@ -58,7 +73,7 @@
       "hint": "0 ~ 2，越高回复越发散"
     },
     "llm.max_tokens": { "label": "单次最大生成长度", "type": "int", "min": 1, "hint": "单位：Token" },
-    "llm.timeout": { "label": "请求超时", "type": "float", "min": 0, "restart": true, "hint": "单位：秒" },
+    "llm.timeout": { "label": "请求超时", "type": "float", "min": 0, "hint": "单位：秒" },
 
     "persona.name": { "label": "人格名称", "type": "str", "hint": "忆梦对外使用的名字" },
     "persona.prompt": {
@@ -274,18 +289,12 @@
     },
     "mcp.tool_timeout": { "label": "工具调用超时", "type": "float", "min": 0, "restart": true, "hint": "单位：秒" },
 
-    "adapters.qq_official.enabled": {"label": "启用 QQ 官方机器人", "type": "bool"},
-    "adapters.qq_official.app_id": {"label": "App ID", "type": "str"},
-    "adapters.qq_official.secret": {"label": "App Secret", "type": "secret"},
-    "adapters.qq_official.token": {"label": "Access Token", "type": "secret", "hint": "留空则用 App ID + Secret 自动获取并刷新"},
-    "adapters.qq_official.webhook_port": {"label": "Webhook 端口", "type": "int", "min": 1, "max": 65535},
-    "adapters.qq_official.webhook_path": {"label": "Webhook 路径", "type": "str"},
-    "adapters.qq_official.webhook_host": {"label": "Webhook 监听地址", "type": "str", "hint": "默认 127.0.0.1；需要公网回调时改成 0.0.0.0 并自行做反向代理与 HTTPS"},
-
-    "adapters.qq_onebot.enabled": {"label": "启用 OneBot 适配器", "type": "bool"},
-    "adapters.qq_onebot.ws_url": {"label": "WS 地址", "type": "str", "hint": "OneBot v11 反向 WebSocket 地址"},
-    "adapters.qq_onebot.access_token": {"label": "Access Token", "type": "secret"},
-    "adapters.qq_onebot.reconnect_interval": {"label": "重连间隔", "type": "float", "min": 0, "hint": "单位：秒"},
+    "adapters.instances": {
+      "label": "平台接入实例",
+      "type": "instances",
+      "hidden": true,
+      "hint": "添加式平台实例，在「设置 → 平台接入」里管理"
+    },
 
     "webui.enabled": { "label": "启用管理面板", "type": "bool", "restart": true, "hint": "关闭后本面板将无法访问" },
     "webui.host": {

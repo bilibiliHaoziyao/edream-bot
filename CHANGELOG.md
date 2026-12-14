@@ -6,6 +6,46 @@
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-14
+
+### Added（平台接入与模型服务重做：添加式、热插拔）
+
+- **平台接入改成「添加式」**（像 AstrBot 一样）：每种平台是一个类型（配置字段表 + 工厂函数），用户在面板「设置 → 平台接入」里添加任意多个实例。实例 id 是消息的路由键；添加 / 修改 / 停用 / 删除 / 重启都即时生效，不用重启服务。
+  - 配置从 `[adapters.qq_official]` / `[adapters.qq_onebot]` 两个固定段改为 `[[adapters.instances]]`（`id` / `type` / `name` / `enabled` / `config`）。旧配置段在加载时迁移成同 id 的实例，出站路由不变；旧段与 `instances` 并存时直接拒绝（不静默丢掉旧段）。
+  - `AdapterRegistry`（内置类型 + 插件类型，同名后注册不能抢内置）与 `AdapterSupervisor`（按实例指纹对账；启动失败只影响那一个实例、同一份配置不反复重试、面板可手动重试；类型消失时停掉实例、类型重现时按新实现重建）。
+  - 面板 API：`GET / POST /api/adapters`、`PUT / DELETE /api/adapters/{id}`、`POST /api/adapters/{id}/restart`；按平台类型的字段表校验配置，密钥字段只回掩码。
+  - **插件也能作为平台接入适配器**：`ctx.register_adapter(type, factory, *, label, description, fields, risk, docs_url)`，需 `adapters` 权限；插件卸载 / 加载失败时它注册的类型一并摘掉。`BaseAdapter` 新增 `platform_type`；`ParsedInbound.meta` / `ReplyTarget.meta` 承载平台专有的出站上下文（如会话令牌）。
+- **新增四个平台**：
+  - **微信个人号**（`wechat_ilink`，只做官方 iLink / ClawBot 通道）：长轮询收私聊文本、原样带回 `context_token` 回复；游标落盘、重启不回放旧消息；会话过期（`-14` / 401）自动停下并提示重新扫码。CLI `edream wechat-login [--instance <id>]` 走扫码流程（取二维码 → 轮询 → 配对码 → 确认），可把 Bot Token 写进指定实例。**没有群聊**；群聊由用户自装插件对接第三方桥接服务，主程序不内置任何外挂 / 逆向客户端。
+  - **企业微信智能机器人**（`wecom`，长连接 API 模式）：`wss://openws.work.weixin.qq.com` 订阅（Bot ID + Secret）、30 秒心跳、指数退避重连；收单聊与群里 @ 机器人的消息（语音取官方转写），被动回复透传 `req_id`、主动推送走 `aibot_send_msg`；认证失败直接让实例显示错误；被新连接踢下线后不抢回。
+  - **抖音私信**（`douyin`，官方开放平台 IM）：Webhook 校验 `X-Douyin-Signature`（sha1(client_secret + 原始请求体)）、`verify_webhook` 挑战、按 `Msg-Id` 去重；回复走 `im_reply_msg` 场景，access_token 失效时用 refresh_token 刷新重试一次；出站文本去外链、截到 1000 字。
+  - **哔哩哔哩私信**（`bilibili`，**非官方接口，高风险**）：轮询新会话 + 拉消息（带 Cookie 与 WBI 签名），启动时记基线不回放历史；**必须先确认风险**、默认只收不发、轮询间隔不低于 6 秒、同会话发送间隔不低于 5 秒、每分钟最多 2 条、每条回复末尾标明 AI（限速与标识是硬底线，配置改不掉）；登录失效（`-101`）与风控（`-352` / `-412`）立即停止并摘掉出站通道。
+- **LLM 接入改成「添加式」**：面板「设置 → 模型服务」里选预设、填 API Key，「获取模型列表」→ 选模型 →「测试连接」→ 保存并设为当前。
+  - 配置新增 `[[llm.providers]]` 与 `llm.active`；`llm.provider / base_url / api_key / model` 是当前服务的镜像（旧配置、CLI 覆盖参数、启动器配置页照常工作）。
+  - `LLMRouter`：所有组件持有同一个路由器，切换当前服务时热替换，旧服务等在途调用结束后再关闭；构建失败保持原服务不动。`llm.*` 不再是「需重启」字段。
+  - 19 个内置预设（OpenAI / DeepSeek / 硅基流动 / 智谱 / Kimi / 百炼 / 火山方舟 / 阶跃星辰 / 混元 / 千帆 / 讯飞 / Anthropic / Gemini / Ollama / LM Studio / llama.cpp / vLLM / 自定义 / Mock）；`/api/providers`、`/probe`、`/test`、`/active`。
+  - OpenAI 兼容层自动兼容各家参数差异：被服务方 400 点名时降级（`max_tokens` → `max_completion_tokens` → 不传，去掉 `temperature`）并记住结果；错误信息脱敏截断；连接走系统代理。
+- **面板「设置」中心**：底部导航收敛为 仪表盘 / 对话 / 设置 / 插件 / 日志；设置中心含 平台接入 / 模型服务 / 预设 / 管理员 / 配置项 五个页签，旧 hash（`#/config`、`#/presets`、`#/admins`）自动落到对应页签。
+- 公共部件：`ReplayGuard`（按事件 id 去重）与 `WebhookServer`（当前事件循环里的 uvicorn 服务，端口没监听上会如实标成未运行）抽到 `edream/adapters/` 公共模块；B 站 WBI 签名抽到 `edream/bilibili_wbi.py`，视频投喂与私信接入共用。
+
+### Changed
+
+- **破坏性变更：平台专有参数不再由配置层校验**。`AppConfig.validate()` 只管实例结构（id 合法、不重复、不占保留名 `console`）；`app_id` / `ws_url` 这类参数由平台类型的字段表与工厂在启动时校验。启用一个缺必填项的平台不再拒绝整份配置，而是该实例显示「启动失败」并给出原因，其它平台照常运行。
+- 启动器配置页去掉 10 个平台字段（平台接入改到管理面板）；已有服务列表时，表单里的模型字段写的是「当前服务」；保存旧配置时不再注入空的 `instances`（否则会跳过旧段迁移）。
+- `PUT /api/config` 写入整份配置时，平台实例的专有参数按平台类型的字段表过一遍（类型不可用时跳过）；类型不可用的实例按字段名兜底掩码可能的密钥。
+- `ReplyTarget` / `ParsedInbound` 新增 `meta` 字段；`BaseAdapter.ingest` 把它带给回复目标。
+- `/api/status` 的 `adapters` 改为实例列表（`id` / `type` / `name` / `enabled` / `connected` / `error`）；默认没有任何实例时为空数组。
+
+### 已知限制
+
+- 微信官方通道只有私聊、没有群聊，且只能在用户发来消息后的 24 小时内回复；会话过期要重新扫码。
+- 抖音私信需要企业主体 + 认证企业号并申请私信能力；access_token 15 天、refresh_token 30 天，过期后要重新授权（刷新后的令牌只在内存里，服务重启后用配置里的旧令牌）。
+- B 站私信是非官方接口，账号可能被风控或封禁；只读模式也会轮询，只是不会发消息。限速与 AI 标识是硬底线，不可配置放宽。
+- 微信扫码登录需要交互终端（配对码要手动输入），二维码以链接形式给出（没有引入终端二维码依赖）。
+- 企业微信同一机器人同时只能有一条长连接：被踢下线的一方不会自动抢回，需要在面板上手动重启。
+- 插件注册的平台类型只在 `edream start` 服务模式可用；类型名不能与内置类型同名。
+- 没启用且全是默认值的旧 `[adapters.qq_*]` 段不迁移（启动器生成的配置就是这样），面板从空列表开始；填过参数的旧段会迁成停用的实例。
+
 ## [0.4.5] - 2026-12-14
 
 ### Added（唤醒词、指令与管理员）
@@ -283,7 +323,8 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.2...v0.4.4
 [0.4.2]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.1...v0.4.2

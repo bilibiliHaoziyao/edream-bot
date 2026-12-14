@@ -19,7 +19,7 @@ from edream.plugins.registry import CommandEntry
 
 MANIFEST: dict[str, Any] = {
     "name": "system",
-    "version": "0.4.5",
+    "version": "0.4.6",
     "description": "系统指令：指令帮助、运行状态、管理员名单与运行维护",
     "author": "MuHan Studio",
     "api_version": 1,
@@ -125,11 +125,12 @@ def setup(ctx: Any) -> Any:
         platform = str(getattr(event, "platform", "") or "")
         user_id = str(getattr(event, "user_id", "") or "")
         id_hint = _PLATFORM_LABELS.get(platform, platform)
+        current = config.llm.active_provider()
         wake = "开启（未唤醒的消息只进上下文）" if config.wake.enabled else "关闭（每条消息都判断）"
         return "\n".join(
             [
                 f"{config.persona.name} v{__version__}",
-                f"模型：{config.llm.model}（{config.llm.provider}）",
+                f"模型：{current.model or '（未选）'}（{current.type}）",
                 f"插件：已加载 {loaded} 个，指令 {len(ctx.commands())} 条",
                 f"唤醒门控：{wake}",
                 f"你的用户 id：{user_id or '（未知）'}（{id_hint}）",

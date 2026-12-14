@@ -5,26 +5,26 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import time
-from collections import OrderedDict
 from typing import Any
 
 import httpx
-import uvicorn
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from edream.adapters.base import (
+    AdapterTypeSpec,
+    FieldSpec,
     ParsedInbound,
     QQAdapter,
+    ReplayGuard,
     ReplyTarget,
     clamp_inbound,
     strip_mention,
 )
+from edream.adapters.webhook import WebhookServer, parse_json_object, read_body
 from edream.config import QQOfficialConfig
 from edream.core.agent import AgentCore
 
@@ -112,23 +112,11 @@ def build_validation_response(payload: dict, secret: str) -> dict | None:
     return {"plain_token": plain_token, "signature": signature}
 
 
-class _ReplayGuard:
+class _ReplayGuard(ReplayGuard):
     """按事件 id 去重：同一条回调重放时不再入队。"""
 
     def __init__(self, maxsize: int = _REPLAY_CACHE_SIZE) -> None:
-        self._seen: OrderedDict[str, None] = OrderedDict()
-        self._maxsize = maxsize
-
-    def check_and_add(self, event_id: str) -> bool:
-        """首次见到返回 True；已见过返回 False。"""
-        if not event_id:
-            return True
-        if event_id in self._seen:
-            return False
-        self._seen[event_id] = None
-        while len(self._seen) > self._maxsize:
-            self._seen.popitem(last=False)
-        return True
+        super().__init__(maxsize)
 
 
 def parse_inbound(payload: dict) -> ParsedInbound | None:
@@ -239,21 +227,35 @@ class QQOfficialClient:
 class QQOfficialAdapter(QQAdapter):
     """官方 Bot 接入：FastAPI Webhook 接收器 + 主动/被动发消息。"""
 
-    platform = "qq_official"
+    platform_type = "qq_official"
 
     def __init__(
         self,
         config: QQOfficialConfig,
         agent: AgentCore,
         client: QQOfficialClient | None = None,
+        *,
+        instance_id: str = "",
     ) -> None:
-        super().__init__(agent)
+        super().__init__(agent, instance_id)
         self._config = config
         self._client = client or QQOfficialClient(config)
-        self._server: uvicorn.Server | None = None
-        self._server_task: Any = None
         self._replay = _ReplayGuard()
-        self._stopping = False
+        self._server = WebhookServer(
+            self.build_app(),
+            config.webhook_host,
+            config.webhook_port,
+            name="官方 Bot Webhook",
+            on_unexpected_exit=self._mark_down,
+        )
+
+    @property
+    def detail(self) -> str:
+        return f"Webhook {self._config.webhook_host}:{self._config.webhook_port}{self._config.webhook_path}"
+
+    def _mark_down(self) -> None:
+        """端口没监听上：不能继续显示「已连接」。"""
+        self._running = False
 
     def build_app(self) -> FastAPI:
         """构造 Webhook 接收器（独立方法便于测试）。"""
@@ -262,23 +264,16 @@ class QQOfficialAdapter(QQAdapter):
 
         @app.post(self._config.webhook_path)
         async def webhook(request: Request) -> JSONResponse:
-            raw = await request.body()
-            if len(raw) > 1024 * 1024:
-                return JSONResponse({"message": "payload too large"}, status_code=413)
-            try:
-                body = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                return JSONResponse({"message": "invalid body"}, status_code=400)
+            body, error = await read_body(request)
+            if error is not None or body is None:
+                return error  # type: ignore[return-value]
             signature = request.headers.get("X-Signature-Ed25519", "")
             timestamp = request.headers.get("X-Signature-Timestamp", "")
             if not verify_webhook_signature(self._config.secret, timestamp, signature, body):
                 return JSONResponse({"message": "invalid signature"}, status_code=401)
-            try:
-                payload = json.loads(body)
-            except json.JSONDecodeError:
-                return JSONResponse({"message": "invalid body"}, status_code=400)
-            if not isinstance(payload, dict):
-                return JSONResponse({"message": "invalid body"}, status_code=400)
+            payload, error = parse_json_object(body)
+            if error is not None or payload is None:
+                return error  # type: ignore[return-value]
             validation = build_validation_response(payload, self._config.secret)
             if validation is not None:
                 return JSONResponse(validation)
@@ -301,35 +296,10 @@ class QQOfficialAdapter(QQAdapter):
         else:
             await self._client.send_c2c_message(target.chat_id, text, msg_id=target.msg_id or None)
 
-    def _on_server_done(self, task: asyncio.Task[None]) -> None:
-        """端口占用等启动失败发生在后台任务里：没人取异常就会一直显示「已连接」。"""
-        if self._stopping or task.cancelled():
-            return
-        error = task.exception()
-        started = bool(getattr(self._server, "started", False))
-        if error is not None or not started:
-            self._running = False
-            logger.error(
-                "官方 Bot Webhook 未能监听 %s:%s: %s",
-                self._config.webhook_host,
-                self._config.webhook_port,
-                error or "端口未监听（可能被占用）",
-            )
-
     async def start(self) -> None:
         if self._running:
             return
-        self._stopping = False
-        server_config = uvicorn.Config(
-            self.build_app(),
-            host=self._config.webhook_host,
-            port=self._config.webhook_port,
-            log_level="warning",
-            lifespan="off",
-        )
-        self._server = uvicorn.Server(server_config)
-        self._server_task = asyncio.create_task(self._server.serve())
-        self._server_task.add_done_callback(self._on_server_done)
+        await self._server.start()
         # 构造全部成功后才挂出站通道：启动失败不能留下一个「能发消息」的幽灵 adapter
         self.register()
         self._running = True
@@ -341,15 +311,39 @@ class QQOfficialAdapter(QQAdapter):
         )
 
     async def stop(self) -> None:
-        self._stopping = True
         self._running = False
-        if self._server is not None:
-            self._server.should_exit = True
-        if self._server_task is not None:
-            try:
-                await self._server_task
-            except asyncio.CancelledError:
-                pass
-            self._server_task = None
-        self._server = None
+        await self._server.stop()
+        await self._client.close()
         logger.info("官方 Bot Webhook 已停止")
+
+
+def _build_official(instance_id: str, config: dict[str, Any], agent: AgentCore) -> QQAdapter:
+    typed = QQOfficialConfig(**config)
+    typed.validate()
+    return QQOfficialAdapter(typed, agent, instance_id=instance_id)
+
+
+def _official_callback(config: dict[str, Any]) -> dict[str, str]:
+    return {
+        "url": f"http://{config.get('webhook_host') or '127.0.0.1'}:{config.get('webhook_port') or 8080}"
+        f"{config.get('webhook_path') or '/qq/webhook'}",
+        "note": "填到 QQ 开放平台「事件订阅」的回调地址",
+    }
+
+
+QQ_OFFICIAL_SPEC = AdapterTypeSpec(
+    type="qq_official",
+    label="QQ 官方机器人",
+    description="q.qq.com 开放平台 Bot：Webhook 回调收消息，群消息本身就是 @ 事件。",
+    docs_url="https://q.qq.com/",
+    fields=(
+        FieldSpec("app_id", "App ID", required=True, hint="开放平台应用详情页"),
+        FieldSpec("secret", "App Secret", type="secret", required=True),
+        FieldSpec("token", "Access Token", type="secret", hint="留空则用 App ID + Secret 自动获取并刷新"),
+        FieldSpec("webhook_host", "回调监听地址", default="127.0.0.1", hint="需要公网回调时改成 0.0.0.0 并自行做反向代理与 HTTPS"),
+        FieldSpec("webhook_port", "回调端口", type="int", default=8080, hint="同一台机器上多个实例要用不同端口或路径"),
+        FieldSpec("webhook_path", "回调路径", default="/qq/webhook", hint="填到开放平台「事件订阅」的回调地址里"),
+    ),
+    factory=_build_official,
+    callback_info=_official_callback,
+)

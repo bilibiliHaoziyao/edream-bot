@@ -14,15 +14,12 @@ from typing import Any
 import uvicorn
 
 from edream import __version__
-from edream.adapters.base import QQAdapter
-from edream.adapters.official import QQOfficialAdapter
-from edream.adapters.onebot import OneBotAdapter
-from edream.adapters.supervisor import AdapterSupervisor
+from edream.adapters import AdapterSupervisor, default_registry
 from edream.agent_tools import AgentToolset
 from edream.config import AppConfig
 from edream.core.agent import AgentCore
 from edream.core.tool_router import ToolRouter
-from edream.llm import create_provider
+from edream.llm import create_router
 from edream.mcp import MCPManager
 from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
@@ -72,16 +69,6 @@ async def _watch_shutdown_file(path: Path, on_shutdown: Any) -> None:
             logger.warning("停机信号文件不可访问: %s", path)
 
 
-def build_adapters(config: AppConfig, agent: AgentCore) -> list[QQAdapter]:
-    """按配置实例化所有启用的 adapter。"""
-    adapters: list[QQAdapter] = []
-    if config.adapters.qq_official.enabled:
-        adapters.append(QQOfficialAdapter(config.adapters.qq_official, agent))
-    if config.adapters.qq_onebot.enabled:
-        adapters.append(OneBotAdapter(config.adapters.qq_onebot, agent))
-    return adapters
-
-
 def build_feed_plugin(config: AppConfig, agent: AgentCore, profiles: UserProfileStore) -> FeedVideoPlugin:
     """组装视频投喂插件（默认启用，自动投喂由 feed.interval_minutes 控制）。"""
     client = BilibiliClient()
@@ -99,11 +86,13 @@ def build_feed_plugin(config: AppConfig, agent: AgentCore, profiles: UserProfile
 async def run_start(args: argparse.Namespace) -> int:
     config = AppConfig.load(args.config)
     config.validate()
-    provider = create_provider(config.llm)
+    # 路由器：面板切换模型服务时热替换，不用重启
+    provider = create_router(config.llm)
     profiles = UserProfileStore(config.memory.db_path)
     persona_store = PersonaStore(config.memory.db_path)
     agent = AgentCore(config=config, llm=provider, profiles=profiles, persona_store=persona_store)
-    supervisor = AdapterSupervisor(config, agent)
+    adapter_registry = default_registry()
+    supervisor = AdapterSupervisor(config, agent, adapter_registry)
     agent.attach_adapter_supervisor(supervisor)
     adapters = supervisor.adapters  # 活列表：配置热更后原地增删，WebUI 状态读它
 
@@ -113,6 +102,7 @@ async def run_start(args: argparse.Namespace) -> int:
         profiles=profiles,
         plugins_dir=default_plugins_dir(args.config),
         config_path=args.config,
+        adapter_registry=adapter_registry,
     )
     manager = PluginManager(host, host.plugins_dir)
     manager.register_builtin(builtin_plugins.MANIFEST, builtin_plugins.setup)
@@ -152,6 +142,8 @@ async def run_start(args: argparse.Namespace) -> int:
             adapters=adapters,
             config_path=args.config,
             plugin_manager=manager,
+            adapter_supervisor=supervisor,
+            llm_router=provider,
         )
         uv_config = uvicorn.Config(
             webui_app, host=config.webui.host, port=config.webui.port, log_level="info"
@@ -160,14 +152,18 @@ async def run_start(args: argparse.Namespace) -> int:
         # 信号处理统一由 run_start 管理，避免 uvicorn 覆盖本处的 SIGINT/SIGTERM
         webui_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
-    print(f"忆梦 v{__version__} | provider={config.llm.provider} model={config.llm.model}")
+    current = config.llm.active_provider()
+    print(f"忆梦 v{__version__} | 模型服务={current.type} model={current.model or '（未选）'}")
     if config.memory.enabled:
         print(f"长期记忆: 已启用（embedder={config.memory.embedder}）")
     else:
         print("长期记忆: 未启用")
-    if not (config.adapters.qq_official.enabled or config.adapters.qq_onebot.enabled):
-        print("未启用任何平台 adapter（qq_official / qq_onebot），仅运行大脑心跳。")
-        print("提示：在 edream.toml 的 [adapters.qq_official] 或 [adapters.qq_onebot] 中配置 enabled = true")
+    enabled_instances = [item for item in config.adapters.instances if item.enabled]
+    if not enabled_instances:
+        print("未添加任何平台接入，仅运行大脑心跳。")
+        print("提示：在管理面板「设置 → 平台接入」里添加平台，或在 edream.toml 的 adapters.instances 中配置")
+    else:
+        print("平台接入: " + "、".join(f"{item.id}（{item.type}）" for item in enabled_instances))
     loaded = [item for item in manager.list_plugins() if item["loaded"]]
     failed = [item for item in manager.list_plugins() if item["error"]]
     print(

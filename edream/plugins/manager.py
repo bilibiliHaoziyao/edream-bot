@@ -302,6 +302,10 @@ class PluginManager:
             await self._call_stop_hooks(name)
             await self._close_instance(record)
         self._registry.remove_plugin(name)
+        adapter_registry = getattr(self._host, "adapter_registry", None)
+        if adapter_registry is not None:
+            # 插件注册的平台类型一并摘掉：正在跑的实例由托管器停掉
+            adapter_registry.unregister_plugin(name)
         self._ctxs.pop(name, None)
         if record.module_name:
             for key in [k for k in sys.modules if k == record.module_name or k.startswith(record.module_name + ".")]:
@@ -426,6 +430,10 @@ class PluginManager:
             if record.instance is not None:
                 await self._close_instance(record)
             self._registry.remove_plugin(name)
+            adapter_registry = getattr(self._host, "adapter_registry", None)
+            if adapter_registry is not None:
+                # 加载到一半失败：已经注册的平台类型要摘干净
+                adapter_registry.unregister_plugin(name)
             self._ctxs.pop(name, None)
             record.instance = None
             record.error = str(exc) or type(exc).__name__

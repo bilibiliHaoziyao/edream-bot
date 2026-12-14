@@ -21,7 +21,7 @@ APP_JS_PATH = WEBUI_DIR / "app.js"
 
 _ALLOWED_TYPES = {
     "bool", "int", "float", "str", "secret", "text", "select",
-    "strlist", "servers", "group_map",
+    "strlist", "servers", "group_map", "instances", "providers",
 }
 _CJK_RANGE = ("\u4e00", "\u9fff")
 
@@ -112,6 +112,18 @@ def test_server_fields_cover_mcp_server_config():
     assert set(server_fields) == {f.name for f in dataclasses.fields(MCPServerConfig)}
     for name, spec in server_fields.items():
         assert _has_cjk(spec.get("label", "")), f"server_fields.{name} 缺少中文标签"
+
+
+def test_managed_fields_are_hidden_from_the_config_page():
+    """平台实例与模型服务由专门页面管理：配置页里必须隐藏，避免两处各改各的。"""
+    fields = _schema()["fields"]
+    for path in (
+        "adapters.instances", "llm.providers", "llm.active",
+        "llm.provider", "llm.base_url", "llm.api_key", "llm.model",
+    ):
+        assert fields[path].get("hidden") is True, f"{path} 应在配置页隐藏"
+    assert next(s for s in _schema()["sections"] if s["key"] == "adapters").get("hidden") is True
+    assert "llm.api_key" in {path for path, spec in fields.items() if spec.get("type") == "secret"}
 
 
 def test_app_js_reads_the_schema():

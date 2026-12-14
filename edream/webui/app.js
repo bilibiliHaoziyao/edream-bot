@@ -300,12 +300,32 @@ function kvTable(items) {
 const ROUTES = {
   dashboard: { title: '仪表盘', render: renderDashboard },
   chat:      { title: '对话',   render: renderChat },
-  config:    { title: '配置',   render: renderConfig },
-  presets:   { title: '预设',   render: renderPresets },
+  settings:  { title: '设置',   render: renderSettings },
   plugins:   { title: '插件',   render: renderPlugins },
-  admins:    { title: '管理员', render: renderAdmins },
   logs:      { title: '日志',   render: renderLogs },
 };
+
+/* 设置中心：平台接入 / 模型服务 / 预设 / 管理员 / 配置项 */
+const SETTINGS_TABS = [
+  { key: 'platforms', label: '平台接入', render: renderPlatforms },
+  { key: 'models',    label: '模型服务', render: renderModels },
+  { key: 'presets',   label: '预设',     render: renderPresets },
+  { key: 'admins',    label: '管理员',   render: renderAdmins },
+  { key: 'config',    label: '配置项',   render: renderConfig },
+];
+/* 0.4.5 及更早的独立页面：旧 hash 落到设置中心对应的页签 */
+const LEGACY_SETTINGS_HASHES = { config: 'config', presets: 'presets', admins: 'admins' };
+
+function parseHash() {
+  const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('?')[0].split('/');
+  const name = parts[0] || 'dashboard';
+  if (LEGACY_SETTINGS_HASHES[name]) return { name: 'settings', tab: LEGACY_SETTINGS_HASHES[name], legacy: true };
+  if (name === 'settings') {
+    const tab = SETTINGS_TABS.some((item) => item.key === parts[1]) ? parts[1] : SETTINGS_TABS[0].key;
+    return { name, tab, legacy: false };
+  }
+  return { name: ROUTES[name] ? name : 'dashboard', tab: '', legacy: false };
+}
 
 let activeTimers = [];
 function clearTimers() {
@@ -338,35 +358,59 @@ function startPolling(fn, intervalMs) {
 /* 路由代次：慢响应回来时页面可能已切换，旧渲染不能覆盖新渲染 */
 let routeSeq = 0;
 let activeRoute = '';
+let activeSettingsTab = '';
 let configDirty = false;
 
 function route() {
-  const name = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('?')[0];
-  const r = ROUTES[name] || ROUTES.dashboard;
-  const current = ROUTES[name] ? name : 'dashboard';
-  if (configDirty && activeRoute === 'config' && current !== 'config') {
+  const { name, tab, legacy } = parseHash();
+  const r = ROUTES[name];
+  if (legacy) history.replaceState(null, '', `#/settings/${tab}`);
+  const leavingConfig = activeRoute === 'settings' && activeSettingsTab === 'config'
+    && !(name === 'settings' && tab === 'config');
+  if (configDirty && leavingConfig) {
     if (!window.confirm('配置页有未保存的修改，切换页面会丢弃它们。确定继续吗？')) {
-      history.replaceState(null, '', `#/${activeRoute}`);
+      history.replaceState(null, '', `#/${activeRoute}/${activeSettingsTab}`);
       return;
     }
     configDirty = false;
   }
   clearTimers();
   routeSeq += 1;
-  activeRoute = current;
+  activeRoute = name;
+  activeSettingsTab = name === 'settings' ? tab : '';
   $$('#nav a').forEach((a) => {
-    if (a.dataset.route === current) a.setAttribute('aria-current', 'page');
+    if (a.dataset.route === name) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
   $('#view-title').textContent = r.title;
   const view = $('#view');
   view.innerHTML = loadingBox();
   window.scrollTo(0, 0);
-  Promise.resolve(r.render(view)).catch((e) => {
+  Promise.resolve(r.render(view, tab)).catch((e) => {
     if (view.querySelector('.state-error')) return; /* 内层已渲染错误态与重试按钮，外层不再覆盖 */
     view.innerHTML = errorState(e, () => route());
     bindRetry(view, () => route());
   });
+}
+
+/* ---------------- 设置中心 ---------------- */
+
+async function renderSettings(view, tabKey) {
+  const tab = SETTINGS_TABS.find((item) => item.key === tabKey) || SETTINGS_TABS[0];
+  view.innerHTML = `
+    <nav class="settings-tabs" aria-label="设置分组">
+      ${SETTINGS_TABS.map((item) => `<a class="settings-tab${item.key === tab.key ? ' is-active' : ''}"
+        href="#/settings/${item.key}"${item.key === tab.key ? ' aria-current="page"' : ''}>${esc(item.label)}</a>`).join('')}
+    </nav>
+    <div id="settings-body" class="settings-body"></div>`;
+  const body = $('#settings-body', view);
+  try {
+    await tab.render(body);
+  } catch (e) {
+    if (body.querySelector('.state-error')) return; /* 内层已渲染错误态与重试按钮 */
+    body.innerHTML = errorState(e, () => route());
+    bindRetry(body, () => route());
+  }
 }
 
 /* ---------------- 视图 1：仪表盘 ---------------- */
@@ -916,6 +960,7 @@ function configEntriesHTML(schema, basePath, obj) {
   return Object.entries(obj || {}).map(([key, value]) => {
     const path = basePath ? `${basePath}.${key}` : key;
     const spec = schema.fields[path] || {};
+    if (spec.hidden) return '';  // 由专门页面管理的字段（平台实例 / 模型服务），这里不展示
     if (Array.isArray(value)) return fieldRowHTML(schema, path, value, spec.type || 'json');
     if (value && typeof value === 'object') {
       if (spec.type === 'group_map') return fieldRowHTML(schema, path, value, 'group_map');
@@ -1141,8 +1186,8 @@ async function renderConfig(view) {
     const schemaOk = schema !== null;
     const schemaData = schema || emptyConfigSchema();
 
-    const declared = schemaData.sections.filter((s) => s && config[s.key]);
-    const declaredKeys = new Set(declared.map((s) => s.key));
+    const declared = schemaData.sections.filter((s) => s && config[s.key] && !s.hidden);
+    const declaredKeys = new Set(schemaData.sections.filter((s) => s && config[s.key]).map((s) => s.key));
     const sections = declared.concat(
       Object.keys(config).filter((key) => !declaredKeys.has(key))
         .map((key) => ({ key, label: key, desc: '' })),
@@ -1297,6 +1342,535 @@ async function renderConfig(view) {
       setConfigDirty(root, true);
     });
   };
+  try {
+    await load();
+  } catch (e) {
+    view.innerHTML = errorState(e, load);
+    bindRetry(view, load);
+    throw e;
+  }
+}
+
+/* ---------------- 设置 · 平台接入（0.4.6 添加式） ---------------- */
+
+function riskNoticeHTML(risk) {
+  return risk ? `<div class="notice notice-warn">${icon('i-alert')}<span>${esc(risk)}</span></div>` : '';
+}
+
+function adapterStatusBadge(inst) {
+  if (!inst.type_available) return '<span class="badge badge-danger">类型不可用</span>';
+  if (!inst.enabled) return '<span class="badge badge-off">已停用</span>';
+  if (inst.error) return '<span class="badge badge-danger">启动失败</span>';
+  return inst.running ? '<span class="badge badge-on">运行中</span>' : '<span class="badge badge-warn">未连接</span>';
+}
+
+function adapterCardHTML(inst) {
+  const callback = inst.callback && inst.callback.url
+    ? `<div class="adapter-callback"><span class="label-hint">回调地址 <code>${esc(inst.callback.url)}</code>${inst.callback.note ? `，${esc(inst.callback.note)}` : ''}</span></div>`
+    : '';
+  return `<article class="ba-panel plugin-card">
+    <div class="plugin-top">
+      ${icon('i-activity', 'panel-icon')}
+      <span class="plugin-name">${esc(inst.name)}</span>
+      ${adapterStatusBadge(inst)}
+    </div>
+    <div class="plugin-counts">${esc(inst.type_label)} · 实例 id <code>${esc(inst.id)}</code></div>
+    ${inst.detail ? `<div class="hint">${esc(inst.detail)}</div>` : ''}
+    ${inst.error ? `<div class="plugin-error">${icon('i-alert')}<span>${esc(inst.error)}</span></div>` : ''}
+    ${riskNoticeHTML(inst.risk)}
+    ${callback}
+    <div class="plugin-foot">
+      <button class="ba-button ba-button--sm ba-button--secondary" data-adapter-act="edit" data-id="${esc(inst.id)}"${inst.type_available ? '' : ' disabled'}>编辑</button>
+      <button class="ba-button ba-button--sm ba-button--secondary" data-adapter-act="toggle" data-id="${esc(inst.id)}">${inst.enabled ? '停用' : '启用'}</button>
+      <button class="ba-button ba-button--sm ba-button--secondary" data-adapter-act="restart" data-id="${esc(inst.id)}">重启</button>
+      <button class="ba-button ba-button--sm ba-button--white btn-danger" data-adapter-act="delete" data-id="${esc(inst.id)}">删除</button>
+    </div>
+  </article>`;
+}
+
+function adapterTypeCardHTML(type) {
+  return `<article class="ba-panel plugin-card">
+    <div class="plugin-top">
+      ${icon('i-plugin', 'panel-icon')}
+      <span class="plugin-name">${esc(type.label)}</span>
+      ${type.builtin ? '' : `<span class="badge badge-off">插件：${esc(type.plugin)}</span>`}
+    </div>
+    <p class="plugin-desc">${esc(type.description || '')}</p>
+    ${riskNoticeHTML(type.risk)}
+    <div class="plugin-foot">
+      <button class="ba-button ba-button--sm" data-adapter-add="${esc(type.type)}">添加</button>
+      ${type.docs_url ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(type.docs_url)}" target="_blank" rel="noopener noreferrer">接入文档</a>` : ''}
+    </div>
+  </article>`;
+}
+
+/* 按平台类型的字段表生成一个配置控件；已保存的密钥只回掩码，留空不动即保留 */
+function adapterFieldHTML(field, value, masked) {
+  const id = `af-${field.name}`;
+  const hint = field.hint ? `<span class="label-hint">${esc(field.hint)}</span>` : '';
+  const required = field.required ? '<span class="badge badge-warn">必填</span>' : '';
+  const common = `id="${id}" data-afield="${esc(field.name)}" data-ftype="${esc(field.type)}"`;
+  let control;
+  if (field.type === 'bool') {
+    control = `<span class="ba-switch"><input type="checkbox" ${common}${value ? ' checked' : ''}><span>开启</span></span>`;
+  } else if (field.type === 'select') {
+    const options = (field.options || []).map((option) => `<option value="${esc(option.value)}"${String(option.value) === String(value) ? ' selected' : ''}>${esc(option.label || option.value)}</option>`).join('');
+    control = `<select class="ba-input" ${common}>${options}</select>`;
+  } else if (field.type === 'int' || field.type === 'float') {
+    control = `<input class="ba-input" type="number" step="${field.type === 'int' ? '1' : 'any'}" ${common} value="${esc(value == null ? '' : value)}">`;
+  } else if (field.type === 'text' || field.type === 'strlist') {
+    const text = Array.isArray(value) ? value.join('\n') : (value == null ? '' : String(value));
+    control = `<textarea class="ba-input" rows="3" ${common}${field.type === 'strlist' ? ' placeholder="每行一个"' : ''}>${esc(text)}</textarea>`;
+  } else if (field.type === 'secret') {
+    control = `<div class="form-row"><input class="ba-input" type="password" autocomplete="off" ${common} data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">
+      ${masked ? `<button type="button" class="ba-button ba-button--sm ba-button--white btn-danger" data-clear-secret="${esc(field.name)}">清除</button>` : ''}</div>`;
+  } else {
+    control = `<input class="ba-input" type="text" ${common} value="${esc(value == null ? '' : value)}">`;
+  }
+  return `<div class="field">
+    <div class="field-label"><span class="label-text">${esc(field.label)}</span>${required}${hint}</div>
+    <div class="field-control">${control}</div>
+  </div>`;
+}
+
+function adapterFormHTML(type, inst) {
+  const config = inst ? (inst.config || {}) : {};
+  const fields = (type.fields || []).map((field) => adapterFieldHTML(
+    field, config[field.name], field.type === 'secret' && config[field.name] === SECRET_MASK,
+  )).join('');
+  return `<div class="adapter-form" id="adapter-form" data-type="${esc(type.type)}"${inst ? ` data-id="${esc(inst.id)}"` : ''}>
+    <h4>${inst ? `编辑「${esc(inst.name)}」` : `添加「${esc(type.label)}」`}</h4>
+    ${type.description ? `<p class="ba-help">${esc(type.description)}</p>` : ''}
+    ${riskNoticeHTML(type.risk)}
+    ${fields}
+    <div class="field">
+      <label class="field-label" for="af-name"><span class="label-text">显示名称</span><span class="label-hint">选填；留空用平台类型名</span></label>
+      <div class="field-control"><input class="ba-input" type="text" id="af-name" value="${esc(inst ? inst.name : '')}"></div>
+    </div>
+    ${inst ? '' : `<div class="field">
+      <label class="field-label" for="af-id"><span class="label-text">实例 id</span><span class="label-hint">选填；小写字母、数字、下划线、连字符。留空自动生成。它是消息的路由键，添加后不能改</span></label>
+      <div class="field-control"><input class="ba-input" type="text" id="af-id" placeholder="${esc(type.type)}"></div>
+    </div>`}
+    <div class="field">
+      <div class="field-label"><span class="label-text">启用</span><span class="label-hint">关闭后保留配置但不启动</span></div>
+      <div class="field-control"><span class="ba-switch"><input type="checkbox" id="af-enabled"${!inst || inst.enabled ? ' checked' : ''}><span>保存后立即启动</span></span></div>
+    </div>
+    <div id="adapter-form-error"></div>
+    <div class="plugin-foot">
+      <button type="button" class="ba-button" id="adapter-save">${icon('i-save')}保存</button>
+      <button type="button" class="ba-button ba-button--secondary" id="adapter-cancel">取消</button>
+    </div>
+  </div>`;
+}
+
+function readAdapterForm(root, type) {
+  const config = {};
+  (type.fields || []).forEach((field) => {
+    const el = $(`[data-afield="${field.name}"]`, root);
+    if (!el) return;
+    const raw = el.value;
+    if (field.type === 'bool') { config[field.name] = el.checked; return; }
+    if (field.type === 'int' || field.type === 'float') {
+      const num = Number(raw);
+      if (raw.trim() === '') {
+        if (field.required) throw new Error(`「${field.label}」不能为空`);
+        return; /* 选填数字留空：用平台默认值 */
+      }
+      if (!Number.isFinite(num) || (field.type === 'int' && !Number.isInteger(num))) {
+        throw new Error(`「${field.label}」需要填写${field.type === 'int' ? '整数' : '数字'}`);
+      }
+      config[field.name] = num;
+      return;
+    }
+    if (field.type === 'strlist') { config[field.name] = raw.split('\n').map((s) => s.trim()).filter(Boolean); return; }
+    if (field.type === 'secret') { config[field.name] = el.dataset.masked === '1' ? SECRET_MASK : raw; return; }
+    config[field.name] = raw;
+  });
+  return config;
+}
+
+async function renderPlatforms(view) {
+  let data = { types: [], instances: [] };
+  const typeOf = (type) => (data.types || []).find((item) => item.type === type);
+  const instanceOf = (id) => (data.instances || []).find((item) => item.id === id);
+  const showError = (e) => toast(e.message, 'error');
+
+  const load = async () => {
+    data = await getJSON('/api/adapters');
+    const instances = Array.isArray(data.instances) ? data.instances : [];
+    const types = Array.isArray(data.types) ? data.types : [];
+    view.innerHTML = `
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>已添加的平台</h3>
+          <div class="head-side"><button class="ba-button ba-button--secondary ba-button--sm" id="adapters-refresh">${icon('i-refresh')}刷新</button></div>
+        </header>
+        <div class="panel-body">
+          <p class="ba-help">添加、修改、停用、删除都即时生效，不用重启服务；同一种平台可以添加多个实例。</p>
+          <div id="adapter-form-host"></div>
+          ${instances.length ? `<div class="grid-plugins">${instances.map(adapterCardHTML).join('')}</div>` : emptyBox('还没有添加任何平台接入')}
+        </div>
+      </section>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>可添加的平台</h3></header>
+        <div class="panel-body">
+          <p class="ba-help">内置平台与插件注册的平台都在这里；插件提供的平台会标出插件名，卸载插件后它的实例会自动停掉。</p>
+          <div class="grid-plugins">${types.map(adapterTypeCardHTML).join('')}</div>
+        </div>
+      </section>`;
+  };
+
+  const openForm = (type, inst) => {
+    const host = $('#adapter-form-host', view);
+    if (!host) return;
+    if (!type) { toast('该平台类型不可用（插件未加载或已卸载）', 'error'); return; }
+    host.innerHTML = adapterFormHTML(type, inst);
+    host.scrollIntoView({ block: 'nearest' });
+  };
+
+  const save = async (btn) => {
+    const form = $('#adapter-form', view);
+    if (!form) return;
+    const type = typeOf(form.dataset.type);
+    const inst = form.dataset.id ? instanceOf(form.dataset.id) : null;
+    const errorBox = $('#adapter-form-error', form);
+    let config;
+    try {
+      config = readAdapterForm(form, type);
+    } catch (e) {
+      errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+      return;
+    }
+    const payload = {
+      type: type.type,
+      name: $('#af-name', form).value.trim(),
+      enabled: $('#af-enabled', form).checked,
+      config,
+    };
+    if (!inst) payload.id = $('#af-id', form).value.trim();
+    btn.disabled = true;
+    try {
+      await sendJSON(inst ? 'PUT' : 'POST', inst ? `/api/adapters/${encodeURIComponent(inst.id)}` : '/api/adapters', payload);
+      toast(inst ? `已更新「${payload.name || inst.name}」` : '平台已添加');
+      await load();
+    } catch (e) {
+      errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+      btn.disabled = false;
+    }
+  };
+
+  view.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button');
+    if (!btn || !view.contains(btn)) return;
+    if (btn.id === 'adapters-refresh') { load().catch(showError); return; }
+    if (btn.id === 'adapter-cancel') { $('#adapter-form-host', view).innerHTML = ''; return; }
+    if (btn.id === 'adapter-save') { save(btn); return; }
+    if (btn.dataset.clearSecret) {
+      const input = $(`[data-afield="${btn.dataset.clearSecret}"]`, view);
+      input.dataset.masked = '0';
+      input.value = '';
+      input.placeholder = '保存后清空';
+      btn.remove();
+      return;
+    }
+    if (btn.dataset.adapterAdd) { openForm(typeOf(btn.dataset.adapterAdd), null); return; }
+    const act = btn.dataset.adapterAct;
+    if (!act) return;
+    const inst = instanceOf(btn.dataset.id);
+    if (!inst) return;
+    if (act === 'edit') { openForm(typeOf(inst.type), inst); return; }
+    if (act === 'delete' && !window.confirm(`确定删除平台「${inst.name}」？它的配置会一并删除。`)) return;
+    btn.disabled = true;
+    try {
+      const path = `/api/adapters/${encodeURIComponent(inst.id)}`;
+      if (act === 'toggle') {
+        await sendJSON('PUT', path, { type: inst.type, name: inst.name, enabled: !inst.enabled, config: inst.config });
+        toast(inst.enabled ? `已停用「${inst.name}」` : `已启用「${inst.name}」`);
+      } else if (act === 'restart') {
+        await sendJSON('POST', `${path}/restart`);
+        toast(`已重启「${inst.name}」`);
+      } else if (act === 'delete') {
+        await sendJSON('DELETE', path);
+        toast(`已删除「${inst.name}」`);
+      }
+      await load();
+    } catch (e) {
+      showError(e);
+      btn.disabled = false;
+    }
+  });
+
+  /* 动过掩码框就按真实输入提交（清空即清除），不再原样回传掩码 */
+  view.addEventListener('input', (event) => {
+    const el = event.target;
+    if (el.dataset && el.dataset.ftype === 'secret') el.dataset.masked = '0';
+  });
+
+  try {
+    await load();
+  } catch (e) {
+    view.innerHTML = errorState(e, load);
+    bindRetry(view, load);
+    throw e;
+  }
+}
+
+/* ---------------- 设置 · 模型服务（0.4.6 添加式） ---------------- */
+
+function providerCardHTML(provider) {
+  const isMock = provider.type === 'mock';
+  return `<article class="ba-panel plugin-card${provider.active ? ' preset-card--active' : ''}">
+    <div class="plugin-top">
+      ${icon('i-database', 'panel-icon')}
+      <span class="plugin-name">${esc(provider.name)}</span>
+      ${provider.active ? '<span class="badge badge-on">当前服务</span>' : ''}
+    </div>
+    <div class="plugin-counts">${isMock ? '离线 Mock' : esc(provider.base_url)} · 模型 <code>${esc(provider.model || '未选')}</code></div>
+    <div class="plugin-foot">
+      ${provider.active ? '' : `<button class="ba-button ba-button--sm" data-provider-act="activate" data-id="${esc(provider.id)}">设为当前</button>`}
+      <button class="ba-button ba-button--sm ba-button--secondary" data-provider-act="edit" data-id="${esc(provider.id)}">编辑</button>
+      ${provider.active ? '' : `<button class="ba-button ba-button--sm ba-button--white btn-danger" data-provider-act="delete" data-id="${esc(provider.id)}">删除</button>`}
+    </div>
+  </article>`;
+}
+
+function providerPresetCardHTML(preset) {
+  return `<article class="ba-panel plugin-card">
+    <div class="plugin-top">
+      ${icon('i-zap', 'panel-icon')}
+      <span class="plugin-name">${esc(preset.label)}</span>
+      ${preset.local ? '<span class="badge badge-off">本地</span>' : ''}
+      ${preset.models_api ? '' : '<span class="badge badge-warn">模型名手填</span>'}
+    </div>
+    <p class="plugin-desc">${esc(preset.note || preset.base_url || '选这个预设后只需要填 API Key')}</p>
+    <div class="plugin-foot">
+      <button class="ba-button ba-button--sm" data-provider-add="${esc(preset.key)}">添加</button>
+      ${preset.key_url ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(preset.key_url)}" target="_blank" rel="noopener noreferrer">获取密钥</a>` : ''}
+    </div>
+  </article>`;
+}
+
+function providerFormHTML(data, presetKey, provider) {
+  const isEdit = !!provider;
+  const preset = (data.presets || []).find((item) => item.key === presetKey) || null;
+  const type = isEdit ? provider.type : (preset ? preset.type : 'openai_compat');
+  const isMock = type === 'mock';
+  const masked = isEdit && provider.api_key === SECRET_MASK;
+  const models = isEdit ? (provider.models || []) : [];
+  const title = isEdit ? `编辑「${provider.name}」` : `添加「${preset ? preset.label : '模型服务'}」`;
+  const connection = isMock
+    ? '<p class="ba-help">离线 Mock：不联网，按固定规则回话，用于演示与自检。</p>'
+    : `<div class="field">
+      <label class="field-label" for="pf-base-url"><span class="label-text">接口地址</span><span class="badge badge-warn">必填</span><span class="label-hint">OpenAI 兼容接口的根地址，通常以 /v1 结尾</span></label>
+      <div class="field-control"><input class="ba-input" type="text" id="pf-base-url" value="${esc(isEdit ? provider.base_url : (preset ? preset.base_url : ''))}" placeholder="https://api.example.com/v1"></div>
+    </div>
+    <div class="field">
+      <label class="field-label" for="pf-api-key"><span class="label-text">API 密钥</span><span class="label-hint">${preset && preset.local ? '本地推理一般留空即可' : '只保存在本机配置文件'}</span></label>
+      <div class="field-control"><div class="form-row">
+        <input class="ba-input" type="password" id="pf-api-key" autocomplete="off" data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">
+        ${masked ? '<button type="button" class="ba-button ba-button--sm ba-button--white btn-danger" id="pf-clear-key">清除</button>' : ''}
+      </div></div>
+    </div>
+    <div class="field">
+      <label class="field-label" for="pf-model"><span class="label-text">模型</span><span class="badge badge-warn">必填</span><span class="label-hint">${preset && !preset.models_api ? esc(preset.note || '该服务没有模型列表接口，请手动填写模型名') : '可以先「获取模型列表」，再从下拉里选'}</span></label>
+      <div class="field-control"><div class="form-row">
+        <input class="ba-input" type="text" id="pf-model" list="pf-models" value="${esc(isEdit ? provider.model : '')}" placeholder="例如 gpt-4o-mini">
+        <button type="button" class="ba-button ba-button--sm ba-button--secondary" id="pf-fetch">获取模型列表</button>
+      </div><datalist id="pf-models">${models.map((model) => `<option value="${esc(model)}"></option>`).join('')}</datalist></div>
+    </div>`;
+  return `<div class="adapter-form" id="provider-form" data-preset="${esc(isEdit ? '' : presetKey)}"${isEdit ? ` data-id="${esc(provider.id)}"` : ''}>
+    <h4>${esc(title)}</h4>
+    ${preset && preset.note ? `<p class="ba-help">${esc(preset.note)}</p>` : ''}
+    ${connection}
+    <div class="field">
+      <label class="field-label" for="pf-name"><span class="label-text">显示名称</span><span class="label-hint">选填；留空用服务 id</span></label>
+      <div class="field-control"><input class="ba-input" type="text" id="pf-name" value="${esc(isEdit ? provider.name : '')}"></div>
+    </div>
+    ${isEdit ? '' : `<div class="field">
+      <label class="field-label" for="pf-id"><span class="label-text">服务 id</span><span class="label-hint">选填；小写字母、数字、下划线、连字符。留空用预设名，添加后不能改</span></label>
+      <div class="field-control"><input class="ba-input" type="text" id="pf-id" placeholder="${esc(presetKey || 'llm')}"></div>
+    </div>`}
+    <div class="field">
+      <div class="field-label"><span class="label-text">设为当前服务</span><span class="label-hint">${isEdit ? '当前服务不能在这里取消；先在卡片上切换到其它服务' : '保存后立即生效，不用重启'}</span></div>
+      <div class="field-control"><span class="ba-switch"><input type="checkbox" id="pf-activate"${isEdit ? ' disabled' : ' checked'}><span>${isEdit ? '当前服务' : '保存后立即使用'}</span></span></div>
+    </div>
+    <div id="pf-result"></div>
+    <div id="pf-error"></div>
+    <div class="plugin-foot">
+      ${isMock ? '' : '<button type="button" class="ba-button ba-button--secondary" id="pf-test">测试连接</button>'}
+      <button type="button" class="ba-button" id="pf-save">${icon('i-save')}保存</button>
+      <button type="button" class="ba-button ba-button--secondary" id="pf-cancel">取消</button>
+    </div>
+  </div>`;
+}
+
+async function renderModels(view) {
+  let data = { presets: [], providers: [] };
+  let fetchedModels = [];
+  const providerOf = (id) => (data.providers || []).find((item) => item.id === id);
+  const presetOf = (key) => (data.presets || []).find((item) => item.key === key);
+  const showError = (e) => toast(e.message, 'error');
+
+  const load = async () => {
+    data = await getJSON('/api/providers');
+    const providers = Array.isArray(data.providers) ? data.providers : [];
+    const presets = Array.isArray(data.presets) ? data.presets : [];
+    view.innerHTML = `
+      ${data.legacy ? `<div class="notice notice-warn">${icon('i-alert')}<span>当前仍在使用旧配置（llm.provider / base_url / api_key / model）。在下面添加第一个模型服务后，它会自动成为当前服务，旧字段跟着当前服务走。</span></div>` : ''}
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>已添加的模型服务</h3>
+          <div class="head-side"><button class="ba-button ba-button--secondary ba-button--sm" id="providers-refresh">${icon('i-refresh')}刷新</button></div>
+        </header>
+        <div class="panel-body">
+          <p class="ba-help">切换当前服务即时生效，不用重启；决策、情绪、关系、反思等所有组件一起跟着换。</p>
+          <div id="provider-form-host"></div>
+          ${providers.length ? `<div class="grid-plugins">${providers.map(providerCardHTML).join('')}</div>` : emptyBox('还没有添加模型服务')}
+        </div>
+      </section>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-zap', 'panel-icon')}<h3>可添加的模型服务</h3></header>
+        <div class="panel-body">
+          <p class="ba-help">选一个预设就只需要填 API Key；接口地址自动填好，模型可以从列表里选。</p>
+          <div class="grid-plugins">${presets.map(providerPresetCardHTML).join('')}</div>
+        </div>
+      </section>`;
+  };
+
+  const openForm = (presetKey, provider) => {
+    const host = $('#provider-form-host', view);
+    if (!host) return;
+    fetchedModels = provider ? (provider.models || []) : [];
+    host.innerHTML = providerFormHTML(data, presetKey, provider);
+    host.scrollIntoView({ block: 'nearest' });
+  };
+
+  /* 表单当前值；已保存的密钥没动过时仍提交掩码（后端按 id 换回原值） */
+  const formValues = () => {
+    const form = $('#provider-form', view);
+    const isEdit = !!form.dataset.id;
+    const preset = presetOf(form.dataset.preset);
+    const provider = isEdit ? providerOf(form.dataset.id) : null;
+    const type = isEdit ? provider.type : (preset ? preset.type : 'openai_compat');
+    const isMock = type === 'mock';
+    const keyInput = $('#pf-api-key', form);  // 离线 Mock 没有密钥框
+    const masked = !!keyInput && keyInput.dataset.masked === '1';
+    return {
+      form,
+      isEdit,
+      provider,
+      payload: {
+        preset: isEdit ? '' : form.dataset.preset,
+        type,
+        name: $('#pf-name', form).value.trim(),
+        base_url: isMock ? '' : $('#pf-base-url', form).value.trim(),
+        api_key: isMock || !keyInput ? '' : (masked ? SECRET_MASK : keyInput.value),
+        model: isMock ? '' : $('#pf-model', form).value.trim(),
+        models: fetchedModels,
+        headers: isEdit ? (provider.headers || {}) : (preset ? (preset.headers || {}) : {}),
+        activate: isEdit ? false : $('#pf-activate', form).checked,
+      },
+    };
+  };
+
+  const probeBody = (values) => ({
+    id: values.isEdit ? values.provider.id : '',
+    base_url: values.payload.base_url,
+    api_key: values.payload.api_key,
+    headers: values.payload.headers,
+  });
+
+  const fetchModels = async (btn) => {
+    const values = formValues();
+    const result = $('#pf-result', values.form);
+    if (!values.payload.base_url) { result.innerHTML = '<div class="inline-error">请先填写接口地址</div>'; return; }
+    btn.disabled = true;
+    try {
+      const resp = await sendJSON('POST', '/api/providers/probe', probeBody(values));
+      fetchedModels = Array.isArray(resp.models) ? resp.models : [];
+      $('#pf-models', values.form).innerHTML = fetchedModels.map((model) => `<option value="${esc(model)}"></option>`).join('');
+      result.innerHTML = `<div class="notice notice-success">${icon('i-check')}<span>已获取 ${fetchedModels.length} 个模型${fetchedModels.length ? '，在「模型」下拉里选择' : ''}</span></div>`;
+    } catch (e) {
+      result.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+    }
+    btn.disabled = false;
+  };
+
+  const test = async (btn) => {
+    const values = formValues();
+    const result = $('#pf-result', values.form);
+    if (!values.payload.base_url || !values.payload.model) { result.innerHTML = '<div class="inline-error">接口地址与模型名都要填</div>'; return; }
+    btn.disabled = true;
+    result.innerHTML = loadingBox('正在测试连接…');
+    try {
+      const resp = await sendJSON('POST', '/api/providers/test', Object.assign(probeBody(values), { model: values.payload.model }));
+      result.innerHTML = resp.ok
+        ? `<div class="notice notice-success">${icon('i-check')}<span>连接成功（${esc(resp.latency_ms)} ms）${resp.reply ? `，模型回复：${esc(resp.reply)}` : ''}</span></div>`
+        : `<div class="inline-error">连接失败：${esc(resp.error || '未知错误')}</div>`;
+    } catch (e) {
+      result.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+    }
+    btn.disabled = false;
+  };
+
+  const save = async (btn) => {
+    const values = formValues();
+    const errorBox = $('#pf-error', values.form);
+    if (!values.isEdit) values.payload.id = $('#pf-id', values.form).value.trim();
+    btn.disabled = true;
+    try {
+      const path = values.isEdit ? `/api/providers/${encodeURIComponent(values.provider.id)}` : '/api/providers';
+      await sendJSON(values.isEdit ? 'PUT' : 'POST', path, values.payload);
+      toast(values.isEdit ? `已更新「${values.payload.name || values.provider.name}」` : '模型服务已添加');
+      await load();
+    } catch (e) {
+      errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+      btn.disabled = false;
+    }
+  };
+
+  view.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button');
+    if (!btn || !view.contains(btn)) return;
+    if (btn.id === 'providers-refresh') { load().catch(showError); return; }
+    if (btn.id === 'pf-cancel') { $('#provider-form-host', view).innerHTML = ''; return; }
+    if (btn.id === 'pf-save') { save(btn); return; }
+    if (btn.id === 'pf-fetch') { fetchModels(btn); return; }
+    if (btn.id === 'pf-test') { test(btn); return; }
+    if (btn.id === 'pf-clear-key') {
+      const input = $('#pf-api-key', view);
+      input.dataset.masked = '0';
+      input.value = '';
+      input.placeholder = '保存后清空';
+      btn.remove();
+      return;
+    }
+    if (btn.dataset.providerAdd) { openForm(btn.dataset.providerAdd, null); return; }
+    const act = btn.dataset.providerAct;
+    if (!act) return;
+    const provider = providerOf(btn.dataset.id);
+    if (!provider) return;
+    if (act === 'edit') { openForm('', provider); return; }
+    if (act === 'delete' && !window.confirm(`确定删除模型服务「${provider.name}」？`)) return;
+    btn.disabled = true;
+    try {
+      if (act === 'activate') {
+        await sendJSON('POST', '/api/providers/active', { id: provider.id });
+        toast(`当前服务已切换为「${provider.name}」`);
+      } else if (act === 'delete') {
+        await sendJSON('DELETE', `/api/providers/${encodeURIComponent(provider.id)}`);
+        toast(`已删除「${provider.name}」`);
+      }
+      await load();
+    } catch (e) {
+      showError(e);
+      btn.disabled = false;
+    }
+  });
+
+  /* 动过掩码框就按真实输入提交（清空即清除），不再原样回传掩码 */
+  view.addEventListener('input', (event) => {
+    if (event.target.id === 'pf-api-key') event.target.dataset.masked = '0';
+  });
+
   try {
     await load();
   } catch (e) {

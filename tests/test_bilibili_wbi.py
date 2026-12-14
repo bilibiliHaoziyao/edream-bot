@@ -31,7 +31,7 @@ _POPULAR_BODY = {
     "data": {"list": [{"bvid": "BV1x", "title": "测试视频", "owner": {"name": "UP"}, "desc": ""}]},
 }
 
-_BILIBILI_SRC = Path(__file__).resolve().parents[1] / "edream" / "plugins" / "feed_video" / "bilibili.py"
+_BILIBILI_SRC = Path(__file__).resolve().parents[1] / "edream" / "bilibili_wbi.py"
 
 
 def _read_enc_tab_literal() -> list[int]:

@@ -186,7 +186,7 @@ def _make_agent_and_adapter():
     config = AppConfig(memory=MemoryConfig(enabled=False))
     agent = AgentCore(config=config, llm=MockProvider())
     adapter = QQOfficialAdapter(
-        QQOfficialConfig(enabled=False, app_id="app", secret=SECRET), agent
+        QQOfficialConfig(app_id="app", secret=SECRET), agent
     )
     return agent, adapter
 
@@ -300,7 +300,7 @@ async def test_official_client_token_refresh_and_payload():
         return httpx.Response(500)
 
     transport = httpx.MockTransport(handler)
-    config = QQOfficialConfig(enabled=False, app_id="app", secret=SECRET)
+    config = QQOfficialConfig(app_id="app", secret=SECRET)
     client = QQOfficialClient(config, client=httpx.AsyncClient(transport=transport, base_url="https://api.sgroup.qq.com"))
 
     token = await client.get_access_token()

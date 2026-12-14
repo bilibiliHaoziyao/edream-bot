@@ -4,7 +4,21 @@
 
 ## 当前阶段
 
-**0.4.5 已实现并本地验证（698/698），待推送 main 与打 tag v0.4.5**。0.4.5 内容：唤醒门控（默认 @ 他 / 句首 `/` / 唤醒词 / 私聊才进模型决策，其余只进短期上下文）、内置系统指令插件 `system`（`/help` `/status` `/admin` `/reload` `/preset` `/reset`，敏感指令需管理员）、`[admin] users` 管理员名单与面板「管理员」页。0.4.3 跳过（用户指定版本号）。下一步：之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+**0.4.6 已实现并本地验证，待推送 main 与打 tag v0.4.6**。0.4.6 内容：平台接入重做为添加式（`adapters.instances` + 类型注册表 + 插件 `ctx.register_adapter`，热插拔）、新增微信个人号（官方 iLink）/ 企业微信长连接 / 抖音官方 IM / B站非官方私信、LLM 接入重做为添加式（`llm.providers` + `LLMRouter` 热切换 + 19 个预设 + 拉模型 / 测试）、面板「设置」中心。0.4.5（唤醒门控、系统指令、管理员）已发布。下一步：M6 剩余（游戏陪玩 Beta、插件市场）
+
+## 已完成补充（0.4.6 平台接入与模型服务重做，2026-12-14）
+
+- 用户诉求：更新 0.4.6；平台接入做成像 AstrBot 一样的添加式，插件也可作为平台接入适配器；新增微信个人号、企业微信、哔哩哔哩、抖音接入（自己上网搜索怎么接入）；重做 LLM 接入系统（添加式，填入数据后一键获得可用模型）；两个功能都要支持热插拔
+- 用户拍板：B站 = **只做非官方私信**（默认关闭 / 开启前确认风险 / 限速 / 建议小号 / 回复标明 AI）；微信个人号 = 内置适配器**只做官方 iLink / ClawBot（仅私聊）**，群聊由用户自装插件对接第三方桥接服务，主程序不内置违规客户端
+- **调研**：`/workspace/.scratch/046_research.md`（各平台协议细节、LLM 兼容接口表、设计定稿）；实现前逐个复核官方来源（openclaw-weixin 的 `docs/protocol.md` 与源码、企业微信长连接文档与官方 Python SDK、抖音开放平台 Webhooks / 私信收发 / 令牌刷新、bilibili-API-collect 私信接口）
+- **平台接入**：`AdapterTypeSpec` / `FieldSpec` / `AdapterRegistry` / `AdapterSupervisor`（按实例指纹对账）；`[[adapters.instances]]` 配置 + 旧 `[adapters.qq_*]` 段迁移；`ParsedInbound.meta` / `ReplyTarget.meta`；`ReplayGuard` / `WebhookServer` 公共部件；四个新适配器 `wechat.py` / `wecom.py` / `douyin.py` / `bilibili.py`；`edream wechat-login`；`edream/bilibili_wbi.py`（与视频投喂共用 WBI 签名）
+- **插件**：`ctx.register_adapter`（需 `adapters` 权限）+ 管理器卸载 / 加载失败时 `unregister_plugin`；`docs/PLUGIN-SPEC.md` 第 10 节
+- **模型服务**：`ProviderConfig` / `llm.providers` / `llm.active`（旧四字段是当前服务的镜像）；`LLMRouter`（热替换 + 旧 provider 延迟关闭）；`probe.py`（拉模型 / 测试聊天）；`presets.py`（19 个预设）；`openai_compat` 参数兼容降级；`/api/providers*`
+- **面板**：底部导航收敛为 5 项 + 「设置」中心（平台接入 / 模型服务 / 预设 / 管理员 / 配置项，旧 hash 兼容）；两个添加式页面（类型卡片 → 字段表表单；预设卡片 → 拉模型 / 测试 / 保存）；配置页隐藏平台实例与模型服务字段
+- **启动器**：去掉 10 个平台字段；模型字段写进「当前服务」；保存旧配置不再注入空 `instances`
+- 验证：全量 pytest 绿（新增 `tests/test_adapter_wechat.py` / `test_adapter_wecom.py` / `test_adapter_douyin.py` / `test_adapter_bilibili.py` / `test_cli_wechat.py` / `test_llm_router.py` / `test_plugin_adapters.py` / `test_webui_adapters.py` / `test_webui_providers.py`）；`node --check`；浏览器验收（设置中心五页签、六种平台卡片、添加 / 停用 / 删除实例、添加 Mock 与 Ollama 服务并切换、旧 hash 跳转）；验收中发现并修复「离线 Mock 保存时读取不存在的密钥框」的前端错误
+- **独立审查后采纳的修正（11 条）**：企业微信启动漏挂出站通道（P0：回复永远送不出去，测试直调适配器内部方法绕过了它）；风控 / 会话过期后没摘出站通道；未启用但填过凭据的旧段在面板首次保存时被抹掉（改为迁成停用的实例）；B 站长回复截断时把 AI 标识切掉；关停后排队中的对账会把实例重新拉起；Webhook 先把整个请求体读进内存再判大小；B 站失败一轮会漏消息；自定义请求头里的密钥明文回显；B 站限速与 AI 标识可被配置绕过；抖音去重键用了未签名的请求头；校验模型服务时泄漏连接
+- 待办：推送 main + 打 tag v0.4.6
 
 ## 已完成补充（0.4.5 唤醒词、指令与管理员，2026-12-14）
 

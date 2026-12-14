@@ -17,7 +17,14 @@ from typing import Any
 import websockets
 
 from edream.async_utils import run_with_timeout
-from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget, clamp_inbound
+from edream.adapters.base import (
+    AdapterTypeSpec,
+    FieldSpec,
+    ParsedInbound,
+    QQAdapter,
+    ReplyTarget,
+    clamp_inbound,
+)
 from edream.config import QQOneBotConfig
 from edream.core.agent import AgentCore
 
@@ -139,21 +146,27 @@ def build_send_group_msg(group_id: str, text: str, echo: str) -> dict:
 class OneBotAdapter(QQAdapter):
     """OneBot v11 适配器：反向 WS 连接、access_token 鉴权、心跳与重连退避。"""
 
-    platform = "qq_onebot"
+    platform_type = "qq_onebot"
 
     def __init__(
         self,
         config: QQOneBotConfig,
         agent: AgentCore,
         connect_factory: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
+        *,
+        instance_id: str = "",
     ) -> None:
-        super().__init__(agent)
+        super().__init__(agent, instance_id)
         self._config = config
         self._connect_factory = connect_factory or self._default_connect_factory
         self._ws: Any = None
         self._session_task: asyncio.Task[None] | None = None
         self._pending: dict[str, asyncio.Future] = {}
         self._echo_counter = itertools.count(1)
+
+    @property
+    def detail(self) -> str:
+        return "已连接" if self._ws is not None else f"未连接（{self._config.ws_url}）"
 
     def _default_connect_factory(self) -> AsyncContextManager[Any]:
         headers = (
@@ -264,3 +277,24 @@ class OneBotAdapter(QQAdapter):
         if status not in (None, "ok", "async"):
             wording = result.get("wording") or status
             raise RuntimeError(f"OneBot 消息发送失败: {wording}")
+
+
+def _build_onebot(instance_id: str, config: dict[str, Any], agent: AgentCore) -> QQAdapter:
+    typed = QQOneBotConfig(**config)
+    typed.validate()
+    return OneBotAdapter(typed, agent, instance_id=instance_id)
+
+
+ONEBOT_SPEC = AdapterTypeSpec(
+    type="qq_onebot",
+    label="OneBot v11",
+    description="连接自备的 OneBot 协议端（NapCat / Lagrange / LLOneBot 等），全自由度。",
+    docs_url="https://github.com/botuniverse/onebot-11",
+    risk="协议端由你自己部署与承担风险；忆梦只做标准协议客户端，不分发任何 QQ 协议端。",
+    fields=(
+        FieldSpec("ws_url", "反向 WS 地址", required=True, default="ws://127.0.0.1:3001", hint="协议端里填同一个地址，格式 ws://主机:端口"),
+        FieldSpec("access_token", "Access Token", type="secret", hint="协议端配了鉴权才需要填"),
+        FieldSpec("reconnect_interval", "重连间隔", type="float", default=5.0, hint="单位：秒；断线后逐次退避到这个值的两倍直到 60 秒"),
+    ),
+    factory=_build_onebot,
+)

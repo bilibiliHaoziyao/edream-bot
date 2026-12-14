@@ -31,6 +31,7 @@ from edream.core.tool_router import ToolRouter
 from edream.core.wake import evaluate
 from edream.emotion.engine import EmotionEngine, LLMEmotionFallback
 from edream.llm import LLMProvider, Message
+from edream.llm.router import LLMRouter
 from edream.memory.embedder import HashingEmbedder, OpenAIEmbedder
 from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
@@ -40,6 +41,15 @@ from edream.memory.store import LongTermMemory
 logger = logging.getLogger("edream.core")
 
 ReplyHandler = Callable[[MessageEvent, str], Awaitable[None]]
+
+
+def _log_spawned_error(task: "asyncio.Task[None]") -> None:
+    """热更挂出去的后台任务：异常没人取会变成「never retrieved」，这里统一记一行。"""
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.error("热更后台任务失败: %s", error)
 
 
 def _build_memory(config: AppConfig) -> LongTermMemory | None:
@@ -70,6 +80,7 @@ class AgentCore(AgentDeliveryMixin):
         config.validate()
         self._config = config
         self._llm = llm
+        self._llm_router = llm if isinstance(llm, LLMRouter) else None
         self.queue = AttentionQueue(maxsize=config.core.attention_queue_maxsize)
         self._plugins: Any | None = None
         self._agent_toolset: Any | None = None
@@ -169,6 +180,9 @@ class AgentCore(AgentDeliveryMixin):
         adapter_keys = [key for key in keys if key.startswith("adapters.")]
         if adapter_keys and self._adapter_supervisor is not None:
             self._spawn(self._adapter_supervisor.apply(adapter_keys))
+        if any(key.startswith("llm.") for key in keys) and self._llm_router is not None:
+            # 模型服务热切换：重建失败时路由器保持原服务不动，只记日志
+            self._spawn(self.reload_llm())
         if any(key.startswith("emotion.") for key in keys):
             if self._config.emotion.enabled:
                 fallback = (
@@ -193,6 +207,12 @@ class AgentCore(AgentDeliveryMixin):
             return
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+        task.add_done_callback(_log_spawned_error)
+
+    async def reload_llm(self) -> None:
+        """按当前配置热切换模型服务；构建失败时抛出，由调用方决定怎么提示。"""
+        if self._llm_router is not None:
+            await self._llm_router.reload(self._config.llm)
 
     @property
     def persona_prompt(self) -> str:

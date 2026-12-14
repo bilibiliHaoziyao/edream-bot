@@ -24,10 +24,24 @@ from edream.config.presets import PRESET_KEYS
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+# 平台实例 / 模型服务的 id：小写字母、数字、下划线、连字符
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+# 面板对话 / CLI 用的平台标识，平台实例不能占用
+RESERVED_ADAPTER_IDS = frozenset({"console"})
+# 还没有服务列表（沿用旧 [llm] 配置）时，「当前服务」的占位 id
+LEGACY_PROVIDER_ID = "legacy"
 _HOSTNAME_RE = re.compile(
     r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
     r"(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
 )
+
+
+def _require_id(value: str, label: str) -> None:
+    if not _ID_RE.match(value):
+        raise ValueError(
+            f"{label} {value!r} 不合法：只允许小写字母、数字、下划线、连字符，"
+            "以字母或数字开头，最长 32 位"
+        )
 
 
 def _is_valid_host(value: str) -> bool:
@@ -50,12 +64,41 @@ def _require_http_url(value: str, label: str, schemes: tuple[str, ...]) -> None:
 
 
 @dataclass
-class LLMConfig:
-    """LLM 提供商配置。
+class ProviderConfig:
+    """一个「模型服务」实例（添加式：可以加多个，切换即时生效）。
 
-    provider:
-        - ``mock``       : 离线测试用，无需网络与密钥
-        - ``openai_compat``: 任意 OpenAI 兼容 API（含 Ollama 的 /v1 端点）
+    type:
+        - ``mock``         : 离线测试用，无需网络与密钥
+        - ``openai_compat``: 任意 OpenAI 兼容 API（云端厂商 / Ollama / vLLM 等）
+    """
+
+    id: str
+    type: str = "openai_compat"
+    name: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    models: list[str] = field(default_factory=list)  # 最近一次拉取到的模型列表（面板下拉用）
+    headers: dict[str, str] = field(default_factory=dict)  # 额外请求头（个别服务需要，如 anthropic-version）
+
+    def validate(self) -> None:
+        label = f"llm.providers[{self.id}]"
+        _require_id(self.id, "llm.providers.id")
+        if not self.type.strip():
+            raise ValueError(f"{label}.type 不能为空")
+        if self.type == "openai_compat":
+            if not self.base_url:
+                raise ValueError(f"{label}.base_url 不能为空（OpenAI 兼容服务必须填接口地址）")
+            _require_http_url(self.base_url, f"{label}.base_url", ("http://", "https://"))
+
+
+@dataclass
+class LLMConfig:
+    """LLM 接入：服务列表 + 当前服务 + 生成参数。
+
+    ``provider`` / ``base_url`` / ``api_key`` / ``model`` 是「当前服务」的镜像：旧配置、
+    旧版启动器与 CLI 覆盖参数都走这四个字段；``providers`` 非空时以服务列表为准，
+    由 :meth:`sync_legacy` 把当前服务同步进来。``providers`` 为空表示还在用旧配置。
     """
 
     provider: str = "mock"
@@ -65,14 +108,58 @@ class LLMConfig:
     temperature: float = 0.8
     max_tokens: int = 1024
     timeout: float = 60.0
+    providers: list[ProviderConfig] = field(default_factory=list)
+    active: str = ""
+
+    def active_provider(self) -> ProviderConfig:
+        """当前使用的服务；没有服务列表时把旧字段当成一个服务。"""
+        for item in self.providers:
+            if item.id == self.active:
+                return item
+        if self.providers:
+            return self.providers[0]
+        return ProviderConfig(
+            id=LEGACY_PROVIDER_ID,
+            type=self.provider,
+            name="旧配置",
+            base_url=self.base_url,
+            api_key=self.api_key,
+            model=self.model,
+        )
+
+    def sync_legacy(self) -> None:
+        """把当前服务同步到四个旧字段。"""
+        current = self.active_provider()
+        self.provider = current.type
+        self.base_url = current.base_url
+        self.api_key = current.api_key
+        self.model = current.model
+
+    def set_active(self, provider_id: str) -> None:
+        if not any(item.id == provider_id for item in self.providers):
+            raise ValueError(f"llm.active 指向不存在的服务: {provider_id!r}")
+        self.active = provider_id
+        self.sync_legacy()
 
     def validate(self) -> None:
-        if self.provider not in ("mock", "openai_compat"):
-            raise ValueError(f"未知的 LLM provider: {self.provider!r}，可选: mock / openai_compat")
-        if self.provider == "openai_compat":
-            if not self.base_url:
-                raise ValueError("openai_compat provider 必须配置 base_url")
-            _require_http_url(self.base_url, "llm.base_url", ("http://", "https://"))
+        if not self.providers:
+            # 只有旧字段时按旧语义校验
+            if self.provider not in ("mock", "openai_compat"):
+                raise ValueError(
+                    f"未知的 LLM provider: {self.provider!r}，可选: mock / openai_compat"
+                )
+            if self.provider == "openai_compat":
+                if not self.base_url:
+                    raise ValueError("openai_compat provider 必须配置 base_url")
+                _require_http_url(self.base_url, "llm.base_url", ("http://", "https://"))
+        else:
+            ids = [item.id for item in self.providers]
+            if len(set(ids)) != len(ids):
+                raise ValueError("llm.providers 的 id 不能重复")
+            for item in self.providers:
+                item.validate()
+            if self.active not in ids:
+                raise ValueError("llm.active 必须是 llm.providers 里某个服务的 id")
         if not 0.0 <= self.temperature <= 2.0:
             raise ValueError("temperature 必须在 [0, 2] 区间内")
         if self.max_tokens < 1:
@@ -191,12 +278,11 @@ class EmotionConfig:
 
 @dataclass
 class QQOfficialConfig:
-    """QQ 官方开放平台 Bot（q.qq.com）配置。
+    """QQ 官方开放平台 Bot（q.qq.com）接入参数（由平台实例的 config 构造）。
 
     token 为手动指定的 access_token；留空则用 app_id + secret 自动获取并刷新。
     """
 
-    enabled: bool = False
     app_id: str = ""
     secret: str = ""
     token: str = ""
@@ -211,26 +297,20 @@ class QQOfficialConfig:
             raise ValueError("qq_official.webhook_path 必须以 / 开头")
         if not _is_valid_host(self.webhook_host):
             raise ValueError(f"qq_official.webhook_host 不是合法的主机名或 IP: {self.webhook_host!r}")
-        if self.enabled:
-            if not self.app_id:
-                raise ValueError("qq_official 启用时必须配置 app_id")
-            if not self.secret:
-                raise ValueError("qq_official 启用时必须配置 secret")
 
 
 @dataclass
 class QQOneBotConfig:
-    """OneBot v11 反向 WebSocket 接入配置。"""
+    """OneBot v11 反向 WebSocket 接入参数（由平台实例的 config 构造）。"""
 
-    enabled: bool = False
     ws_url: str = "ws://127.0.0.1:3001"
     access_token: str = ""
     reconnect_interval: float = 5.0
 
     def validate(self) -> None:
-        if self.enabled and not self.ws_url:
-            raise ValueError("qq_onebot 启用时必须配置 ws_url")
-        if self.ws_url and not self.ws_url.lower().startswith(("ws://", "wss://")):
+        if not self.ws_url:
+            raise ValueError("qq_onebot.ws_url 不能为空")
+        if not self.ws_url.lower().startswith(("ws://", "wss://")):
             raise ValueError(f"qq_onebot.ws_url 必须以 ws:// 或 wss:// 开头，实际 {self.ws_url!r}")
         if self.reconnect_interval < 0:
             raise ValueError("qq_onebot.reconnect_interval 不能为负数")
@@ -451,15 +531,83 @@ class PluginsConfig:
 
 
 @dataclass
-class AdaptersConfig:
-    """平台接入配置（默认全部关闭）。"""
+class AdapterInstanceConfig:
+    """一个平台接入实例（「添加式」：同一种平台可以添加多个）。
 
-    qq_official: QQOfficialConfig = field(default_factory=QQOfficialConfig)
-    qq_onebot: QQOneBotConfig = field(default_factory=QQOneBotConfig)
+    id 是这个实例的路由键（出站通道、事件里的 platform 字段都用它）；
+    config 是该平台类型的专有参数，结构由适配器类型自己定义。
+    """
+
+    id: str
+    type: str
+    name: str = ""
+    enabled: bool = True
+    config: dict[str, Any] = field(default_factory=dict)
 
     def validate(self) -> None:
-        self.qq_official.validate()
-        self.qq_onebot.validate()
+        _require_id(self.id, "adapters.instances.id")
+        if self.id in RESERVED_ADAPTER_IDS:
+            raise ValueError(f"adapters.instances.id 不能用保留名 {self.id!r}（面板对话在用）")
+        _require_id(self.type, "adapters.instances.type")
+        if not isinstance(self.config, dict):
+            raise ValueError("adapters.instances.config 必须是表（dict）")
+
+
+@dataclass
+class AdaptersConfig:
+    """平台接入配置：一组实例（默认没有任何接入）。"""
+
+    instances: list[AdapterInstanceConfig] = field(default_factory=list)
+
+    def validate(self) -> None:
+        ids = [item.id for item in self.instances]
+        if len(set(ids)) != len(ids):
+            raise ValueError("adapters.instances 的 id 不能重复")
+        for item in self.instances:
+            item.validate()
+
+    def find(self, instance_id: str) -> AdapterInstanceConfig | None:
+        for item in self.instances:
+            if item.id == instance_id:
+                return item
+        return None
+
+
+# 0.4.5 及更早只有这两个配置段；升级时转成同 id 的实例，出站键保持不变
+_LEGACY_ADAPTER_LABELS = {"qq_official": "QQ 官方机器人", "qq_onebot": "OneBot v11"}
+
+
+def _legacy_adapter_instances(raw: dict[str, Any], build: Any) -> list[dict[str, Any]]:
+    """旧配置段 → 实例列表；旧段本身也走一遍严格校验（挡住拼错的键）。
+
+    没启用但填过参数的旧段也迁成「停用的实例」：否则面板第一次保存配置时，
+    整份运行时配置覆盖写盘，这些凭据会被悄悄抹掉。全默认的旧段（启动器生成的）
+    没有任何可丢的东西，不迁移，面板保持干净。
+    """
+    sections = {
+        "qq_official": QQOfficialConfig,
+        "qq_onebot": QQOneBotConfig,
+    }
+    instances: list[dict[str, Any]] = []
+    for legacy_type, klass in sections.items():
+        raw_section = raw.get(legacy_type)
+        if not isinstance(raw_section, dict):
+            continue
+        section = dict(raw_section)  # 不改调用方传进来的配置
+        enabled = bool(section.pop("enabled", False))
+        typed = build(klass, section, f"adapters.{legacy_type}")
+        if not enabled and dataclasses.asdict(typed) == dataclasses.asdict(klass()):
+            continue
+        instances.append(
+            {
+                "id": legacy_type,
+                "type": legacy_type,
+                "name": _LEGACY_ADAPTER_LABELS[legacy_type],
+                "enabled": enabled,
+                "config": dataclasses.asdict(typed),
+            }
+        )
+    return instances
 
 
 @dataclass
@@ -503,9 +651,24 @@ class AppConfig:
                 raw = {key: value for key, value in raw.items() if key in known}
             return klass(**raw)
 
+        def build_list(klass: type, raw_items: Any, label: str) -> list[Any]:
+            if not isinstance(raw_items, (list, tuple)):
+                raise ValueError(f"{label} 必须是数组，实际 {type(raw_items).__name__}")
+            return [build(klass, item, f"{label}[{index}]") for index, item in enumerate(raw_items)]
+
         cfg = cls()
         if "llm" in data:
-            cfg.llm = build(LLMConfig, data["llm"], "llm")
+            raw = data["llm"]
+            if not isinstance(raw, dict):
+                raise ValueError(f"llm 必须是表（dict），实际 {type(raw).__name__}")
+            providers = build_list(ProviderConfig, raw.get("providers") or [], "llm.providers")
+            cfg.llm = build(LLMConfig, {k: v for k, v in raw.items() if k != "providers"}, "llm")
+            cfg.llm.providers = providers
+            if providers:
+                # 服务列表说了算：active 缺省取第一个，再把当前服务同步到四个旧字段
+                if not cfg.llm.active:
+                    cfg.llm.active = providers[0].id
+                cfg.llm.sync_legacy()
         if "core" in data:
             cfg.core = build(CoreConfig, data["core"], "core")
         if "reply" in data:
@@ -520,13 +683,20 @@ class AppConfig:
             adapters = data["adapters"]
             if not isinstance(adapters, dict):
                 raise ValueError(f"adapters 必须是表（dict），实际 {type(adapters).__name__}")
+            raw_instances = adapters.get("instances")
+            legacy = sorted(set(adapters) & set(_LEGACY_ADAPTER_LABELS))
+            if raw_instances is not None and legacy and strict:
+                raise TypeError(
+                    f"adapters 同时含旧配置段 {legacy} 与 instances："
+                    "旧段是 0.4.5 的写法，0.4.6 起只保留 instances"
+                )
+            if raw_instances is None:
+                raw_instances = _legacy_adapter_instances(adapters, build)
+            unknown = set(adapters) - {"instances", *_LEGACY_ADAPTER_LABELS}
+            if unknown and strict:
+                raise TypeError(f"adapters 含未知配置段: {sorted(unknown)}")
             cfg.adapters = AdaptersConfig(
-                qq_official=build(
-                    QQOfficialConfig, adapters.get("qq_official", {}), "adapters.qq_official"
-                ),
-                qq_onebot=build(
-                    QQOneBotConfig, adapters.get("qq_onebot", {}), "adapters.qq_onebot"
-                ),
+                instances=build_list(AdapterInstanceConfig, raw_instances, "adapters.instances")
             )
         if "feed" in data:
             cfg.feed = build(FeedConfig, data["feed"], "feed")

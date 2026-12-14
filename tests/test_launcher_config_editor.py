@@ -40,7 +40,6 @@ def test_roundtrip(tmp_path: Path):
         mcp_enabled=True,
         webui_port=7000,
         webui_token="webtok",
-        qq_onebot_enabled=True,
     )
     save_config(path, view)
     assert load_config(path) == view
@@ -106,7 +105,6 @@ def test_missing_fields_default(tmp_path: Path):
     assert view.model == "gpt-4o-mini"
     assert view.webui_port == 6185
     assert view.persona_name == "忆梦"
-    assert view.qq_official_enabled is False
     assert view.mcp_servers == []
 
 
@@ -152,6 +150,80 @@ def test_save_keeps_sections_outside_the_form(tmp_path: Path):
     assert data["proactive"]["min_gap_seconds"] == 120.0
     assert data["relation"]["initial_score"] == 42.0
     assert data["conversation"]["default_group_context_window"] == 33
+
+
+def test_save_keeps_platform_instances(tmp_path: Path):
+    """平台接入是添加式实例（表单不展示），保存不能动它。"""
+    path = tmp_path / "edream.toml"
+    path.write_text(
+        '[[adapters.instances]]\nid = "bot-a"\ntype = "qq_onebot"\nname = "我的 QQ"\n'
+        '[adapters.instances.config]\nws_url = "ws://127.0.0.1:3001"\n',
+        encoding="utf-8",
+    )
+    view = load_config(path)
+    view.model = "qwen3"
+    save_config(path, view)
+
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert data["adapters"]["instances"] == [
+        {
+            "id": "bot-a",
+            "type": "qq_onebot",
+            "name": "我的 QQ",
+            "config": {"ws_url": "ws://127.0.0.1:3001"},
+        }
+    ]
+
+
+def test_save_does_not_inject_empty_instances_into_legacy_config(tmp_path: Path):
+    """旧 [adapters.qq_*] 配置：不能注入空的 instances，否则核心会跳过旧段迁移。"""
+    path = tmp_path / "edream.toml"
+    path.write_text(
+        '[adapters.qq_onebot]\nenabled = true\nws_url = "ws://127.0.0.1:3001"\n',
+        encoding="utf-8",
+    )
+    save_config(path, load_config(path))
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert "instances" not in data["adapters"]
+    assert data["adapters"]["qq_onebot"]["enabled"] is True
+
+    assert ensure_webui_enabled(path) is False  # 已是 true：不写盘
+    path.write_text(
+        '[webui]\nenabled = false\n[adapters.qq_onebot]\nenabled = true\nws_url = "ws://x"\n',
+        encoding="utf-8",
+    )
+    assert ensure_webui_enabled(path) is True
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert "instances" not in data["adapters"]
+    assert data["adapters"]["qq_onebot"]["ws_url"] == "ws://x"
+    # 核心读到的仍然是迁移后的实例
+    assert AppConfig.from_dict(data).adapters.instances[0].id == "qq_onebot"
+
+
+def test_model_fields_write_into_active_provider(tmp_path: Path):
+    """已有服务列表时，表单里的模型字段改的是「当前服务」，不是被覆盖的旧镜像字段。"""
+    path = tmp_path / "edream.toml"
+    path.write_text(
+        '[llm]\nactive = "deepseek"\n'
+        '[[llm.providers]]\nid = "deepseek"\ntype = "openai_compat"\n'
+        'base_url = "https://api.deepseek.com"\napi_key = "old-key"\nmodel = "deepseek-chat"\n'
+        '[[llm.providers]]\nid = "offline"\ntype = "mock"\n',
+        encoding="utf-8",
+    )
+    view = load_config(path)
+    assert (view.provider, view.base_url, view.api_key, view.model) == (
+        "openai_compat", "https://api.deepseek.com", "old-key", "deepseek-chat",
+    )
+
+    view.api_key = "new-key"
+    view.model = "deepseek-reasoner"
+    save_config(path, view)
+
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    current, other = data["llm"]["providers"]
+    assert (current["api_key"], current["model"]) == ("new-key", "deepseek-reasoner")
+    assert other == {"id": "offline", "type": "mock"}  # 没选中的服务原样不动
+    assert load_config(path).model == "deepseek-reasoner"
 
 
 def test_save_rejects_invalid_values(tmp_path: Path):

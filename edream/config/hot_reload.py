@@ -22,10 +22,6 @@ if TYPE_CHECKING:  # 仅类型标注，避免 config.loader <-> hot_reload 循�
 # 构造期捕获、改了也不会在本次运行生效的字段（点路径）
 _RESTART_REQUIRED_FIELDS = frozenset(
     {
-        "llm.provider",       # provider 实例在启动时选定
-        "llm.base_url",
-        "llm.api_key",        # Authorization 头在客户端构造时固定
-        "llm.timeout",        # httpx 超时在客户端构造时固定
         "core.heartbeat_interval",
         "core.attention_queue_maxsize",
         "core.short_term_window",
@@ -42,6 +38,8 @@ _RESTART_REQUIRED_FIELDS = frozenset(
         "webui.port",
     }
 )
+# 列表元素是数据类的字段：热更时要把补丁里的 dict 还原成实例（运行时按属性读取）
+_LIST_DC_FIELDS = ("adapters.instances", "llm.providers")
 
 
 @dataclass(frozen=True)
@@ -94,7 +92,7 @@ def _diff_config(old: "AppConfig", new: "AppConfig") -> list[tuple[str, Any]]:
 
 def _is_restart_field(path: str) -> bool:
     # agent.* / mcp.* 的工具集在启动时装配，热更改了也不会在本次运行生效；
-    # adapters.* 交给 AdapterSupervisor 在运行中启停 / 重建，所以可以热更
+    # adapters.* 交给 AdapterSupervisor 按实例启停 / 重建，llm.* 交给 LLMRouter 热切换
     return (
         path.startswith("agent.")
         or path.startswith("mcp.")
@@ -113,6 +111,13 @@ def _apply_hot_field(config: "AppConfig", path: str, value: Any) -> None:
         obj.groups.update(
             {gid: GroupConversationConfig(**(v if isinstance(v, dict) else {})) for gid, v in value.items()}
         )
+        return
+    if path in _LIST_DC_FIELDS and isinstance(value, list):
+        # 平台实例 / 模型服务列表同理：补丁里是 dict，运行时读属性
+        from edream.config.loader import AdapterInstanceConfig, ProviderConfig
+
+        klass = AdapterInstanceConfig if path == "adapters.instances" else ProviderConfig
+        setattr(obj, field_name, [klass(**item) if isinstance(item, dict) else item for item in value])
         return
     old = getattr(obj, field_name)
     if isinstance(value, dict) and isinstance(old, dict):
@@ -142,6 +147,7 @@ def apply_runtime_patch(config: "AppConfig", patch: dict[str, Any]) -> RuntimeAp
             continue
         _apply_hot_field(config, path, value)
         reloaded.append(path)
+    config.llm.sync_legacy()  # 服务列表 / 当前服务变了，旧字段跟着走
     return RuntimeApplyResult(
         reloaded=sorted(reloaded),
         restart_required=sorted(restart_required),

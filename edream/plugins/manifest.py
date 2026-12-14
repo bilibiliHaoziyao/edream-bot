@@ -36,6 +36,7 @@ KNOWN_PERMISSIONS = (
     "network",  # 访问网络
     "storage",  # 读写插件私有目录
     "messages",  # 主动向用户发消息
+    "adapters",  # 注册平台接入适配器（0.4.6）
 )
 
 

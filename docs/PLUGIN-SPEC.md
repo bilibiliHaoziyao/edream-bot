@@ -1,6 +1,6 @@
 # 插件开发手册（api_version = 1）
 
-0.2.0 起，忆梦支持**用户自己安装、自己编写**插件。插件与主服务同进程运行，能注册四类能力：
+0.2.0 起，忆梦支持**用户自己安装、自己编写**插件。插件与主服务同进程运行，能注册五类能力：
 
 | 能力 | 注册方式 | 说明 |
 |---|---|---|
@@ -8,6 +8,7 @@
 | AI 工具 | `ctx.register_tool` | 模型自己决定何时调用（function calling） |
 | 事件钩子 | `ctx.on` | `message` / `reply` / `start` / `stop` |
 | 定时任务 | `ctx.schedule` | 按秒间隔在后台跑 |
+| 平台接入（0.4.6） | `ctx.register_adapter` | 注册一种可添加的平台，用户在面板「设置 → 平台接入」里添加实例 |
 
 ## 1. 插件长什么样
 
@@ -41,7 +42,7 @@ entry = "__init__"          # 入口模块（目录包默认 __init__，可写�
 permissions = ["commands", "tools", "network"]
 ```
 
-`permissions` 可选值：`commands` `tools` `hooks` `schedule` `network` `storage` `messages`。
+`permissions` 可选值：`commands` `tools` `hooks` `schedule` `network` `storage` `messages` `adapters`（0.4.6，注册平台接入适配器）。
 **权限是告知，不是沙箱**：插件与主服务同进程，装上就拥有这些能力；`ctx.require()` 只在开发期拦下「用了没声明的能力」。所以安装来源必须可信。
 
 ## 2. 入口与 ctx API
@@ -57,6 +58,7 @@ def setup(ctx):
 | `ctx.register_tool(name, handler, *, description, parameters)` | 需 `tools` 权限；`parameters` 是 JSON Schema |
 | `ctx.on(event, handler)` | 需 `hooks` 权限 |
 | `ctx.schedule(interval_seconds, handler, *, name)` | 需 `schedule` 权限 |
+| `ctx.register_adapter(type, factory, *, label, description, fields, risk, docs_url)` | 0.4.6：需 `adapters` 权限；注册一种可添加的平台，见第 10 节 |
 | `await ctx.send(platform, user_id, text)` | 主动发消息，需 `messages` 权限 |
 | `ctx.commands()` | 0.4.5：全部已注册指令的只读快照（`CommandEntry` 列表，含别名与 `admin_only`） |
 | `ctx.manager` / `ctx.config_path` | 0.4.5：插件管理器 / 配置文件路径（写配置、触发重载时用） |
@@ -272,3 +274,56 @@ ctx.register_command(
 - 系统指令的指令名**可让位**：你的插件无论全量加载、重载还是启用，都能拿到 `help` / `status` 等名字——撞到主名时系统那条整条摘除，只撞到别名时仅让出别名，不会让你的插件加载失败；系统自己后加载撞名则跳过那一条。
 - 想知道当前注册了哪些指令，可在 handler 里调 `ctx.commands()`。
 - 需要重载插件或写配置时用 `ctx.manager`（`reload` / `load_all` / `list_plugins`）与 `ctx.config_path`（配合 `edream.webui_api.save_config_file`）。
+
+## 10. 注册平台接入适配器（0.4.6）
+
+平台接入是「添加式」的：每种平台是一个**类型**（字段表 + 工厂函数），用户在面板「设置 → 平台接入」里添加任意多个**实例**。插件可以用 `ctx.register_adapter` 注册自己的平台类型——比如对接你自己部署的第三方桥接服务。
+
+```python
+from edream.adapters.base import BaseAdapter, ParsedInbound, ReplyTarget
+
+
+class BridgeAdapter(BaseAdapter):
+    platform_type = "my_bridge"        # 平台类型；实例 id 由用户在面板里定
+
+    def __init__(self, instance_id: str, config: dict, agent) -> None:
+        super().__init__(agent, instance_id)
+        self._url = config["url"]
+
+    async def start(self) -> None:     # 启动接入（幂等）
+        self.register()                # 挂上出站通道：回复按实例 id 路由回来
+        self._running = True
+
+    async def stop(self) -> None:      # 停止并释放资源（幂等）
+        self._running = False
+
+    async def send(self, target: ReplyTarget, text: str) -> None:
+        ...                            # target.chat_type / chat_id / msg_id / meta
+
+    def parse(self, raw: dict) -> ParsedInbound | None:
+        ...                            # 平台消息 -> ParsedInbound，再 self.ingest(parsed)
+
+
+def setup(ctx):
+    ctx.register_adapter(
+        "my_bridge",
+        lambda instance_id, config, agent: BridgeAdapter(instance_id, config, agent),
+        label="我的桥接",
+        description="对接自建的桥接服务",
+        risk="桥接服务由你自己部署并承担风险",       # 面板会醒目展示
+        docs_url="https://example.com/bridge",
+        fields=[
+            {"name": "url", "label": "地址", "required": True, "hint": "ws://主机:端口"},
+            {"name": "token", "label": "令牌", "type": "secret"},
+            {"name": "interval", "label": "轮询间隔", "type": "float", "default": 8.0},
+        ],
+    )
+```
+
+- **需要 `adapters` 权限**；宿主没有接入平台注册表（只有 `edream start` 服务模式有）时抛 `PluginError`。
+- **`fields`**：`FieldSpec` 或同结构的 dict（`name` / `label` / `type` / `required` / `default` / `hint` / `placeholder` / `options`）。`type` 可选 `str` `text` `secret` `int` `float` `bool` `select` `strlist`；`secret` 字段在面板与接口里只回掩码。面板据此生成「添加平台」表单，后端据此校验配置（未知键、缺必填、类型不对都拒绝）。
+- **工厂签名**：`factory(instance_id: str, config: dict, agent) -> BaseAdapter`，`config` 已按字段表校验并补好默认值。实例 id（`self.platform`）是消息的路由键，事件里的 `platform` 字段与出站通道都用它；`self.platform_type` 是类型名。
+- **入站**：`ParsedInbound(chat_type, chat_id, sender_id, content, msg_id=, sender_name=, is_at=, meta=)`，然后 `self.ingest(parsed)`。`meta` 是平台专有的出站上下文（如会话令牌），回复时原样放在 `ReplyTarget.meta` 里带回 `send`。
+- **热插拔**：注册后用户就能添加这种平台的实例；插件卸载 / 停用 / 重载时，它注册的类型一并摘掉，正在跑的实例由托管器停掉，重新加载后按新实现重建。启动失败的实例只影响它自己，错误显示在面板的实例卡片上。
+- **不能抢内置类型的名字**（`qq_official` / `qq_onebot` / `wechat_ilink` / `wecom` / `douyin` / `bilibili`）；同名注册会让插件加载失败。
+- `BaseAdapter` 还提供 `running`（面板状态）、`detail`（一行运行细节）、`discard_targets(event_ids)`（出站目标清理，默认实现即可）。

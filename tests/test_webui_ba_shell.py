@@ -26,11 +26,23 @@ def test_shell_uses_ba_theme_and_click_effects():
 def test_main_navigation_is_bottom_icon_bar():
     html = _read("index.html")
     assert '<nav class="ba-bottom-nav" id="nav"' in html
-    for route in ("dashboard", "chat", "config", "plugins", "logs"):
+    for route in ("dashboard", "chat", "settings", "plugins", "logs"):
         assert f'data-route="{route}"' in html
+    # 0.4.6 起配置 / 预设 / 管理员收进「设置」中心，底部导航不再单列
+    for route in ("config", "presets", "admins"):
+        assert f'data-route="{route}"' not in html
     js = _read("app.js")
     assert "aria-current" in js
     assert "classList.toggle('active'" not in js
+
+
+def test_settings_center_tabs_and_legacy_hashes():
+    js = _read("app.js")
+    for tab in ("platforms", "models", "presets", "admins", "config"):
+        assert f"key: '{tab}'" in js
+    # 旧 hash 仍然能用：落到设置中心对应的页签
+    assert "LEGACY_SETTINGS_HASHES = { config: 'config', presets: 'presets', admins: 'admins' }" in js
+    assert "renderPlatforms" in js and "renderModels" in js
 
 
 def test_templates_use_ba_components():

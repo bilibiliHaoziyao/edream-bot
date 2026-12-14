@@ -51,7 +51,8 @@ FIELD_SPECS: tuple[FieldSpec, ...] = (
     # ---- 语言模型 ----
     FieldSpec(
         "provider", ("llm", "provider"), "接口协议", "select", "语言模型",
-        "mock 不联网；openai_compat 适配 OpenAI、Ollama 等兼容接口",
+        "mock 不联网；openai_compat 适配 OpenAI、Ollama 等兼容接口。"
+        "已添加多个模型服务时，这里改的是「当前服务」",
         options=(("mock", "离线测试（mock）"), ("openai_compat", "OpenAI 兼容接口")),
     ),
     FieldSpec(
@@ -120,47 +121,8 @@ FIELD_SPECS: tuple[FieldSpec, ...] = (
         "emotion_threshold", ("emotion", "threshold"), "兜底触发阈值", "float", "情绪",
         "0 ~ 1，规则命中强度超过该值才触发兜底", minimum=0.0, maximum=1.0,
     ),
-    # ---- 平台接入 ----
-    FieldSpec(
-        "qq_official_enabled", ("adapters", "qq_official", "enabled"), "启用", "bool",
-        "平台接入 · QQ 官方机器人",
-    ),
-    FieldSpec(
-        "qq_official_app_id", ("adapters", "qq_official", "app_id"), "App ID", "text",
-        "平台接入 · QQ 官方机器人",
-    ),
-    FieldSpec(
-        "qq_official_secret", ("adapters", "qq_official", "secret"), "App Secret", "secret",
-        "平台接入 · QQ 官方机器人",
-    ),
-    FieldSpec(
-        "qq_official_token", ("adapters", "qq_official", "token"), "Access Token", "secret",
-        "平台接入 · QQ 官方机器人", "留空则用 App ID + Secret 自动获取并刷新",
-    ),
-    FieldSpec(
-        "qq_official_webhook_port", ("adapters", "qq_official", "webhook_port"), "Webhook 端口",
-        "int", "平台接入 · QQ 官方机器人", minimum=1, maximum=65535,
-    ),
-    FieldSpec(
-        "qq_official_webhook_path", ("adapters", "qq_official", "webhook_path"), "Webhook 路径",
-        "text", "平台接入 · QQ 官方机器人",
-    ),
-    FieldSpec(
-        "qq_onebot_enabled", ("adapters", "qq_onebot", "enabled"), "启用", "bool",
-        "平台接入 · OneBot v11",
-    ),
-    FieldSpec(
-        "qq_onebot_ws_url", ("adapters", "qq_onebot", "ws_url"), "WS 地址", "text",
-        "平台接入 · OneBot v11", "OneBot v11 反向 WebSocket 地址",
-    ),
-    FieldSpec(
-        "qq_onebot_access_token", ("adapters", "qq_onebot", "access_token"), "Access Token",
-        "secret", "平台接入 · OneBot v11",
-    ),
-    FieldSpec(
-        "qq_onebot_reconnect_interval", ("adapters", "qq_onebot", "reconnect_interval"),
-        "重连间隔", "float", "平台接入 · OneBot v11", "单位：秒", minimum=0.0,
-    ),
+    # 平台接入（0.4.6 起是「添加式」实例）：启动器不再逐字段展示，
+    # 在管理面板「设置 → 平台接入」里添加 / 编辑。
     # ---- 文档助手 ----
     FieldSpec(
         "agent_enabled", ("agent", "enabled"), "启用文档助手", "bool", "文档助手",
@@ -234,18 +196,6 @@ class ConfigView:
     emotion_enabled: bool
     emotion_llm_fallback: bool
     emotion_threshold: float
-
-    qq_official_enabled: bool
-    qq_official_app_id: str
-    qq_official_secret: str
-    qq_official_token: str
-    qq_official_webhook_port: int
-    qq_official_webhook_path: str
-
-    qq_onebot_enabled: bool
-    qq_onebot_ws_url: str
-    qq_onebot_access_token: str
-    qq_onebot_reconnect_interval: float
 
     agent_enabled: bool
     agent_workspace: str
@@ -390,6 +340,35 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+# 视图里的模型字段 -> 服务实例里的同名字段（type 对应旧的 provider）
+_LLM_MIRROR_KEYS = (("provider", "type"), ("base_url", "base_url"), ("api_key", "api_key"), ("model", "model"))
+
+
+def _mirror_into_active_provider(data: dict[str, Any], view: ConfigView) -> None:
+    """已有服务列表时，表单里的四个模型字段写的是「当前服务」。
+
+    服务列表非空时旧字段只是当前服务的镜像、加载时会被服务列表覆盖
+    （见 ``LLMConfig.sync_legacy``），只写旧字段等于没保存。
+    """
+    llm = data.get("llm")
+    if not isinstance(llm, dict):
+        return
+    providers = llm.get("providers")
+    if not isinstance(providers, list) or not providers:
+        return
+    active = llm.get("active")
+    target = next(
+        (item for item in providers if isinstance(item, dict) and item.get("id") == active),
+        None,
+    )
+    if target is None and isinstance(providers[0], dict):
+        target = providers[0]  # active 缺失时核心按第一个服务处理
+    if target is None:
+        return
+    for view_key, key in _LLM_MIRROR_KEYS:
+        target[key] = getattr(view, view_key)
+
+
 def apply_view(data: dict[str, Any], view: ConfigView) -> dict[str, Any]:
     """把视图字段写回配置字典；webui.enabled 由启动器托管恒为 true。
 
@@ -399,6 +378,7 @@ def apply_view(data: dict[str, Any], view: ConfigView) -> dict[str, Any]:
     merged = dict(data)
     for spec in FIELD_SPECS:
         _write(merged, spec.path, getattr(view, spec.view_key))
+    _mirror_into_active_provider(merged, view)
     _write(merged, ("mcp", "servers"), [asdict(server) for server in view.mcp_servers])
     _write(merged, ("webui", "enabled"), True)
     return merged
@@ -421,6 +401,26 @@ def merge_dirty(disk: ConfigView, initial: ConfigView, edited: ConfigView) -> Co
     return replace(disk, **values)
 
 
+def _base_with_disk(path: Path) -> dict[str, Any]:
+    """全量默认打底 → 叠加磁盘现有内容（含未知字段）。
+
+    磁盘配置没有 ``adapters.instances`` 时不注入空列表：空列表会让核心跳过旧
+    ``[adapters.qq_*]`` 段的迁移，等于把用户原来的平台接入悄悄丢掉。
+    """
+    data: dict[str, Any] = asdict(AppConfig())
+    if not path.is_file():
+        return data
+    with open(path, "rb") as fh:
+        disk = tomllib.load(fh)
+    data = _deep_merge(data, disk)
+    disk_adapters = disk.get("adapters")
+    if isinstance(data.get("adapters"), dict) and not (
+        isinstance(disk_adapters, dict) and "instances" in disk_adapters
+    ):
+        data["adapters"].pop("instances", None)
+    return data
+
+
 def save_config(path: Path, view: ConfigView) -> None:
     """序列化配置：全量默认打底 → 叠加磁盘现有内容（含未知字段）→ 覆盖展示字段。
 
@@ -429,11 +429,7 @@ def save_config(path: Path, view: ConfigView) -> None:
     """
     validate_webui_host(view.webui_host)
     check_webui_exposure(view.webui_host, view.webui_token)
-    data: dict[str, Any] = asdict(AppConfig())
-    if path.is_file():
-        with open(path, "rb") as fh:
-            data = _deep_merge(data, tomllib.load(fh))
-    data = apply_view(data, view)
+    data = apply_view(_base_with_disk(path), view)
     _app_config_from_dict(data).validate()
     _write_toml(path, data)
 
@@ -444,10 +440,7 @@ def ensure_webui_enabled(path: Path) -> bool:
     配置缺失时按全量默认自举生成；已存在时只翻这一个开关，其余字段（含未知
     字段）原样保留。已为 true 时不写盘，避免无谓改动用户文件。
     """
-    data: dict[str, Any] = asdict(AppConfig())
-    if path.is_file():
-        with open(path, "rb") as fh:
-            data = _deep_merge(data, tomllib.load(fh))
+    data = _base_with_disk(path)
 
     webui = data.get("webui")
     if not isinstance(webui, dict):

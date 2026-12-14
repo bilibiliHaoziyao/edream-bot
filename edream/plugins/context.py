@@ -52,6 +52,7 @@ class PluginHost:
     profiles: Any | None = None
     plugins_dir: Path | None = None
     config_path: str | Path | None = None  # 配置文件落盘位置（None 表示按默认探测）
+    adapter_registry: Any | None = None  # 平台类型注册表（仅服务模式有）
 
 
 class PluginContext:
@@ -179,6 +180,57 @@ class PluginContext:
         self.require("hooks")
         require_async(handler, f"{event} 钩子的 handler")
         self._registry.add_hook(self.name, event, handler)
+
+    def register_adapter(
+        self,
+        type: str,
+        factory: Any,
+        *,
+        label: str,
+        description: str = "",
+        fields: tuple[Any, ...] | list[Any] = (),
+        risk: str = "",
+        docs_url: str = "",
+    ) -> None:
+        """注册一种可添加的平台接入适配器（0.4.6），需 ``adapters`` 权限。
+
+        factory 签名：``factory(instance_id: str, config: dict, agent) -> BaseAdapter``，
+        config 已按 fields 校验并补好默认值。fields 是 :class:`FieldSpec` 或同结构的 dict
+        列表（name / label / type / required / default / hint / options），面板据此生成
+        「添加平台」表单。注册后用户就能在「设置 → 平台接入」里添加这种平台的实例；
+        插件卸载时它注册的平台类型与正在跑的实例一并停掉。
+        """
+        from edream.adapters.base import AdapterTypeSpec, FieldSpec
+
+        self.require("adapters")
+        registry = self._host.adapter_registry
+        if registry is None:
+            raise PluginError("宿主没有接入平台注册表（只有 edream start 服务模式可用）")
+        specs: list[FieldSpec] = []
+        for item in fields:
+            if isinstance(item, FieldSpec):
+                specs.append(item)
+                continue
+            if not isinstance(item, dict) or not item.get("name") or not item.get("label"):
+                raise PluginError("平台配置字段必须带 name 与 label")
+            try:
+                specs.append(FieldSpec(**item))
+            except TypeError as exc:
+                raise PluginError(f"平台配置字段 {item.get('name')!r} 不合法: {exc}") from exc
+        spec = AdapterTypeSpec(
+            type=type,
+            label=label,
+            description=description,
+            fields=tuple(specs),
+            factory=factory,
+            plugin=self.name,
+            risk=risk,
+            docs_url=docs_url,
+        )
+        try:
+            registry.register(spec)
+        except ValueError as exc:
+            raise PluginError(str(exc)) from exc
 
     def schedule(self, interval: float, handler: Any, *, name: str = "") -> None:
         """注册定时任务。handler(ctx) -> None，interval 为秒。"""

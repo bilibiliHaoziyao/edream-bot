@@ -29,12 +29,27 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from edream import __version__
-from edream.config import DEFAULT_CONFIG_FILENAME, AppConfig, dump_config_toml
+from edream.adapters.builtin import default_registry
+from edream.config import (
+    DEFAULT_CONFIG_FILENAME,
+    AdapterInstanceConfig,
+    AppConfig,
+    ProviderConfig,
+    dump_config_toml,
+)
 from edream.config.presets import apply_preset, preset_status
 from edream.core.agent import AgentCore
 from edream.core.conversation import build_session_key
 from edream.core.relation import ScoreDelta
 from edream.emotion.engine import EmotionState
+from edream.llm import (
+    PROVIDER_PRESETS,
+    ProbeError,
+    build_provider,
+    fetch_models,
+    preset_by_key,
+    test_chat,
+)
 from edream.plugins.base import Plugin
 from edream.plugins.manifest import PluginError
 
@@ -58,9 +73,6 @@ _FALLBACK_SECRET_FIELDS = frozenset(
     {
         "llm.api_key",
         "feed.cookie",
-        "adapters.qq_official.secret",
-        "adapters.qq_official.token",
-        "adapters.qq_onebot.access_token",
         "webui.token",
     }
 )
@@ -110,7 +122,103 @@ def save_config_file(saved_config: dict[str, Any], path: Path) -> bool:
         return False
 
 
-def _mask_secrets(data: dict[str, Any]) -> dict[str, Any]:
+_SECRET_NAME_RE = re.compile(
+    r"secret|token|password|cookie|api[-_]?key|credential|authorization", re.IGNORECASE
+)
+
+
+def _instance_secrets(
+    registry: Any, type_name: str, config: dict[str, Any] | None = None
+) -> tuple[str, ...]:
+    """某种平台实例的密钥字段名（按该平台类型的字段表）。
+
+    类型不可用（插件没加载）时不知道哪些是密钥，按字段名兜底：宁可多掩码也不能明文回显。
+    """
+    spec = registry.get(type_name) if registry is not None else None
+    if spec is not None:
+        return spec.secret_fields()
+    return tuple(key for key in (config or {}) if _SECRET_NAME_RE.search(key))
+
+
+def _secret_header_keys(headers: Any) -> tuple[str, ...]:
+    """自定义请求头里可能放密钥的键名（按名字判断：api-key / Authorization 这类）。"""
+    if not isinstance(headers, dict):
+        return ()
+    return tuple(key for key in headers if _SECRET_NAME_RE.search(str(key)))
+
+
+def _items(section: Any, key: str) -> list[Any]:
+    """取 ``section[key]`` 里是 dict 的元素；结构不对（不是表 / 不是数组）一律当空。"""
+    if not isinstance(section, dict):
+        return []
+    value = section.get(key)
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _mask_dynamic(data: dict[str, Any], registry: Any) -> None:
+    """平台实例与模型服务列表里的密钥就地换成掩码（就地：调用方给的是副本）。"""
+    for instance in _items(data.get("adapters"), "instances"):
+        config = instance.get("config")
+        if not isinstance(config, dict):
+            continue
+        for name in _instance_secrets(registry, str(instance.get("type", "")), config):
+            value = config.get(name)
+            if isinstance(value, str) and value:
+                config[name] = SECRET_MASK
+    for provider in _items(data.get("llm"), "providers"):
+        if isinstance(provider.get("api_key"), str) and provider["api_key"]:
+            provider["api_key"] = SECRET_MASK
+        headers = provider.get("headers")
+        for key in _secret_header_keys(headers):
+            if isinstance(headers[key], str) and headers[key]:
+                headers[key] = SECRET_MASK
+
+
+def _restore_dynamic(patch: dict[str, Any], current: dict[str, Any], registry: Any) -> None:
+    """把补丁里仍是掩码的平台实例 / 模型服务密钥换回当前值（按 id 对应）。"""
+    old_instances = {item.get("id"): item for item in _items(current.get("adapters"), "instances")}
+    for instance in _items(patch.get("adapters"), "instances"):
+        config = instance.get("config")
+        if not isinstance(config, dict):
+            continue
+        old = old_instances.get(instance.get("id"))
+        old_config = old.get("config") if isinstance(old, dict) and isinstance(old.get("config"), dict) else {}
+        for name in _instance_secrets(registry, str(instance.get("type", "")), config):
+            if config.get(name) == SECRET_MASK:
+                config[name] = old_config.get(name, "")
+    old_providers = {item.get("id"): item for item in _items(current.get("llm"), "providers")}
+    for provider in _items(patch.get("llm"), "providers"):
+        old = old_providers.get(provider.get("id"))
+        old = old if isinstance(old, dict) else {}
+        if provider.get("api_key") == SECRET_MASK:
+            provider["api_key"] = old.get("api_key", "")
+        old_headers = old.get("headers") if isinstance(old.get("headers"), dict) else {}
+        headers = provider.get("headers")
+        for key in _secret_header_keys(headers):
+            if headers[key] == SECRET_MASK:
+                headers[key] = old_headers.get(key, "")
+
+
+def _validate_instances(adapters: Any, registry: Any) -> None:
+    """整份配置写入时，平台实例的专有参数按平台类型的字段表过一遍。
+
+    类型不可用（插件没装）时跳过：那种实例本来就只会显示「类型不可用」。
+    """
+    if not isinstance(adapters, dict):
+        return
+    for instance in _items(adapters, "instances"):
+        spec = registry.get(str(instance.get("type", "")))
+        if spec is None:
+            continue
+        try:
+            spec.validate_config(instance.get("config"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"配置校验失败: {exc}")
+
+
+def _mask_secrets(data: dict[str, Any], registry: Any | None = None) -> dict[str, Any]:
     """返回一份把密钥字段换成掩码的副本；原值为空时保持空串。"""
     masked = copy.deepcopy(data)
     for path in _SECRET_FIELDS:
@@ -132,10 +240,13 @@ def _mask_secrets(data: dict[str, Any]) -> dict[str, Any]:
                 for key, value in list(env.items()):
                     if isinstance(value, str) and value:
                         env[key] = SECRET_MASK
+    _mask_dynamic(masked, registry if registry is not None else default_registry())
     return masked
 
 
-def _restore_masked(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+def _restore_masked(
+    patch: dict[str, Any], current: dict[str, Any], registry: Any | None = None
+) -> dict[str, Any]:
     """把补丁里仍是掩码的密钥换回当前值（用户没改）；其它值原样保留。"""
     restored = copy.deepcopy(patch)
     for path in _SECRET_FIELDS:
@@ -174,6 +285,7 @@ def _restore_masked(patch: dict[str, Any], current: dict[str, Any]) -> dict[str,
                 else:
                     # 新服务器里的掩码值没有原值可保留，当作用户没填
                     server["env"].pop(key, None)
+    _restore_dynamic(restored, current, registry if registry is not None else default_registry())
     return restored
 
 
@@ -272,6 +384,58 @@ def _normalize_admin_ids(users: list[str]) -> list[str]:
     return cleaned
 
 
+class AdapterIn(BaseModel):
+    """添加 / 编辑一个平台接入实例（config 按该平台类型的字段表校验）。"""
+
+    id: str = ""
+    type: str = ""
+    name: str = ""
+    enabled: bool = True
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProviderIn(BaseModel):
+    """添加 / 编辑一个模型服务。"""
+
+    id: str = ""
+    preset: str = ""
+    type: str = ""
+    name: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    models: list[str] = Field(default_factory=list)
+    headers: dict[str, str] = Field(default_factory=dict)
+    activate: bool = False
+
+
+class ProviderProbeIn(BaseModel):
+    """拉取模型列表（表单里填了就能拉，不必先保存）。"""
+
+    base_url: str
+    api_key: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    id: str = ""  # 编辑已保存的服务时带上：表单里的密钥是掩码，用保存的密钥探测
+
+
+class ProviderTestIn(ProviderProbeIn):
+    model: str
+
+
+class ProviderActiveIn(BaseModel):
+    id: str
+
+
+def _unique_id(base: str, taken: set[str]) -> str:
+    """给新实例 / 新服务起一个不重复的 id：base、base-2、base-3 …"""
+    if base not in taken:
+        return base
+    index = 2
+    while f"{base}-{index}" in taken:
+        index += 1
+    return f"{base}-{index}"
+
+
 class PluginUploadIn(BaseModel):
     """插件安装入参：二选一（上传 base64 / 直链 URL），confirm 表示已看过权限声明。
 
@@ -328,11 +492,18 @@ def create_webui_app(
     adapters: list[Any] | None = None,
     config_path: str | Path | None = None,
     plugin_manager: Any | None = None,
+    adapter_supervisor: Any | None = None,
+    llm_router: Any | None = None,
 ) -> FastAPI:
-    """构建 WebUI API 应用。adapters 为活列表（配置热更后原地增删，状态读它）。"""
+    """构建 WebUI API 应用。
+
+    adapters 为活列表（配置热更后原地增删，状态读它）；adapter_supervisor 用来对
+    「平台接入」页的增删改做即时对账，llm_router 用来热切换模型服务（都只在服务模式有）。
+    """
     plugins = list(plugins or [])
     # 保留调用方给的列表引用：平台接入热更后原地增删，拷贝会让状态页永远显示未连接
     live_adapters = adapters if adapters is not None else []
+    registry = adapter_supervisor.registry if adapter_supervisor is not None else default_registry()
     started = time.monotonic()
     app = FastAPI(title="EDream WebUI API", docs_url=None, redoc_url=None, openapi_url=None)
     auth = _token_dependency(config)
@@ -403,19 +574,23 @@ def create_webui_app(
         return await call_next(request)
 
     def adapter_states() -> list[dict[str, Any]]:
-        live = {type(a).__name__: a for a in live_adapters}
-        states: list[dict[str, Any]] = []
-        for name, adapter_cfg, obj in (
-            ("qq_official", config.adapters.qq_official, live.get("QQOfficialAdapter")),
-            ("qq_onebot", config.adapters.qq_onebot, live.get("OneBotAdapter")),
-        ):
-            connected = False
-            if obj is not None:
-                connected = bool(getattr(obj, "running", False))
-            states.append(
-                {"name": name, "enabled": adapter_cfg.enabled, "connected": connected}
-            )
-        return states
+        if adapter_supervisor is None:
+            return [
+                {"id": type(a).__name__, "type": "", "name": type(a).__name__,
+                 "enabled": True, "connected": bool(getattr(a, "running", False))}
+                for a in live_adapters
+            ]
+        return [
+            {
+                "id": state.id,
+                "type": state.type,
+                "name": state.name,
+                "enabled": state.enabled,
+                "connected": state.running,
+                "error": state.error,
+            }
+            for state in adapter_supervisor.states()
+        ]
 
     @app.get("/api/status", dependencies=[Depends(auth)])
     async def status() -> dict[str, Any]:
@@ -446,7 +621,7 @@ def create_webui_app(
     @app.get("/api/config", dependencies=[Depends(auth)])
     async def get_config() -> dict[str, Any]:
         """全量配置；密钥字段回掩码（前端原样提交掩码即保留原值）。"""
-        return _mask_secrets(dataclasses.asdict(config))
+        return _mask_secrets(dataclasses.asdict(config), registry)
 
     @app.put("/api/config", dependencies=[Depends(auth)])
     async def put_config(request: Request) -> dict[str, Any]:
@@ -466,7 +641,8 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail=f"请求体不是合法 JSON: {exc}")
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="配置必须是 JSON 对象")
-        patch = _restore_masked(body, dataclasses.asdict(config))
+        patch = _restore_masked(body, dataclasses.asdict(config), registry)
+        _validate_instances(patch.get("adapters"), registry)
         current_mode = config.preset.mode
         requested_mode: str | None = None
         preset_section = patch.get("preset")
@@ -536,6 +712,316 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail=f"管理员名单校验失败: {exc}")
         saved = save_config_file(result.saved_config, resolve_config_path(config_path))
         return {"users": list(config.admin.users), "saved": saved}
+
+    # ---------- 平台接入（0.4.6）：添加式实例，增删改即时生效 ----------
+
+    def _supervisor() -> Any:
+        if adapter_supervisor is None:
+            raise HTTPException(status_code=404, detail="平台接入未托管（仅 edream start 服务模式可用）")
+        return adapter_supervisor
+
+    def _adapter_view(state: Any) -> dict[str, Any]:
+        spec = registry.get(state.type)
+        masked = dict(state.config)
+        for name in _instance_secrets(registry, state.type, masked):
+            if masked.get(name):
+                masked[name] = SECRET_MASK
+        return {
+            **dataclasses.asdict(state),
+            "config": masked,
+            "type_label": spec.label if spec is not None else state.type,
+            "risk": spec.risk if spec is not None else "",
+        }
+
+    def _instance_view(supervisor: Any, instance_id: str) -> dict[str, Any]:
+        for state in supervisor.states():
+            if state.id == instance_id:
+                return _adapter_view(state)
+        raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
+
+    def _save_instances(instances: list[AdapterInstanceConfig]) -> bool:
+        patch = {"adapters": {"instances": [dataclasses.asdict(item) for item in instances]}}
+        try:
+            result = config.apply_runtime_patch(patch)
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise HTTPException(status_code=400, detail=f"平台实例校验失败: {exc}")
+        return save_config_file(result.saved_config, resolve_config_path(config_path))
+
+    @app.get("/api/adapters", dependencies=[Depends(auth)])
+    async def adapters_get() -> dict[str, Any]:
+        """可添加的平台类型 + 全部实例的运行状态（密钥回掩码）。"""
+        instances = adapter_supervisor.states() if adapter_supervisor is not None else []
+        return {
+            "types": [spec.to_dict() for spec in registry.types()],
+            "instances": [_adapter_view(state) for state in instances],
+        }
+
+    @app.post("/api/adapters", dependencies=[Depends(auth)])
+    async def adapters_add(body: AdapterIn) -> dict[str, Any]:
+        """添加一个平台实例：按类型字段表校验 -> 落盘 -> 立即启动。"""
+        supervisor = _supervisor()
+        spec = registry.get(body.type)
+        if spec is None:
+            raise HTTPException(status_code=400, detail=f"未知的平台类型: {body.type}")
+        try:
+            cleaned = spec.validate_config(body.config)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        taken = {item.id for item in config.adapters.instances}
+        instance_id = body.id.strip() or _unique_id(body.type, taken)
+        if instance_id in taken:
+            raise HTTPException(status_code=400, detail=f"平台实例 id {instance_id} 已存在")
+        instance = AdapterInstanceConfig(
+            id=instance_id,
+            type=body.type,
+            name=body.name.strip() or spec.label,
+            enabled=body.enabled,
+            config=cleaned,
+        )
+        saved = _save_instances([*config.adapters.instances, instance])
+        await supervisor.apply()
+        return {"saved": saved, "instance": _instance_view(supervisor, instance_id)}
+
+    @app.put("/api/adapters/{instance_id}", dependencies=[Depends(auth)])
+    async def adapters_update(instance_id: str, body: AdapterIn) -> dict[str, Any]:
+        """编辑平台实例（参数变了会重建；停用即停掉）。"""
+        supervisor = _supervisor()
+        existing = config.adapters.find(instance_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
+        spec = registry.get(existing.type)
+        if spec is None:
+            raise HTTPException(status_code=400, detail=f"平台类型 {existing.type} 不可用，无法编辑")
+        raw = dict(body.config)
+        for name in spec.secret_fields():
+            if raw.get(name) == SECRET_MASK:
+                raw[name] = existing.config.get(name, "")
+        try:
+            cleaned = spec.validate_config(raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        updated = AdapterInstanceConfig(
+            id=instance_id,
+            type=existing.type,
+            name=body.name.strip() or existing.name,
+            enabled=body.enabled,
+            config=cleaned,
+        )
+        saved = _save_instances(
+            [updated if item.id == instance_id else item for item in config.adapters.instances]
+        )
+        await supervisor.apply()
+        return {"saved": saved, "instance": _instance_view(supervisor, instance_id)}
+
+    @app.delete("/api/adapters/{instance_id}", dependencies=[Depends(auth)])
+    async def adapters_delete(instance_id: str) -> dict[str, Any]:
+        supervisor = _supervisor()
+        if config.adapters.find(instance_id) is None:
+            raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
+        saved = _save_instances(
+            [item for item in config.adapters.instances if item.id != instance_id]
+        )
+        await supervisor.apply()
+        return {"status": "ok", "saved": saved}
+
+    @app.post("/api/adapters/{instance_id}/restart", dependencies=[Depends(auth)])
+    async def adapters_restart(instance_id: str) -> dict[str, Any]:
+        """手动重试 / 重启：即使配置没变也重建一次。"""
+        supervisor = _supervisor()
+        if config.adapters.find(instance_id) is None:
+            raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
+        await supervisor.apply(force={instance_id})
+        return {"instance": _instance_view(supervisor, instance_id)}
+
+    # ---------- 模型服务（0.4.6）：添加式，填完即可拉模型、测试、切换 ----------
+
+    def _provider_view(provider: ProviderConfig, active_id: str) -> dict[str, Any]:
+        headers = dict(provider.headers)
+        for key in _secret_header_keys(headers):
+            if headers[key]:
+                headers[key] = SECRET_MASK  # 自定义头里的密钥同样不能明文回显
+        return {
+            "id": provider.id,
+            "type": provider.type,
+            "name": provider.name or provider.id,
+            "base_url": provider.base_url,
+            "api_key": SECRET_MASK if provider.api_key else "",
+            "model": provider.model,
+            "models": list(provider.models),
+            "headers": headers,
+            "active": provider.id == active_id,
+        }
+
+    def _providers_payload() -> dict[str, Any]:
+        current = config.llm.active_provider()
+        return {
+            "presets": [preset.to_dict() for preset in PROVIDER_PRESETS],
+            "types": ["openai_compat", "mock"],
+            "active": current.id,
+            "legacy": not config.llm.providers,
+            "providers": [_provider_view(item, current.id) for item in config.llm.providers],
+            "params": {
+                "temperature": config.llm.temperature,
+                "max_tokens": config.llm.max_tokens,
+                "timeout": config.llm.timeout,
+            },
+        }
+
+    async def _check_provider(provider: ProviderConfig) -> None:
+        """校验服务配置并试构建一次；只为校验而建的连接立刻关掉。"""
+        try:
+            provider.validate()
+            built = build_provider(config.llm, provider)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=f"模型服务配置不合法: {exc}")
+        try:
+            await built.close()
+        except Exception:  # noqa: BLE001 — 关闭校验用的连接失败不影响结果
+            logging.getLogger("edream.webui").warning("关闭校验用的模型服务连接失败", exc_info=True)
+
+    def _resolve_form(
+        body: ProviderIn, existing: ProviderConfig | None = None
+    ) -> tuple[str, str, dict[str, str]]:
+        """表单 → (type, base_url, headers)：选了预设就以预设为准，没填的用预设补齐。"""
+        preset = preset_by_key(body.preset.strip())
+        if preset is not None:
+            return (
+                preset.type,
+                body.base_url.strip() or preset.base_url,
+                {**preset.headers, **body.headers},
+            )
+        fallback = existing.type if existing is not None else "openai_compat"
+        return body.type or fallback, body.base_url.strip(), dict(body.headers)
+
+    def _save_providers(providers: list[ProviderConfig], active: str) -> bool:
+        patch = {
+            "llm": {
+                "providers": [dataclasses.asdict(item) for item in providers],
+                "active": active,
+            }
+        }
+        try:
+            result = config.apply_runtime_patch(patch)
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise HTTPException(status_code=400, detail=f"模型服务校验失败: {exc}")
+        return save_config_file(result.saved_config, resolve_config_path(config_path))
+
+    def _probe_key(body: ProviderProbeIn) -> str:
+        """表单里的密钥还是掩码（编辑已保存的服务）时，用保存的密钥。"""
+        if body.api_key != SECRET_MASK:
+            return body.api_key
+        provider = next((item for item in config.llm.providers if item.id == body.id), None)
+        return provider.api_key if provider is not None else ""
+
+    @app.get("/api/providers", dependencies=[Depends(auth)])
+    async def providers_get() -> dict[str, Any]:
+        """内置预设 + 已添加的模型服务 + 当前服务（密钥回掩码）。"""
+        return _providers_payload()
+
+    @app.post("/api/providers/probe", dependencies=[Depends(auth)])
+    async def providers_probe(body: ProviderProbeIn) -> dict[str, Any]:
+        """按表单里填的地址与密钥拉取模型列表（不必先保存）。"""
+        if not body.base_url.strip():
+            raise HTTPException(status_code=400, detail="请先填写接口地址")
+        try:
+            models = await fetch_models(
+                body.base_url.strip(), _probe_key(body), headers=body.headers
+            )
+        except ProbeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"models": models}
+
+    @app.post("/api/providers/test", dependencies=[Depends(auth)])
+    async def providers_test(body: ProviderTestIn) -> dict[str, Any]:
+        """发一条最小聊天请求验证「真的能用」；连通与否都返回 200，看 ok 字段。"""
+        if not body.base_url.strip() or not body.model.strip():
+            raise HTTPException(status_code=400, detail="接口地址与模型名都要填")
+        result = await test_chat(
+            body.base_url.strip(), _probe_key(body), body.model.strip(), headers=body.headers
+        )
+        return dataclasses.asdict(result)
+
+    @app.post("/api/providers", dependencies=[Depends(auth)])
+    async def providers_add(body: ProviderIn) -> dict[str, Any]:
+        provider_type, base_url, headers = _resolve_form(body)
+        for key in _secret_header_keys(headers):
+            if headers[key] == SECRET_MASK:
+                headers.pop(key)  # 新服务没有原值可保留：掩码当作用户没填
+        taken = {item.id for item in config.llm.providers}
+        base_id = body.id.strip() or body.preset.strip() or ("mock" if provider_type == "mock" else "llm")
+        provider_id = base_id if base_id not in taken else ""
+        if not provider_id:
+            raise HTTPException(status_code=400, detail=f"模型服务 id {base_id} 已存在")
+        provider = ProviderConfig(
+            id=provider_id,
+            type=provider_type,
+            name=body.name.strip() or provider_id,
+            base_url=base_url,
+            api_key=body.api_key,
+            model=body.model.strip(),
+            models=[item.strip() for item in body.models if item.strip()],
+            headers=headers,
+        )
+        await _check_provider(provider)
+        providers = [*config.llm.providers, provider]
+        active = provider.id if body.activate else (config.llm.active or providers[0].id)
+        saved = _save_providers(providers, active)
+        if config.llm.active == provider.id:
+            await agent.reload_llm()
+        return {"saved": saved, **_providers_payload()}
+
+    @app.put("/api/providers/{provider_id}", dependencies=[Depends(auth)])
+    async def providers_update(provider_id: str, body: ProviderIn) -> dict[str, Any]:
+        existing = next((item for item in config.llm.providers if item.id == provider_id), None)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"模型服务 {provider_id} 不存在")
+        api_key = existing.api_key if body.api_key == SECRET_MASK else body.api_key
+        provider_type, base_url, headers = _resolve_form(body, existing)
+        for key in _secret_header_keys(headers):
+            if headers[key] == SECRET_MASK:
+                headers[key] = existing.headers.get(key, "")  # 掩码原样提交 = 保留
+        updated = ProviderConfig(
+            id=provider_id,
+            type=provider_type,
+            name=body.name.strip() or existing.name,
+            base_url=base_url,
+            api_key=api_key,
+            model=body.model.strip(),
+            models=[item.strip() for item in body.models if item.strip()] or list(existing.models),
+            headers=headers,
+        )
+        await _check_provider(updated)
+        providers = [updated if item.id == provider_id else item for item in config.llm.providers]
+        active = provider_id if body.activate else config.llm.active
+        saved = _save_providers(providers, active)
+        if config.llm.active == provider_id:
+            await agent.reload_llm()
+        return {"saved": saved, **_providers_payload()}
+
+    @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
+    async def providers_delete(provider_id: str) -> dict[str, Any]:
+        if not any(item.id == provider_id for item in config.llm.providers):
+            raise HTTPException(status_code=404, detail=f"模型服务 {provider_id} 不存在")
+        if config.llm.active == provider_id:
+            raise HTTPException(
+                status_code=400, detail="当前正在使用的模型服务不能删除，请先切换到其它服务"
+            )
+        saved = _save_providers(
+            [item for item in config.llm.providers if item.id != provider_id],
+            config.llm.active,
+        )
+        return {"saved": saved, **_providers_payload()}
+
+    @app.post("/api/providers/active", dependencies=[Depends(auth)])
+    async def providers_activate(body: ProviderActiveIn) -> dict[str, Any]:
+        """切换当前模型服务：即时生效，不用重启。"""
+        provider = next((item for item in config.llm.providers if item.id == body.id), None)
+        if provider is None:
+            raise HTTPException(status_code=404, detail=f"模型服务 {body.id} 不存在")
+        await _check_provider(provider)
+        saved = _save_providers(list(config.llm.providers), provider.id)
+        await agent.reload_llm()
+        return {"saved": saved, **_providers_payload()}
 
     @app.get("/api/logs", dependencies=[Depends(auth)])
     async def logs(tail: int = Query(200, ge=1, le=_LOG_BUFFER_SIZE)) -> list[dict[str, Any]]:

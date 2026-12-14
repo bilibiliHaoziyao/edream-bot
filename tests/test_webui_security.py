@@ -136,15 +136,23 @@ async def test_body_limit_rejects_oversized_request(tmp_path, monkeypatch):
 
 
 async def test_get_config_masks_every_secret(tmp_path):
-    from edream.config.loader import MCPServerConfig
+    from edream.config.loader import AdapterInstanceConfig, MCPServerConfig
 
     agent = make_agent(tmp_path)
     config = agent._config
     config.llm.api_key = "sk-secret"
     config.feed.cookie = "SESSDATA=abc"
-    config.adapters.qq_official.secret = "qq-secret"
-    config.adapters.qq_official.token = "qq-token"
-    config.adapters.qq_onebot.access_token = "ob-token"
+    config.adapters.instances = [
+        AdapterInstanceConfig(
+            id="qq_official",
+            type="qq_official",
+            config={"app_id": "app", "secret": "qq-secret", "token": "qq-token"},
+        ),
+        AdapterInstanceConfig(
+            id="qq_onebot", type="qq_onebot", config={"ws_url": "ws://x", "access_token": "ob-token"}
+        ),
+        AdapterInstanceConfig(id="bot-c", type="not_loaded", config={"secret": "未知类型的密钥"}),
+    ]
     config.webui.token = "panel-token"
     config.mcp.servers = [
         MCPServerConfig(name="files", transport="stdio", command="npx", env={"TOKEN": "mcp-secret"})
@@ -155,9 +163,12 @@ async def test_get_config_masks_every_secret(tmp_path):
         body = (await client.get("/api/config", headers=auth)).json()
     assert body["llm"]["api_key"] == SECRET_MASK
     assert body["feed"]["cookie"] == SECRET_MASK
-    assert body["adapters"]["qq_official"]["secret"] == SECRET_MASK
-    assert body["adapters"]["qq_official"]["token"] == SECRET_MASK
-    assert body["adapters"]["qq_onebot"]["access_token"] == SECRET_MASK
+    official, onebot, unknown = body["adapters"]["instances"]
+    assert official["config"]["secret"] == SECRET_MASK
+    assert official["config"]["token"] == SECRET_MASK
+    assert official["config"]["app_id"] == "app"  # 非密钥原样返回
+    assert onebot["config"]["access_token"] == SECRET_MASK
+    assert unknown["config"]["secret"] == SECRET_MASK  # 类型不可用时按字段名兜底掩码
     assert body["webui"]["token"] == SECRET_MASK
     assert body["mcp"]["servers"][0]["env"]["TOKEN"] == SECRET_MASK
     # 没设过的密钥保持空串，前端才能区分「没设」与「已设」
@@ -181,9 +192,48 @@ async def test_put_config_keeps_masked_secret_and_clears_with_empty(tmp_path):
 
         cleared = await client.put("/api/config", json={"llm": {"api_key": ""}})
         assert cleared.status_code == 200
-        # api_key 属「需重启」字段：运行中的对象不动，但落盘必须是清空后的值
-        assert "llm.api_key" in cleared.json()["restart_required"]
+        assert "llm.api_key" in cleared.json()["reloaded"]  # 模型配置热更，不再需要重启
+        assert config.llm.api_key == ""
         assert 'api_key = ""' in config_file.read_text(encoding="utf-8")
+
+
+async def test_put_config_keeps_masked_instance_and_provider_secrets(tmp_path):
+    """平台实例 / 模型服务列表里的掩码原样提交 = 保留原值。"""
+    from edream.config.loader import AdapterInstanceConfig, ProviderConfig
+
+    agent = make_agent(tmp_path)
+    config = agent._config
+    config.adapters.instances = [
+        AdapterInstanceConfig(id="bot-a", type="qq_onebot", config={"ws_url": "ws://x", "access_token": "ob-token"})
+    ]
+    config.llm.providers = [
+        ProviderConfig(id="deepseek", base_url="https://api.deepseek.com", api_key="sk-provider", model="m")
+    ]
+    config.llm.active = "deepseek"
+    config.llm.sync_legacy()
+    config_file = tmp_path / "edream.toml"
+    app = create_webui_app(agent, config, config_path=config_file)
+    async with make_client(app) as client:
+        masked = (await client.get("/api/config")).json()
+        assert masked["adapters"]["instances"][0]["config"]["access_token"] == SECRET_MASK
+        assert masked["llm"]["providers"][0]["api_key"] == SECRET_MASK
+        assert masked["llm"]["api_key"] == SECRET_MASK  # 当前服务的镜像同样回掩码
+
+        resp = await client.put("/api/config", json=masked)
+        assert resp.status_code == 200
+        assert config.adapters.instances[0].config["access_token"] == "ob-token"
+        assert config.llm.providers[0].api_key == "sk-provider"
+        assert config.llm.api_key == "sk-provider"  # 镜像跟着当前服务走
+        text = config_file.read_text(encoding="utf-8")
+        assert "ob-token" in text and "sk-provider" in text
+        assert SECRET_MASK not in text  # 掩码不能落盘
+
+        # 换密钥：服务列表里填新值，镜像里的掩码不能把它盖回去
+        masked["llm"]["providers"][0]["api_key"] = "sk-new"
+        resp = await client.put("/api/config", json=masked)
+        assert resp.status_code == 200
+        assert config.llm.providers[0].api_key == "sk-new"
+        assert config.llm.api_key == "sk-new"
 
 
 async def test_put_config_restores_masked_mcp_env(tmp_path):

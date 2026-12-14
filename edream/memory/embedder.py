@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 from abc import ABC, abstractmethod
@@ -65,20 +66,39 @@ class HashingEmbedder(Embedder):
 
 
 class OpenAIEmbedder(Embedder):
-    """调用 OpenAI 兼容 /embeddings 端点，复用 httpx。"""
+    """调用 OpenAI 兼容 /embeddings 端点，复用 httpx。
+
+    连接参数每次调用都从「当前模型服务」读：面板切换服务后嵌入请求跟着走，
+    不会继续打旧服务的地址、用旧密钥。
+    """
 
     name = "openai"
 
     def __init__(self, llm_config: LLMConfig, memory_config: MemoryConfig) -> None:
+        self._llm_config = llm_config
         self._model = memory_config.embedding_model
-        self._client = httpx.AsyncClient(
-            base_url=llm_config.base_url.rstrip("/"),
-            headers={"Authorization": f"Bearer {llm_config.api_key}"} if llm_config.api_key else {},
-            timeout=llm_config.timeout,
-        )
+        self._client: httpx.AsyncClient | None = None
+        self._client_key: tuple[str, str, float] | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        provider = self._llm_config.active_provider()
+        key = (provider.base_url, provider.api_key, float(self._llm_config.timeout))
+        if self._client is None or self._client_key != key:
+            if self._client is not None:
+                # 服务换了：旧连接交给事件循环去关，这里只换引用
+                asyncio.get_running_loop().create_task(self._client.aclose())
+            headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
+            self._client = httpx.AsyncClient(
+                base_url=provider.base_url.rstrip("/"),
+                headers=headers,
+                timeout=self._llm_config.timeout,
+                trust_env=True,
+            )
+            self._client_key = key
+        return self._client
 
     async def embed(self, text: str) -> np.ndarray:
-        resp = await self._client.post(
+        resp = await self._get_client().post(
             "/embeddings",
             json={"model": self._model, "input": text},
         )
@@ -94,7 +114,10 @@ class OpenAIEmbedder(Embedder):
         return vec
 
     async def close(self) -> None:
-        await self._client.aclose()
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+            self._client_key = None
 
 
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:

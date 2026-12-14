@@ -40,6 +40,7 @@ class MessageEvent:
     sender_name: str = ""
     chat_type: str = ""  # "private" | "group"；空表示未知（M0-M2 构造点）
     is_at: bool = False  # 这条消息是否 @ 了机器人自己（唤醒门控用）
+    platform_type: str = ""  # 适配器类型（如 qq_onebot）；platform 是实例 id
 
     def describe(self) -> str:
         """身份标注只进内部 prompt；无身份字段时保持 M0-M2 的原格式。

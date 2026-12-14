@@ -50,10 +50,7 @@ async def test_status_contract(tmp_path):
     assert isinstance(body["uptime_s"], int)
     assert body["persona_name"] == "忆梦"
     assert body["heartbeat_interval"] == agent._config.core.heartbeat_interval
-    assert body["adapters"] == [
-        {"name": "qq_official", "enabled": False, "connected": False},
-        {"name": "qq_onebot", "enabled": False, "connected": False},
-    ]
+    assert body["adapters"] == []  # 默认没有添加任何平台接入
 
 
 async def test_dashboard_contract(tmp_path):

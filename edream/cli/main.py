@@ -12,6 +12,7 @@ from edream.cli.feed import run_feed
 from edream.cli.plugin import build_plugin_parser, run_plugin
 from edream.cli.preset import build_preset_parser, run_preset
 from edream.cli.start import run_start
+from edream.cli.wechat import run_wechat_login
 from edream.config import AppConfig
 from edream.core import AgentCore, MessageEvent
 from edream.llm import create_provider
@@ -47,6 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     build_plugin_parser(sub)
     build_preset_parser(sub)
+
+    wechat = sub.add_parser("wechat-login", help="微信个人号（官方 ClawBot）扫码登录，获取 Bot Token")
+    wechat.add_argument("--config", "-c", default=None, help="配置文件路径（TOML），默认探测 ./edream.toml 或 ~/.edream/edream.toml")
+    wechat.add_argument("--instance", default="", help="把 Bot Token 写进配置里这个 id 的平台实例（先在面板添加微信实例）")
 
     sub.add_parser("version", help="显示版本")
     return parser
@@ -167,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         except _CONFIG_ERRORS as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
+    if args.command == "wechat-login":
+        return asyncio.run(run_wechat_login(args))
     parser.print_help()
     return 1
 
