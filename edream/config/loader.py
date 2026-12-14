@@ -20,6 +20,7 @@ from edream.config.m3 import (
     _require_int,
 )
 from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
+from edream.config.presets import PRESET_KEYS
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
@@ -365,6 +366,22 @@ class WebUIConfig:
 
 
 @dataclass
+class PresetConfig:
+    """预设：三种模式之一（激进 / 均衡 / 经济）。
+
+    这里只记录当前选中的模式；切换时由 ``presets.apply_preset`` 覆盖对应字段。
+    """
+
+    mode: str = "balanced"
+
+    def validate(self) -> None:
+        if self.mode not in PRESET_KEYS:
+            raise ValueError(
+                f"preset.mode 必须是 {' / '.join(PRESET_KEYS)} 之一，实际 {self.mode!r}"
+            )
+
+
+@dataclass
 class AstrBotCompatConfig:
     """AstrBot 插件转译层配置。
 
@@ -420,6 +437,7 @@ class AppConfig:
     relation: RelationConfig = field(default_factory=RelationConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
+    preset: PresetConfig = field(default_factory=PresetConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -509,6 +527,8 @@ class AppConfig:
             cfg.relation = build(RelationConfig, data["relation"], "relation")
         if "proactive" in data:
             cfg.proactive = build(ProactiveConfig, data["proactive"], "proactive")
+        if "preset" in data:
+            cfg.preset = build(PresetConfig, data["preset"], "preset")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -564,6 +584,7 @@ class AppConfig:
         self.relation.validate()
         self.proactive.validate()
         self.plugins.validate()
+        self.preset.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

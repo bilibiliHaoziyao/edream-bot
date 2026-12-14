@@ -14,7 +14,8 @@
     { "key": "mcp", "label": "MCP 客户端", "desc": "把外部 MCP 服务器的工具暴露给模型（默认关闭）" },
     { "key": "adapters", "label": "平台接入", "desc": "QQ 官方机器人与 OneBot 适配器（默认关闭）" },
     { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" },
-    { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" }
+    { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" },
+    { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" }
   ],
   "groups": {
     "adapters.qq_official": { "label": "QQ 官方机器人", "desc": "q.qq.com 开放平台 Bot" },
@@ -272,7 +273,9 @@
     "webui.port": { "label": "端口", "type": "int", "min": 1, "max": 65535, "restart": true },
     "webui.token": { "label": "访问令牌", "type": "secret", "hint": "留空则不鉴权（仅限本机回环访问）；修改后立即生效" },
 
-    "plugins.astrbot.admins": { "label": "AstrBot 管理员", "type": "strlist", "hint": "AstrBot 插件里标了「仅管理员」的指令只对这些用户 id 生效；控制台（对话页 / CLI）始终算管理员" }
+    "plugins.astrbot.admins": { "label": "AstrBot 管理员", "type": "strlist", "hint": "AstrBot 插件里标了「仅管理员」的指令只对这些用户 id 生效；控制台（对话页 / CLI）始终算管理员" },
+
+    "preset.mode": { "label": "当前预设", "type": "select", "hint": "改这个值等于切换预设，会把该模式对应的字段一并覆盖；推荐在「预设」页切换，能看到会改哪些项", "options": [{"value": "aggressive", "label": "激进模式（功能全开，最费词元）"}, {"value": "balanced", "label": "均衡模式（功能与词元平衡）"}, {"value": "economy", "label": "经济模式（最省词元）"}] }
   },
   "key_labels": {
     "isolated": "本群独立会话",

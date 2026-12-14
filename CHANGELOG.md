@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-14
+
+### Added（预设：按词元预算选功能）
+
+- **三种预设模式**（`edream/config/presets.py`）：激进 / 均衡 / 经济，共管 23 个影响词元消耗的字段（LLM 调用次数、上下文与召回规模、工具轮数、主动回复频率、回复长度上限）。
+  - 激进：功能全开——主动回复更频繁（4h / 1.5h / 30min）、关系打分与情绪兜底都走 LLM、反思 12 小时、Agent + MCP 工具开启、上下文 40 条 / 召回 8 条 / 记忆窗口 180 天、回复上限 2048。
+  - 均衡：与出厂默认完全一致——主动回复默认间隔、关系打分走 LLM（冷却 5 分钟）、情绪走规则、反思 24 小时、工具关闭、上下文 20 条 / 召回 3 条 / 窗口 90 天、回复上限 1024。
+  - 经济：每轮只调一次主模型——关闭主动回复、反思、情绪引擎、分段回复与全部工具，引用他人记忆直接丢弃不做改写，上下文 8 条 / 召回 1 条 / 窗口 30 天、回复上限 512。
+- **WebUI「预设」页**：三张模式卡（说明、词元消耗档位、要点、切换会改几项）+ 当前预设接管的字段表（当前值 / 预设值 / 是否一致）；切换前确认，切换后提示「N 项变化、M 项需重启」。
+- **配置页标注**：被预设接管的字段带「预设：X」标记，手动改过的标「已自定义」；改配置页的 `preset.mode` 等于切换预设（会把该模式的字段一并覆盖）。
+- **CLI**：`edream preset list`（三种模式与当前模式）、`edream preset set <模式>`（覆盖并落盘，目标文件不存在时按默认起步）。
+- **配置**：新增 `[preset] mode`（`aggressive` / `balanced` / `economy`）。
+
+### Changed
+
+- 切换预设时，需重启的字段（上下文窗口、反思间隔、Agent / MCP / 主动回复开关）也会同步进内存里的配置对象：这些值启动时已被各组件捕获，改配置对象不影响运行中的行为，但面板读到的配置与落盘内容保持一致，不会切完预设看到一堆「已自定义」。
+
+### 已知限制
+
+- 预设只动词元相关字段，不动接口地址、密钥、模型名、平台接入、人格、数据库路径、面板端口。
+- 需重启的项在切换后要重启服务才真正生效（切换结果会列出）。
+- 预设是全局的（整个忆梦同一种模式）；按用户 / 按群分别设模式需要把配置视图下沉到会话，改动较大，暂未做。
+
 ## [0.4.2] - 2026-12-13
 
 ### Added（AstrBot 插件生态兼容）
@@ -227,7 +250,8 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.2...v0.4.4
 [0.4.2]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.3.2...v0.4.0

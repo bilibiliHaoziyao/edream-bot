@@ -10,6 +10,7 @@ import sys
 from edream import __version__
 from edream.cli.feed import run_feed
 from edream.cli.plugin import build_plugin_parser, run_plugin
+from edream.cli.preset import build_preset_parser, run_preset
 from edream.cli.start import run_start
 from edream.config import AppConfig
 from edream.core import AgentCore, MessageEvent
@@ -45,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     feed.add_argument("--config", "-c", default=None, help="配置文件路径（TOML），默认探测 ./edream.toml 或 ~/.edream/edream.toml")
 
     build_plugin_parser(sub)
+    build_preset_parser(sub)
 
     sub.add_parser("version", help="显示版本")
     return parser
@@ -159,6 +161,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.command == "plugin":
         return asyncio.run(run_plugin(args))
+    if args.command == "preset":
+        try:
+            return run_preset(args)
+        except _CONFIG_ERRORS as exc:
+            print(f"配置错误: {exc}", file=sys.stderr)
+            return 2
     parser.print_help()
     return 1
 

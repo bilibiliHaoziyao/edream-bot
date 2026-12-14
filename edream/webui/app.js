@@ -301,6 +301,7 @@ const ROUTES = {
   dashboard: { title: '仪表盘', render: renderDashboard },
   chat:      { title: '对话',   render: renderChat },
   config:    { title: '配置',   render: renderConfig },
+  presets:   { title: '预设',   render: renderPresets },
   plugins:   { title: '插件',   render: renderPlugins },
   logs:      { title: '日志',   render: renderLogs },
 };
@@ -876,6 +877,19 @@ function controlHTML(schema, path, value, type, id) {
   return { hasId: true, html: `<input class="ba-input" type="text" id="${esc(id)}" ${common} data-vtype="str" value="${esc(value)}">` };
 }
 
+/* 预设共管字段的标注：path -> { label, matched, preset_value }，由 /api/presets 提供 */
+let presetGoverned = {};
+
+function presetBadgeHTML(path) {
+  const info = presetGoverned[path];
+  if (!info) return '';
+  const presetValue = typeof info.preset_value === 'object' && info.preset_value !== null
+    ? JSON.stringify(info.preset_value) : String(info.preset_value);
+  return info.matched
+    ? `<span class="badge badge-off" title="由当前预设（${esc(info.label)}）接管">预设：${esc(info.label)}</span>`
+    : `<span class="badge badge-warn" title="已自定义；当前预设（${esc(info.label)}）的值为 ${esc(presetValue)}">已自定义</span>`;
+}
+
 function fieldRowHTML(schema, path, value, overrideType) {
   const meta = fieldMeta(schema, path);
   const type = overrideType || meta.type || inferFieldType(value);
@@ -889,6 +903,7 @@ function fieldRowHTML(schema, path, value, overrideType) {
     <${tag} class="field-label"${forAttr}>
       <span class="label-text">${esc(meta.label)}</span>
       ${meta.spec.restart ? '<span class="badge badge-warn" title="修改后需要重启服务才会生效">需重启</span>' : ''}
+      ${presetBadgeHTML(path)}
       <code class="field-key">${esc(path)}</code>
       ${meta.hint ? `<span class="label-hint">${esc(meta.hint)}</span>` : ''}
     </${tag}>
@@ -1105,10 +1120,22 @@ function restartNotice(schema, paths) {
 
 async function renderConfig(view) {
   const load = async () => {
-    const [config, schema] = await Promise.all([
+    const [config, schema, presets] = await Promise.all([
       getJSON('/api/config'),
       loadConfigSchema().catch(() => null),
+      getJSON('/api/presets').catch(() => null),
     ]);
+    // 预设共管字段的标注：哪些字段由当前预设接管、哪些被手动改过
+    presetGoverned = {};
+    if (presets && presets.current) {
+      Object.entries(presets.current).forEach(([path, item]) => {
+        presetGoverned[path] = {
+          label: presets.active_label,
+          matched: Boolean(item.matched),
+          preset_value: item.preset_value,
+        };
+      });
+    }
     if (!config || typeof config !== 'object') throw new Error('配置数据格式异常');
     const schemaOk = schema !== null;
     const schemaData = schema || emptyConfigSchema();
@@ -1484,7 +1511,103 @@ async function renderPlugins(view) {
   }
 }
 
-/* ---------------- 视图 5：日志 ---------------- */
+/* ---------------- 视图 5：预设 ---------------- */
+
+const PRESET_TOKEN_TEXT = { high: '词元消耗：高', medium: '词元消耗：中', low: '词元消耗：低' };
+
+function presetValueText(value) {
+  if (value === true) return '开';
+  if (value === false) return '关';
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+async function renderPresets(view) {
+  const data = await getJSON('/api/presets');
+  const modes = Array.isArray(data.modes) ? data.modes : [];
+  const current = data.current || {};
+  const paths = Object.keys(current);
+
+  const diffCount = (mode) => paths.filter((path) => {
+    const item = current[path];
+    return !item || JSON.stringify(item.value) !== JSON.stringify(mode.fields[path]);
+  }).length;
+
+  const cards = modes.map((mode) => {
+    const active = mode.key === data.active;
+    const diffs = diffCount(mode);
+    const tokenText = PRESET_TOKEN_TEXT[mode.token_level] || '';
+    const button = active
+      ? `<button class="ba-button ba-button--sm ba-button--secondary" data-preset="${esc(mode.key)}" data-label="${esc(mode.label)}" data-diffs="${diffs}">${diffs ? `对齐到本预设（${diffs} 项不同）` : '重新应用本预设'}</button>`
+      : `<button class="ba-button ba-button--sm" data-preset="${esc(mode.key)}" data-label="${esc(mode.label)}" data-diffs="${diffs}">切换到此预设（会改 ${diffs} 项）</button>`;
+    return `<article class="ba-panel plugin-card${active ? ' preset-card--active' : ''}">
+      <div class="plugin-top">
+        ${icon('i-zap', 'panel-icon')}
+        <span class="plugin-name">${esc(mode.label)}</span>
+        <span class="badge ${active ? 'badge-on' : 'badge-off'}">${active ? '当前预设' : '可切换'}</span>
+        <span class="badge badge-blue">${esc(tokenText)}</span>
+      </div>
+      <p class="plugin-desc">${esc(mode.desc)}</p>
+      <ul class="preset-highlights">${(mode.highlights || []).map((line) => `<li>${esc(line)}</li>`).join('')}</ul>
+      <div class="plugin-foot">${button}</div>
+    </article>`;
+  }).join('');
+
+  const rows = paths.map((path) => {
+    const item = current[path];
+    return `<tr>
+      <td><code class="field-key">${esc(path)}</code></td>
+      <td>${esc(presetValueText(item.value))}</td>
+      <td>${esc(presetValueText(item.preset_value))}</td>
+      <td>${item.matched ? '<span class="badge badge-on">与预设一致</span>' : '<span class="badge badge-warn">已自定义</span>'}</td>
+    </tr>`;
+  }).join('');
+
+  view.innerHTML = `
+    <section class="ba-panel panel">
+      <header class="panel-head">${icon('i-zap', 'panel-icon')}<h3>预设</h3></header>
+      <div class="panel-body">
+        <p class="ba-help">预设把「功能开多少」打包成三种模式。切换会<strong>覆盖</strong>该模式对应的 ${paths.length} 个配置字段，之后仍可在「配置」页单独微调；被预设接管的字段在配置页带「预设」标记，手动改过的标「已自定义」。</p>
+        <p class="ba-help">当前预设：<strong>${esc(data.active_label)}</strong>${data.customized ? `，有 ${esc(data.customized)} 项与预设不一致` : '，全部字段与预设一致'}。</p>
+      </div>
+    </section>
+    <div class="grid-plugins">${cards}</div>
+    <section class="ba-panel panel">
+      <header class="panel-head">${icon('i-config', 'panel-icon')}<h3>当前预设接管的字段</h3></header>
+      <div class="panel-body flush"><div class="table-wrap"><table class="preset-table">
+        <thead><tr><th>字段</th><th>当前值</th><th>预设值</th><th>状态</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div></div>
+    </section>`;
+
+  view.querySelectorAll('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      const mode = btn.dataset.preset;
+      const label = btn.dataset.label || mode;
+      const diffs = Number(btn.dataset.diffs || 0);
+      if (mode !== data.active
+        && !window.confirm(`切换到「${label}」会覆盖 ${diffs} 个配置字段，之后可在配置页继续微调。确定切换？`)) return;
+      btn.disabled = true;
+      try {
+        const resp = await sendJSON('POST', '/api/presets', { mode });
+        const changed = Array.isArray(resp.changed) ? resp.changed.length : 0;
+        const needRestart = Array.isArray(resp.restart_required) ? resp.restart_required.length : 0;
+        let msg = `已切换到「${label}」，${changed} 项发生变化`;
+        if (needRestart) msg += `；${needRestart} 项需要重启服务才生效`;
+        if (resp.saved === false) msg += '；配置落盘失败';
+        toast(msg, resp.saved === false ? 'error' : undefined);
+        await renderPresets(view);
+      } catch (e) {
+        toast(`切换失败：${e.message}`, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+/* ---------------- 视图 6：日志 ---------------- */
 
 const LOG_LEVEL_CLASS = {
   error: 'badge-danger', critical: 'badge-danger',

@@ -615,3 +615,11 @@ textarea.ba-input.json {
   .config-nav-inner { position: static; flex-direction: row; max-height: none; overflow-x: auto; overflow-y: hidden; }
   .ba-theme .config-nav .ba-options-tab { flex: 0 0 auto; width: auto; min-height: 46px; padding: .5rem .9rem; font-size: .92rem; white-space: nowrap; }
 }
+
+/* 预设页：当前预设卡片描边、要点列表 */
+.preset-card--active { outline: 2px solid var(--ba-cyan); outline-offset: 2px; }
+.preset-highlights { margin: 0 0 .6rem; padding-left: 1.1rem; color: var(--ba-muted); font-size: .82rem; line-height: 1.7; }
+.preset-highlights li { margin: 0; }
+.preset-table { width: 100%; }
+.preset-table td:first-child { white-space: nowrap; }
+.preset-table td:nth-child(2), .preset-table td:nth-child(3) { word-break: break-all; }

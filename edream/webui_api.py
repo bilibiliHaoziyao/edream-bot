@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from edream import __version__
 from edream.config import DEFAULT_CONFIG_FILENAME, AppConfig, dump_config_toml
+from edream.config.presets import apply_preset, preset_status
 from edream.core.agent import AgentCore
 from edream.core.conversation import build_session_key
 from edream.core.relation import ScoreDelta
@@ -251,6 +252,10 @@ class RelationAdjustIn(BaseModel):
     reason: str
 
 
+class PresetIn(BaseModel):
+    mode: str
+
+
 class PluginUploadIn(BaseModel):
     """插件安装入参：二选一（上传 base64 / 直链 URL），confirm 表示已看过权限声明。
 
@@ -446,15 +451,52 @@ def create_webui_app(
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="配置必须是 JSON 对象")
         patch = _restore_masked(body, dataclasses.asdict(config))
+        current_mode = config.preset.mode
+        requested_mode: str | None = None
+        preset_section = patch.get("preset")
+        if isinstance(preset_section, dict):
+            candidate = preset_section.get("mode")
+            if isinstance(candidate, str) and candidate != current_mode:
+                requested_mode = candidate
         try:
             result = config.apply_runtime_patch(patch)
+            preset_changed: list[str] = []
+            if requested_mode is not None:
+                # 改预设等于切换预设：该模式的共管字段一并覆盖，优先于本次请求里的手改值
+                result, preset_changed = apply_preset(config, requested_mode)
         except (ValueError, TypeError, AttributeError) as exc:
             raise HTTPException(status_code=400, detail=f"配置校验失败: {exc}")
         if result.reloaded:
             agent.sync_runtime_config(result.reloaded)
         saved = save_config_file(result.saved_config, resolve_config_path(config_path))
-        return {
+        response: dict[str, Any] = {
             "saved": saved,
+            "reloaded": result.reloaded,
+            "restart_required": result.restart_required,
+        }
+        if requested_mode is not None:
+            response["preset"] = {"mode": requested_mode, "changed": preset_changed}
+        return response
+
+    @app.get("/api/presets", dependencies=[Depends(auth)])
+    async def presets_get() -> dict[str, Any]:
+        """三种预设的说明 + 当前模式 + 每个共管字段是否与预设一致。"""
+        return preset_status(config)
+
+    @app.post("/api/presets", dependencies=[Depends(auth)])
+    async def presets_apply(body: PresetIn) -> dict[str, Any]:
+        """切换预设：覆盖该模式的全部共管字段并落盘。"""
+        try:
+            result, changed = apply_preset(config, body.mode)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=f"预设切换失败: {exc}")
+        if result.reloaded:
+            agent.sync_runtime_config(result.reloaded)
+        saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        return {
+            "mode": body.mode,
+            "saved": saved,
+            "changed": changed,
             "reloaded": result.reloaded,
             "restart_required": result.restart_required,
         }

@@ -189,7 +189,7 @@ async def test_get_response_keys_unchanged(tmp_path):
         assert set(body.keys()) == {
             "llm", "core", "reply", "persona", "memory", "emotion",
             "adapters", "feed", "agent", "mcp", "webui",
-            "conversation", "relation", "proactive", "plugins",
+            "conversation", "relation", "proactive", "plugins", "preset",
         }
         assert "saved" not in body
 
