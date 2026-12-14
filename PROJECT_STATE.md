@@ -15,7 +15,7 @@
 - 主动放弃（权衡后不改）：免打扰时区配置（属功能）、privacy 启发式（单字昵称等）、probe 拦私网 IP（本地 Ollama 是合法用途，只校验协议）、chunked 请求体上限
 - 未转译 / 未验证：`register_llm_tool` 的 `FunctionTool` 对象（无法联网核对 AstrBot 的真实接口，未做猜测性实现）
 - 验证：全量 pytest 902 项绿（基线 836）；`node --check edream/webui/app.js`；改动文件 `py_compile`
-- 待办：推送 main + 打 tag v0.4.7
+- 推送与发布：main（0724d45）与 tag `v0.4.7` 已推送；CI 与 Launcher Build 全绿，无失败记录残留；Release v0.4.7 含 5 个资产（whl / sdist / win64.zip / .sha256 / launcher.exe），win64 包 sha256 已核对一致
 
 ## 已完成补充（0.4.6 平台接入与模型服务重做，2026-12-14）
 
