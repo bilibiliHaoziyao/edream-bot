@@ -42,6 +42,7 @@ from edream.config import (
 from edream.config.presets import PRESET_KEYS, apply_preset, preset_status
 from edream.config.loader import LEGACY_PROVIDER_ID
 from edream.core.agent import AgentCore
+from edream.core.alerts import MailError, build_test_email, send_mail_async
 from edream.core.conversation import build_session_key
 from edream.core.relation import ScoreDelta
 from edream.emotion.engine import EmotionState
@@ -77,6 +78,7 @@ _FALLBACK_SECRET_FIELDS = frozenset(
         "llm.api_key",
         "feed.cookie",
         "webui.token",
+        "alerts.smtp_password",
     }
 )
 
@@ -393,6 +395,21 @@ def _normalize_admin_ids(users: list[str]) -> list[str]:
     return cleaned
 
 
+class AlertsIn(BaseModel):
+    """下线提醒配置（整体替换）；密码原样回传掩码即保留原值，清空表示清除。"""
+
+    enabled: bool = False
+    emails: list[str] = Field(default_factory=list)
+    smtp_host: str = ""
+    smtp_port: int = 465
+    security: str = "ssl"
+    smtp_user: str = ""
+    smtp_password: str = ""
+    from_addr: str = ""
+    timeout: float = 15.0
+    grace_seconds: float = 60.0
+
+
 class AdapterIn(BaseModel):
     """添加 / 编辑一个平台接入实例（config 按该平台类型的字段表校验）。"""
 
@@ -598,7 +615,8 @@ def create_webui_app(
                 "type": state.type,
                 "name": state.name,
                 "enabled": state.enabled,
-                "connected": state.running,
+                # 可连接 ≠ 在跑：断线重连中的接入 running 为真但没连上平台
+                "connected": state.connected,
                 "error": state.error,
             }
             for state in adapter_supervisor.states()
@@ -729,6 +747,45 @@ def create_webui_app(
                 raise HTTPException(status_code=400, detail=f"管理员名单校验失败: {exc}")
             saved = save_config_file(result.saved_config, resolve_config_path(config_path))
         return {"users": list(config.admin.users), "saved": saved}
+
+    # ---------- 下线提醒（0.5.0）：平台掉线时给管理员发邮件 ----------
+
+    def _alerts_view() -> dict[str, Any]:
+        data = dataclasses.asdict(config.alerts)
+        if data["smtp_password"]:
+            data["smtp_password"] = SECRET_MASK
+        return data
+
+    @app.get("/api/alerts", dependencies=[Depends(auth)])
+    async def alerts_get() -> dict[str, Any]:
+        """当前下线提醒配置（发信密码回掩码）。"""
+        return _alerts_view()
+
+    @app.put("/api/alerts", dependencies=[Depends(auth)])
+    async def alerts_put(body: AlertsIn) -> dict[str, Any]:
+        """整体替换下线提醒配置：校验 -> 热更 -> 落盘（保存后立即生效，不用重启）。"""
+        patch = body.model_dump()
+        patch["emails"] = _normalize_admin_ids(body.emails)
+        if patch["smtp_password"] == SECRET_MASK:
+            patch["smtp_password"] = config.alerts.smtp_password
+        async with config_lock:
+            try:
+                result = config.apply_runtime_patch({"alerts": patch})
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise HTTPException(status_code=400, detail=f"下线提醒配置校验失败: {exc}")
+            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        return {"saved": saved, "alerts": _alerts_view()}
+
+    @app.post("/api/alerts/test", dependencies=[Depends(auth)])
+    async def alerts_test() -> dict[str, Any]:
+        """按已保存的配置发一封测试邮件；连通与否都返回 200，看 ok 字段。"""
+        if not config.alerts.enabled:
+            raise HTTPException(status_code=400, detail="请先启用下线提醒并保存发信配置")
+        try:
+            await send_mail_async(config.alerts, build_test_email(config.alerts))
+        except MailError as exc:
+            return {"ok": False, "detail": str(exc)}
+        return {"ok": True, "detail": f"测试邮件已发送到 {len(config.alerts.emails)} 个邮箱"}
 
     # ---------- 平台接入（0.4.6）：添加式实例，增删改即时生效 ----------
 

@@ -19,6 +19,7 @@ from edream.adapters.webhook import EmbeddedServer
 from edream.agent_tools import AgentToolset
 from edream.config import AppConfig
 from edream.core.agent import AgentCore
+from edream.core.alerts import AdapterOfflineMonitor
 from edream.core.tool_router import ToolRouter
 from edream.llm import create_router
 from edream.mcp import MCPManager
@@ -95,6 +96,8 @@ async def run_start(args: argparse.Namespace) -> int:
     adapter_registry = default_registry()
     supervisor = AdapterSupervisor(config, agent, adapter_registry)
     agent.attach_adapter_supervisor(supervisor)
+    # 下线提醒：轮询实例的可连接状态，掉线时给管理员发邮件（未启用时只空转）
+    offline_monitor = AdapterOfflineMonitor(supervisor, config)
     adapters = supervisor.adapters  # 活列表：配置热更后原地增删，WebUI 状态读它
 
     host = PluginHost(
@@ -162,6 +165,13 @@ async def run_start(args: argparse.Namespace) -> int:
         print("提示：在管理面板「设置 → 平台接入」里添加平台，或在 edream.toml 的 adapters.instances 中配置")
     else:
         print("平台接入: " + "、".join(f"{item.id}（{item.type}）" for item in enabled_instances))
+    if config.alerts.enabled:
+        print(
+            f"下线提醒: 已启用（{len(config.alerts.emails)} 个收件邮箱，"
+            f"掉线持续 {config.alerts.grace_seconds:g} 秒后邮件通知）"
+        )
+    else:
+        print("下线提醒: 未启用（在管理面板「设置 → 下线提醒」里配置）")
     loaded = [item for item in manager.list_plugins() if item["loaded"]]
     failed = [item for item in manager.list_plugins() if item["error"]]
     print(
@@ -221,6 +231,7 @@ async def run_start(args: argparse.Namespace) -> int:
         # 启动阶段也放进 try：中途失败同样要走到 finally 清理已拉起的组件
         await agent.start()
         await supervisor.start_all()
+        await offline_monitor.start()
         await manager.start()
         # MCP 连接放在 try 里：连不上时也要走到 finally，把已拉起的组件清理干净
         if mcp_manager is not None:
@@ -255,6 +266,8 @@ async def run_start(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print("\n正在关闭忆梦...")
     finally:
+        # 先停提醒：服务收尾时实例会被正常停掉，不能被当成掉线
+        await offline_monitor.stop()
         if watcher_task is not None:
             watcher_task.cancel()
         if webui_server is not None:

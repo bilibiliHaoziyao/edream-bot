@@ -213,6 +213,15 @@ class BaseAdapter(ABC):
         return self._running
 
     @property
+    def connected(self) -> bool:
+        """是否真的连着平台（面板状态与下线提醒用）。
+
+        默认与 :attr:`running` 相同；会自动重连的接入覆盖它，区分「接入在跑」与
+        「链路已断、正在重连」——后者对用户来说就是掉线。
+        """
+        return self._running
+
+    @property
     def detail(self) -> str:
         """一行运行细节（连接地址、登录状态等），面板展示用。"""
         return ""

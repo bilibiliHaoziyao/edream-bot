@@ -336,3 +336,4 @@ def setup(ctx):
 - **热插拔**：注册后用户就能添加这种平台的实例；插件卸载 / 停用 / 重载时，它注册的类型一并摘掉，正在跑的实例由托管器停掉，重新加载后按新实现重建。启动失败的实例只影响它自己，错误显示在面板的实例卡片上。
 - **不能抢内置类型的名字**（`qq_official` / `qq_onebot` / `wechat_ilink` / `wecom` / `douyin` / `bilibili`）；同名注册会让插件加载失败。
 - `BaseAdapter` 还提供 `running`（面板状态）、`detail`（一行运行细节）、`discard_targets(event_ids)`（出站目标清理，默认实现即可）。
+- `connected`（0.5.0，只读属性，默认等同 `running`）：是否真的连着平台。会自己重连的适配器可以覆盖它——断线重连期间 `running` 为真、`connected` 为假，面板会显示「重连中」，掉线邮件提醒也按它判定。**它是只读属性，子类不要用 `self.connected = ...` 赋值。**

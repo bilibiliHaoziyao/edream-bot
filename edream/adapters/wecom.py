@@ -179,6 +179,11 @@ class WeComAdapter(BaseAdapter):
             "kicked": "被新的连接踢下线（同一机器人同时只能有一条长连接）",
         }.get(self._status, "")
 
+    @property
+    def connected(self) -> bool:
+        # 断线后会在后台退避重连：只有真的订阅成功才算可连接
+        return self._running and self._status == "connected"
+
     def _default_connect_factory(self) -> AbstractAsyncContextManager[Any]:
         # 心跳由协议层的 ping 帧负责，关掉 websockets 自带的 ping
         return websockets.connect(self._ws_url, ping_interval=None, ping_timeout=None)

@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 USER_AGENT = "edream-launcher"
 PROBE_TIMEOUT = 6.0
@@ -167,7 +167,8 @@ def _read_limited(response: object, url: str, limit: int = MAX_TEXT_BYTES) -> by
     return payload
 
 
-def fetch_json(url: str, timeout: float = 10.0) -> dict:
+def fetch_json(url: str, timeout: float = 10.0) -> Any:
+    """取 JSON 响应（对象或数组，如 Release 列表）；失败统一抛 DownloadError。"""
     try:
         with urllib.request.urlopen(_request(url), timeout=timeout) as response:
             payload = _read_limited(response, url).decode("utf-8")
@@ -177,8 +178,8 @@ def fetch_json(url: str, timeout: float = 10.0) -> dict:
         data = json.loads(payload)
     except json.JSONDecodeError as exc:
         raise DownloadError(f"{url} 返回的不是 JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise DownloadError(f"{url} 返回的不是 JSON 对象")
+    if not isinstance(data, (dict, list)):
+        raise DownloadError(f"{url} 返回的不是 JSON 对象或数组")
     return data
 
 

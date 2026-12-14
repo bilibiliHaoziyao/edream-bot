@@ -33,6 +33,7 @@ class AdapterState:
     name: str
     enabled: bool
     running: bool
+    connected: bool
     error: str
     detail: str
     type_available: bool
@@ -257,6 +258,7 @@ class AdapterSupervisor:
                     name=instance.name or (spec.label if spec is not None else instance.type),
                     enabled=instance.enabled,
                     running=bool(adapter is not None and adapter.running),
+                    connected=bool(adapter is not None and adapter.connected),
                     error=self._errors.get(instance.id, ""),
                     detail=adapter.detail if adapter is not None else "",
                     type_available=spec is not None,

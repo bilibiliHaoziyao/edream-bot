@@ -6,6 +6,35 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
+### Added（下线提醒）
+
+- **平台掉线邮件提醒**：某个平台接入从「可连接」掉成「不可连接」时，给管理员发邮件。发信配置（收件邮箱、SMTP 服务器 / 端口 / 加密方式 / 账号 / 密码、发件人、超时）在管理面板「设置 → 下线提醒」里自己填，保存后立即生效，不用重启；「发送测试邮件」按已保存的配置发一封验证信。
+  - 判定只看「可连接 → 不可连接」这一次转变：启动时就没连上的（启动失败、一直连不上）不算掉线；用户主动停用 / 删除的实例也不算。
+  - 掉线要持续 `alerts.grace_seconds`（默认 60 秒）才发，网络抖动不会刷屏；一次掉线只发一封，恢复连接后重新武装；发信失败隔 60 秒重试；同一实例两次提醒至少间隔 30 分钟。
+  - 「可连接」按适配器的真实链路判定：OneBot / 企业微信 / 微信 / B 站私信在断线重连期间是「在跑但不可连接」（`running` 为真、`connected` 为假），同样会提醒；面板的连接状态与实例卡片（「重连中」）同步。
+  - 发信走标准库 smtplib，在线程里执行，不卡事件循环；密码在面板与接口里只回掩码，错误信息里不带密码；邮箱地址只接受 ASCII 且不允许换行（挡住邮件头注入）。
+  - 配置段 `[alerts]`：`enabled` / `emails` / `smtp_host` / `smtp_port` / `security`（`ssl` / `starttls` / `none`）/ `smtp_user` / `smtp_password` / `from_addr` / `timeout` / `grace_seconds`。接口：`GET / PUT /api/alerts`、`POST /api/alerts/test`。
+
+### Changed（启动器与核心独立编号）
+
+- **启动器与核心从 0.5.0 起各自独立编号、版本号不再相同**：核心 `0.5.0`，启动器 `1.0.0`。
+  - 核心声明自己需要的最低启动器版本（`edream.MIN_LAUNCHER_VERSION`，写进核心包的 `core.json`），启动器按它判断「核心太新」；不再拿启动器自己的版本号当核心版本。
+  - 启动器内置的兜底核心版本改为 `launcher.PINNED_CORE_VERSION`（GitHub 查不到最新核心时用它），不再用启动器版本号拼 tag。
+  - **发布通道分开**：核心 tag `v*`（wheel / sdist / `edream-core-win64.zip` + `.sha256`），启动器 tag `launcher-v*`（`edream-launcher.exe`）。启动器查最新核心时会跳过启动器自己的 Release（API latest → API 列表里最近一条正式的核心版本 → 重定向 → Atom 订阅），预发布与草稿不会被当成最新版。
+  - **发布顺序**：先推 `launcher-v1.0.0`，等启动器的 Release 出来后再推 `v0.5.0`。GitHub 的「最新 Release」是最后发布的那条——让核心 Release 排在最后，0.4.7 及更早的启动器检查更新时看到的是「核心需要启动器 1.0.0 或更新版本」而不是找不到包。旧启动器无法自动升级，**请直接到 Release 页下载新启动器**。
+  - 启动器「关于」页与自检输出改为明确标注「启动器版本」。
+- `BaseAdapter` 新增 `connected` 属性（默认等同 `running`）：插件适配器可以覆盖它来报告真实链路状态，下线提醒与面板状态都读它。**注意**：它是只读属性，适配器子类不要再用 `self.connected = ...` 赋值。
+- `/api/status` 里适配器的 `connected` 改为真实可连接状态（原先是「在跑」）。
+
+### 已知限制
+
+- 下线提醒只在 `edream start` 服务模式生效（要有平台接入托管器）；面板对话 / CLI 模式没有平台实例。
+- 邮件能否送达取决于用户自己填的发信服务器；提醒只在服务运行期间检测，服务没启动时平台掉线不会补发。
+- 启动器没有自更新：启动器自己的新版本要手动到 Release 页下载（核心仍可在启动器里一键更新）。
+- 0.4.7 及更早的启动器不认识 `launcher-v*`：启动器 Release 晚于核心 Release 发布的那段时间里，它们检查更新会报下载失败（装上 1.0.0 启动器后不再有这个问题）。
+
 ## [0.4.7] - 2026-12-14
 
 ### Fixed（全量代码审查：逻辑冲突 / 缺陷 / 安全 / bug）
@@ -411,7 +440,8 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.7...v0.5.0
 [0.4.7]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.4...v0.4.5

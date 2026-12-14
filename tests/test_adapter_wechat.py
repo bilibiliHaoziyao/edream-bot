@@ -161,12 +161,14 @@ async def test_poll_loop_ingests_messages_once_and_persists_cursor(tmp_path):
     cursor_path = tmp_path / "state" / "wx.cursor"
     adapter = WeChatILinkAdapter(agent, "wx", token="tok", client=client, cursor_path=cursor_path)
     await adapter.start()
+    assert adapter.connected is False  # 第一轮长轮询还没回来：还连没上
     await wait_until(lambda: len(agent.queue) == 1)
 
     event = agent.queue.snapshot()[0]
     assert (event.platform, event.platform_type) == ("wx", "wechat_ilink")  # 路由键是实例 id
     assert event.content == "第一条"
     assert adapter.detail == "已连接（长轮询）"
+    assert adapter.connected is True
     assert cursor_path.read_text(encoding="utf-8") == "cursor-1"
     assert calls[1]["get_updates_buf"] == "cursor-1"  # 第二次轮询带上游标
 
@@ -207,6 +209,7 @@ async def test_expired_session_stops_polling_and_sending(tmp_path):
     adapter = WeChatILinkAdapter(agent, "wx", token="tok", client=client, cursor_path=tmp_path / "c")
     await adapter.start()
     await wait_until(lambda: not adapter.running)
+    assert adapter.connected is False
     assert "重新" in adapter.detail and "扫码" in adapter.detail
     assert "wx" not in agent._reply_handlers  # 会话过期后不能再往外发
     with pytest.raises(RuntimeError, match="已停止"):

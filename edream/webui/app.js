@@ -325,12 +325,13 @@ const ROUTES = {
   logs:      { title: '日志',   render: renderLogs },
 };
 
-/* 设置中心：平台接入 / 模型服务 / 预设 / 管理员 / 配置项 */
+/* 设置中心：平台接入 / 模型服务 / 预设 / 管理员 / 下线提醒 / 配置项 */
 const SETTINGS_TABS = [
   { key: 'platforms', label: '平台接入', render: renderPlatforms },
   { key: 'models',    label: '模型服务', render: renderModels },
   { key: 'presets',   label: '预设',     render: renderPresets },
   { key: 'admins',    label: '管理员',   render: renderAdmins },
+  { key: 'alerts',    label: '下线提醒', render: renderAlerts },
   { key: 'config',    label: '配置项',   render: renderConfig },
 ];
 /* 0.4.5 及更早的独立页面：旧 hash 落到设置中心对应的页签 */
@@ -1382,6 +1383,7 @@ function adapterStatusBadge(inst) {
   if (!inst.type_available) return '<span class="badge badge-danger">类型不可用</span>';
   if (!inst.enabled) return '<span class="badge badge-off">已停用</span>';
   if (inst.error) return '<span class="badge badge-danger">启动失败</span>';
+  if (inst.running && inst.connected === false) return '<span class="badge badge-warn">重连中</span>';
   return inst.running ? '<span class="badge badge-on">运行中</span>' : '<span class="badge badge-warn">未连接</span>';
 }
 
@@ -2278,6 +2280,128 @@ async function renderAdmins(view) {
       toast(`保存失败：${e.message}`, 'error');
     } finally {
       saveBtn.disabled = false;
+    }
+  });
+}
+
+/* ---------------- 设置 · 下线提醒（0.5.0） ---------------- */
+
+const ALERT_SECURITY_OPTIONS = [
+  { value: 'ssl', label: 'SSL 直连（465）' },
+  { value: 'starttls', label: 'STARTTLS（587）' },
+  { value: 'none', label: '明文（不加密）' },
+];
+
+function alertFieldHTML(id, label, key, hint, control) {
+  return `<div class="field">
+    <label class="field-label" for="${id}"><span class="label-text">${esc(label)}</span><code class="field-key">${esc(key)}</code><span class="label-hint">${esc(hint)}</span></label>
+    <div class="field-control">${control}</div>
+  </div>`;
+}
+
+async function renderAlerts(view) {
+  const data = await getJSON('/api/alerts');
+  const masked = data.smtp_password === SECRET_MASK;
+  const securityOptions = ALERT_SECURITY_OPTIONS.map((option) =>
+    `<option value="${esc(option.value)}"${String(data.security) === option.value ? ' selected' : ''}>${esc(option.label)}</option>`).join('');
+
+  view.innerHTML = `
+    <section class="ba-panel panel">
+      <header class="panel-head">${icon('i-alert', 'panel-icon')}<h3>下线提醒</h3></header>
+      <div class="panel-body">
+        <p class="ba-help">某个平台接入从「可连接」掉成「不可连接」并持续「掉线确认时长」后，会给下面填的管理员邮箱发一封提醒邮件。启动时就没连上的不算掉线；一次掉线只发一封，恢复连接后才会再提醒。保存后立即生效，不用重启。</p>
+        <div class="field">
+          <div class="field-label"><span class="label-text">启用</span><span class="label-hint">关闭时保留配置，但不发送任何邮件</span></div>
+          <div class="field-control"><span class="ba-switch"><input type="checkbox" id="al-enabled"${data.enabled ? ' checked' : ''}><span>平台掉线时邮件通知管理员</span></span></div>
+        </div>
+        ${alertFieldHTML('al-emails', '管理员邮箱', 'alerts.emails', '收件人，每行一个', `<textarea class="ba-input" id="al-emails" rows="3" spellcheck="false" autocomplete="off" placeholder="例如：&#10;admin@example.com">${esc((data.emails || []).join('\n'))}</textarea>`)}
+        ${alertFieldHTML('al-host', '发信服务器', 'alerts.smtp_host', 'SMTP 主机名或 IP', `<input class="ba-input" type="text" id="al-host" autocomplete="off" placeholder="smtp.qq.com" value="${esc(data.smtp_host || '')}">`)}
+        ${alertFieldHTML('al-port', '发信端口', 'alerts.smtp_port', 'SSL 一般填 465，STARTTLS 一般填 587', `<input class="ba-input" type="number" step="1" id="al-port" value="${esc(data.smtp_port)}">`)}
+        ${alertFieldHTML('al-security', '加密方式', 'alerts.security', '与发信服务器一致；明文只用于本机中继', `<select class="ba-input" id="al-security">${securityOptions}</select>`)}
+        ${alertFieldHTML('al-user', '登录用户名', 'alerts.smtp_user', '留空表示发信服务器不需要登录', `<input class="ba-input" type="text" id="al-user" autocomplete="off" value="${esc(data.smtp_user || '')}">`)}
+        ${alertFieldHTML('al-password', '登录密码', 'alerts.smtp_password', '邮箱密码或授权码；已保存时留空保持不变，改动后清空即清除', `<input class="ba-input" type="password" id="al-password" autocomplete="off" data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">`)}
+        ${alertFieldHTML('al-from', '发件人地址', 'alerts.from_addr', '留空则用登录用户名作为发件人', `<input class="ba-input" type="text" id="al-from" autocomplete="off" value="${esc(data.from_addr || '')}">`)}
+        ${alertFieldHTML('al-timeout', '发信超时（秒）', 'alerts.timeout', '1 ~ 120', `<input class="ba-input" type="number" step="any" id="al-timeout" value="${esc(data.timeout)}">`)}
+        ${alertFieldHTML('al-grace', '掉线确认时长（秒）', 'alerts.grace_seconds', '掉线持续这么久才发，防止网络抖动时刷屏', `<input class="ba-input" type="number" step="any" id="al-grace" value="${esc(data.grace_seconds)}">`)}
+        <div class="plugin-foot admin-foot">
+          <button class="ba-button" id="al-save-btn">${icon('i-save')}保存</button>
+          <button class="ba-button ba-button--secondary" id="al-test-btn">${icon('i-activity')}发送测试邮件</button>
+          <button class="ba-button ba-button--secondary" id="al-reload-btn">${icon('i-refresh')}重新载入</button>
+          <span class="topbar-hint">测试邮件按已保存的配置发送</span>
+        </div>
+      </div>
+    </section>`;
+
+  const saveBtn = $('#al-save-btn', view);
+  const testBtn = $('#al-test-btn', view);
+  const password = $('#al-password', view);
+
+  const readNumber = (id, label, integer) => {
+    const raw = $(id, view).value.trim();
+    const num = Number(raw);
+    if (raw === '' || !Number.isFinite(num) || (integer && !Number.isInteger(num))) {
+      throw new Error(`「${label}」需要填写${integer ? '整数' : '数字'}`);
+    }
+    return num;
+  };
+
+  const readForm = () => ({
+    enabled: $('#al-enabled', view).checked,
+    emails: $('#al-emails', view).value.split('\n').map((s) => s.trim()).filter(Boolean),
+    smtp_host: $('#al-host', view).value.trim(),
+    smtp_port: readNumber('#al-port', '发信端口', true),
+    security: $('#al-security', view).value,
+    smtp_user: $('#al-user', view).value.trim(),
+    /* 掩码没动过就原样回传（保留原密码）；动过之后按真实输入提交，清空即清除 */
+    smtp_password: password.dataset.masked === '1' ? SECRET_MASK : password.value,
+    from_addr: $('#al-from', view).value.trim(),
+    timeout: readNumber('#al-timeout', '发信超时', false),
+    grace_seconds: readNumber('#al-grace', '掉线确认时长', false),
+  });
+
+  password.addEventListener('input', () => { password.dataset.masked = '0'; });
+  $('#al-reload-btn', view).addEventListener('click', () => route());
+
+  saveBtn.addEventListener('click', async () => {
+    if (saveBtn.disabled) return;
+    let payload;
+    try {
+      payload = readForm();
+    } catch (e) {
+      toast(e.message, 'error');
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const resp = await sendJSON('PUT', '/api/alerts', payload);
+      if (resp.saved === false) {
+        toast('配置已生效，但配置文件落盘失败，重启后会丢失', 'error');
+      } else {
+        toast(payload.enabled ? `已保存，掉线时将通知 ${payload.emails.length} 个邮箱` : '已保存（当前未启用）');
+      }
+      const saved = resp.alerts || {};
+      $('#al-emails', view).value = (saved.emails || payload.emails).join('\n');
+      const stillMasked = saved.smtp_password === SECRET_MASK;
+      password.dataset.masked = stillMasked ? '1' : '0';
+      password.value = '';
+      password.placeholder = stillMasked ? '已保存，留空保持不变' : '';
+    } catch (e) {
+      toast(`保存失败：${e.message}`, 'error');
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  testBtn.addEventListener('click', async () => {
+    if (testBtn.disabled) return;
+    testBtn.disabled = true;
+    try {
+      const resp = await sendJSON('POST', '/api/alerts/test', {}, 120000);
+      toast(resp.ok ? resp.detail : `发送失败：${resp.detail}`, resp.ok ? 'success' : 'error');
+    } catch (e) {
+      toast(`发送失败：${e.message}`, 'error');
+    } finally {
+      testBtn.disabled = false;
     }
   });
 }

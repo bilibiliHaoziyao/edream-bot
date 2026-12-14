@@ -270,7 +270,9 @@ async def test_poll_ingests_only_new_user_messages():
     assert (event.platform, event.platform_type, event.user_id) == ("bili", "bilibili", "2222")
     assert event.content == "你好"
     assert "只收不发" in adapter.detail
+    assert adapter.connected is True
     await adapter.stop()
+    assert adapter.connected is False
     assert client.closed is True
 
 
@@ -294,6 +296,7 @@ async def test_login_loss_and_risk_control_stop_polling():
         adapter = BilibiliDMAdapter(make_agent(), "bili", cookie=COOKIE, client=Failing(), poll_interval=0.01)
         await adapter.start()
         await wait_until(lambda: not adapter.running)
+        assert adapter.connected is False
         assert expected in adapter.detail
         await adapter.stop()
 

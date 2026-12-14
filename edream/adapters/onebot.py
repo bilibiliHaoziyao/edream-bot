@@ -168,6 +168,11 @@ class OneBotAdapter(QQAdapter):
     def detail(self) -> str:
         return "已连接" if self._ws is not None else f"未连接（{self._config.ws_url}）"
 
+    @property
+    def connected(self) -> bool:
+        # 断线后会在后台退避重连：接入在跑，但协议端没连上就是不可连接
+        return self._running and self._ws is not None
+
     def _default_connect_factory(self) -> AsyncContextManager[Any]:
         headers = (
             {"Authorization": f"Bearer {self._config.access_token}"}

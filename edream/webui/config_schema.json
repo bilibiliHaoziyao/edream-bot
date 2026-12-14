@@ -9,6 +9,7 @@
     { "key": "conversation", "label": "会话隔离", "desc": "私聊 / 群聊的上下文分片与逐群配置" },
     { "key": "wake", "label": "唤醒", "desc": "哪些消息能让忆梦开口" },
     { "key": "admin", "label": "管理员", "desc": "可以执行敏感指令的用户 id" },
+    { "key": "alerts", "label": "下线提醒", "desc": "平台掉线时给管理员发邮件，在「设置 → 下线提醒」里管理", "hidden": true },
     { "key": "core", "label": "核心运行", "desc": "心跳、注意力队列与工具输出处理" },
     { "key": "reply", "label": "回复出站", "desc": "分段回复与发送节奏" },
     { "key": "feed", "label": "视频投喂", "desc": "B 站视频推荐的关键词、频率与 Cookie" },
@@ -232,6 +233,17 @@
       "type": "strlist",
       "hint": "OneBot 接入填 QQ 号，QQ 官方机器人填 openid；面板对话与命令行始终是管理员。发送 /status 可查看自己的用户 id"
     },
+
+    "alerts.enabled": { "label": "启用下线提醒", "type": "bool", "hidden": true, "hint": "平台接入从可连接掉成不可连接时给管理员发邮件；在「设置 → 下线提醒」里管理" },
+    "alerts.emails": { "label": "管理员邮箱", "type": "strlist", "hidden": true, "hint": "收件人，每行一个邮箱地址" },
+    "alerts.smtp_host": { "label": "发信服务器", "type": "str", "hidden": true, "hint": "SMTP 主机名或 IP，例如 smtp.qq.com" },
+    "alerts.smtp_port": { "label": "发信端口", "type": "int", "min": 1, "max": 65535, "hidden": true, "hint": "SSL 直连一般填 465，STARTTLS 一般填 587" },
+    "alerts.security": { "label": "加密方式", "type": "select", "hidden": true, "hint": "与发信服务器一致；明文只在本地中继时用", "options": [{"value": "ssl", "label": "SSL 直连（465）"}, {"value": "starttls", "label": "STARTTLS（587）"}, {"value": "none", "label": "明文（不加密）"}] },
+    "alerts.smtp_user": { "label": "登录用户名", "type": "str", "hidden": true, "hint": "留空表示发信服务器不需要登录" },
+    "alerts.smtp_password": { "label": "登录密码", "type": "secret", "hidden": true, "hint": "邮箱密码或授权码，只保存在本机配置文件里" },
+    "alerts.from_addr": { "label": "发件人地址", "type": "str", "hidden": true, "hint": "留空则用登录用户名作为发件人" },
+    "alerts.timeout": { "label": "发信超时", "type": "float", "min": 1, "max": 120, "hidden": true, "hint": "单位：秒，1 ~ 120" },
+    "alerts.grace_seconds": { "label": "掉线确认时长", "type": "float", "min": 0, "max": 3600, "hidden": true, "hint": "单位：秒；掉线持续这么久才发邮件，防止网络抖动时刷屏" },
 
     "core.heartbeat_interval": { "label": "心跳间隔", "type": "float", "min": 0, "restart": true, "hint": "单位：秒，Agent 主循环的轮询节奏" },
     "core.attention_queue_maxsize": { "label": "注意力队列上限", "type": "int", "min": 1, "restart": true, "hint": "待处理事件队列的最大长度" },

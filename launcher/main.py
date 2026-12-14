@@ -69,10 +69,12 @@ def _selftest() -> int:
     # console=False 打包后 stdout 为 None，重建后再打印，否则 CI 冒烟恒空转
     _ensure_stdio()
 
+    from launcher import PINNED_CORE_VERSION, __version__
     from launcher.core import paths
     from launcher.core.bootstrap import CoreManager
 
     print("慕寒忆梦启动器 · 环境自检")
+    print(f"  启动器版本: {__version__}（内置核心版本 {PINNED_CORE_VERSION}）")
     print(f"  Python: {sys.version.split()[0]}")
     print(f"  运行模式: {'bundle' if paths.is_bundled() else 'source'}")
     print(f"  应用目录: {paths.app_dir()}")

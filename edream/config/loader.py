@@ -18,6 +18,7 @@ from edream.config.m3 import (
     RelationConfig,
     _check_types,
     _require_int,
+    _require_number,
 )
 from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
 from edream.config.presets import PRESET_KEYS
@@ -61,6 +62,22 @@ def _require_http_url(value: str, label: str, schemes: tuple[str, ...]) -> None:
     if not value.lower().startswith(schemes):
         allowed = " / ".join(schemes)
         raise ValueError(f"{label} 必须以 {allowed} 开头，实际 {value!r}")
+
+
+# 邮箱地址：只接受 ASCII（smtplib 不支持未协商 SMTPUTF8 的国际化地址）；字符集里
+# 没有空白与控制字符，CR / LF 这类邮件头注入的入口直接被挡在外面
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+
+def _require_email(value: str, label: str) -> None:
+    if not isinstance(value, str) or len(value) > 254 or not _EMAIL_RE.match(value):
+        raise ValueError(f"{label} 不是合法的邮箱地址: {value!r}")
+    if len(value.split("@", 1)[0]) > 64:
+        raise ValueError(f"{label} 不是合法的邮箱地址（@ 之前超过 64 个字符）: {value!r}")
 
 
 @dataclass
@@ -505,6 +522,55 @@ class AdminConfig:
                 raise ValueError("admin.users 的单个用户 id 不能超过 128 个字符")
 
 
+ALERT_SECURITY_MODES = ("ssl", "starttls", "none")
+
+
+@dataclass
+class AlertsConfig:
+    """下线提醒：平台接入从「可连接」掉成「不可连接」时给管理员发邮件。
+
+    enabled 关闭时其余字段只是暂存、不发任何邮件；启用时必须填好发信服务器、至少
+    一个收件邮箱与发件人地址。smtp_password 只保存在本机配置文件里（面板回掩码）。
+    """
+
+    enabled: bool = False
+    emails: list[str] = field(default_factory=list)  # 收件人：管理员邮箱
+    smtp_host: str = ""
+    smtp_port: int = 465
+    security: str = "ssl"  # ssl（465 直连）/ starttls（587 等）/ none（明文）
+    smtp_user: str = ""
+    smtp_password: str = ""
+    from_addr: str = ""  # 发件人地址；留空则用 smtp_user
+    timeout: float = 15.0
+    grace_seconds: float = 60.0  # 掉线持续这么久才发，防止网络抖动时刷屏
+
+    def validate(self) -> None:
+        for email in self.emails:
+            _require_email(email, "alerts.emails")
+        _require_int(self.smtp_port, "alerts.smtp_port", 1, 65535)
+        if self.security not in ALERT_SECURITY_MODES:
+            raise ValueError(
+                f"alerts.security 必须是 {' / '.join(ALERT_SECURITY_MODES)} 之一，"
+                f"实际 {self.security!r}"
+            )
+        _require_number(self.timeout, "alerts.timeout", 1.0, 120.0)
+        _require_number(self.grace_seconds, "alerts.grace_seconds", 0.0, 3600.0)
+        if self.smtp_host and not _is_valid_host(self.smtp_host):
+            raise ValueError(f"alerts.smtp_host 不是合法的主机名或 IP: {self.smtp_host!r}")
+        if self.from_addr:
+            _require_email(self.from_addr, "alerts.from_addr")
+        if not self.enabled:
+            return
+        if not self.smtp_host:
+            raise ValueError("启用下线提醒必须填写 alerts.smtp_host（发信服务器）")
+        if not self.emails:
+            raise ValueError("启用下线提醒必须填写至少一个管理员邮箱（alerts.emails）")
+        sender = self.from_addr or self.smtp_user
+        if not sender:
+            raise ValueError("启用下线提醒必须填写发件人地址（alerts.from_addr）")
+        _require_email(sender, "alerts.from_addr")
+
+
 @dataclass
 class AstrBotCompatConfig:
     """AstrBot 插件转译层配置。
@@ -633,6 +699,7 @@ class AppConfig:
     preset: PresetConfig = field(default_factory=PresetConfig)
     wake: WakeConfig = field(default_factory=WakeConfig)
     admin: AdminConfig = field(default_factory=AdminConfig)
+    alerts: AlertsConfig = field(default_factory=AlertsConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -759,6 +826,8 @@ class AppConfig:
             cfg.wake = build(WakeConfig, data["wake"], "wake")
         if "admin" in data:
             cfg.admin = build(AdminConfig, data["admin"], "admin")
+        if "alerts" in data:
+            cfg.alerts = build(AlertsConfig, data["alerts"], "alerts")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -821,6 +890,7 @@ class AppConfig:
         self.preset.validate()
         self.wake.validate()
         self.admin.validate()
+        self.alerts.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

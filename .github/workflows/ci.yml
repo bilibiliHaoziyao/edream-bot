@@ -3,7 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    # 核心 tag v* 与启动器 tag launcher-v* 都要跑测试；只有核心 tag 会发 Release（见 release 任务）
+    tags: ["v*", "launcher-v*"]
   pull_request:
 
 jobs:

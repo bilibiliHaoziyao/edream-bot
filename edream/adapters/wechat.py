@@ -277,6 +277,11 @@ class WeChatILinkAdapter(BaseAdapter):
             "expired": "会话已过期，请重新运行 edream wechat-login 扫码登录",
         }.get(self._status, "")
 
+    @property
+    def connected(self) -> bool:
+        # 拉取失败时退回 connecting 退避重试：只有成功拉过消息才算可连接
+        return self._running and self._status == "connected"
+
     # ---------- 游标（get_updates_buf）持久化：重启后不重复处理旧消息 ----------
 
     def _load_cursor(self) -> str:

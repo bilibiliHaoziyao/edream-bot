@@ -318,6 +318,11 @@ class BilibiliDMAdapter(BaseAdapter):
             "blocked": "触发风控，已停止（建议换小号并加大轮询间隔）",
         }.get(self._status, "")
 
+    @property
+    def connected(self) -> bool:
+        # 登录失效 / 触发风控后状态不再是 connected：此时就是不可连接
+        return self._running and self._status == "connected"
+
     # ---------- 生命周期 ----------
 
     async def start(self) -> None:

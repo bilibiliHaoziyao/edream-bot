@@ -179,6 +179,7 @@ async def test_subscribe_then_reply_with_callback_req_id():
     adapter = make_adapter(ws, agent)
     await adapter.start()
     assert adapter.running is True
+    assert adapter.connected is True
     assert adapter.detail == "已连接（长连接）"
     assert ws.sent[0]["cmd"] == "aibot_subscribe"
     assert ws.sent[0]["body"] == {"bot_id": "BOT", "secret": "SECRET"}
@@ -196,6 +197,7 @@ async def test_subscribe_then_reply_with_callback_req_id():
     assert reply["body"]["stream"]["content"] == "在的"
     await adapter.stop()
     assert adapter.running is False
+    assert adapter.connected is False
 
 
 async def test_reply_is_not_delivered_without_outbound_handler():
@@ -252,6 +254,7 @@ async def test_kicked_by_new_connection_does_not_reconnect():
     adapter = make_adapter(ws, agent)
     await adapter.start()
     await wait_until(lambda: not adapter.running)
+    assert adapter.connected is False
     assert "踢下线" in adapter.detail
     assert "wecom-1" not in agent._reply_handlers
     with pytest.raises(RuntimeError, match="已停止"):

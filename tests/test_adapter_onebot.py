@@ -200,6 +200,21 @@ async def test_dispatch_resolves_pending_api_call():
     assert "edream-1" not in adapter._pending
 
 
+async def test_connected_only_while_websocket_is_up():
+    """断线后会在后台重连：接入在跑不等于可连接。"""
+    adapter = _make_adapter(connect_factory=lambda: FakeWebSocket([]))
+    assert adapter.connected is False
+    await adapter.start()
+    for _ in range(100):
+        if adapter.connected:
+            break
+        await asyncio.sleep(0)
+    assert adapter.running is True
+    assert adapter.connected is True
+    await adapter.stop()
+    assert adapter.connected is False
+
+
 async def test_heartbeat_event_ignored():
     adapter = _make_adapter()
     adapter._dispatch_frame({"post_type": "meta_event", "meta_event_type": "heartbeat", "interval": 5000})

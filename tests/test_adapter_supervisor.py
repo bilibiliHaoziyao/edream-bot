@@ -219,6 +219,30 @@ def test_states_expose_instance_config():
     assert states[0].name == "假平台"  # 没起名字时用平台类型的名字
 
 
+def test_states_report_real_connectivity():
+    """在跑但没连上平台（断线重连中）时：running 为真、connected 为假。"""
+
+    class Reconnecting(FakeAdapter):
+        @property
+        def connected(self) -> bool:
+            return False
+
+    agent = make_agent()
+    registry = AdapterRegistry()
+    registry.register(
+        fake_spec(lambda instance_id, config, agent_ref: Reconnecting(instance_id, config, agent_ref))
+    )
+    agent._config.adapters.instances = [instance("bot-a"), instance("bot-b", enabled=False)]
+    supervisor = AdapterSupervisor(agent._config, agent, registry)
+
+    asyncio.run(supervisor.start_all())
+
+    state = state_of(supervisor, "bot-a")
+    assert state.running is True
+    assert state.connected is False
+    assert state_of(supervisor, "bot-b").connected is False  # 没起的实例两个都是假
+
+
 async def test_agent_sync_runtime_config_applies_adapter_changes():
     """配置热更后由 AgentCore 触发托管：改完设置不用重启服务。"""
     agent = make_agent()

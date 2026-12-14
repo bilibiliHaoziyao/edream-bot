@@ -668,7 +668,7 @@ class MainWindow(QMainWindow):
         card_layout.setSpacing(10)
         name = QLabel(style.APP_NAME, card)
         name.setObjectName("panelTitle")
-        version = QLabel(f"版本 {style.APP_VERSION}", card)
+        version = QLabel(f"启动器版本 {style.APP_VERSION}", card)
         version.setObjectName("cardLabel")
         detail = QLabel(
             "24 小时在线的 AI 陪伴伙伴。启动器是空壳：服务由「核心」页下载的核心包提供；"
