@@ -108,6 +108,15 @@ def main() -> int:
     window._on_core_message("smoke")
     window._on_core_done("check", {"installed": False, "version": "", "latest": "0.0.0"})
     window._on_core_failed("smoke")
+
+    # 关于页：启动器自更新检查的三种结果（不触发联网）
+    window.show_page(5)  # PAGE_ABOUT
+    window._on_launcher_checked(
+        {"version": "1.0.0.1", "latest": "1.0.0.2", "needs_update": True, "url": "https://github.com/x"}
+    )
+    window._on_launcher_checked({"version": "1.0.0.1", "latest": "1.0.0.1", "needs_update": False})
+    window._on_launcher_checked({"version": "1.0.0.1", "error": "smoke"})
+    window._on_launcher_worker_finished()
     window.close()
 
     # 用 ASCII 输出：Windows PowerShell 默认 GBK，print 中文会 UnicodeEncodeError。

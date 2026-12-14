@@ -123,25 +123,47 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
 
-      - name: PyInstaller 构建 exe
+      - name: PyInstaller 构建启动器（onedir）
         run: pyinstaller launcher/launcher.spec --noconfirm --distpath dist-launcher --workpath build-launcher
 
       - name: 冒烟自检（exe 打印环境）
         run: |
-          .\dist-launcher\edream-launcher.exe --selftest
+          .\dist-launcher\edream-launcher\edream-launcher.exe --selftest
+
+      - name: 安装 Inno Setup（编译安装程序）
+        run: choco upgrade innosetup --yes --no-progress --limit-output
+
+      - name: 编译安装程序
+        shell: pwsh
+        run: |
+          $version = python -c "from launcher import __version__; print(__version__)"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" "launcher\installer\edream-launcher.iss"
+          if ($LASTEXITCODE -ne 0) { throw "安装程序编译失败（退出码 $LASTEXITCODE）" }
+          Get-ChildItem dist-installer | Select-Object Name, Length
+
+      - name: 打成便携版 zip（不用安装，直接解压）
+        shell: pwsh
+        run: |
+          $version = python -c "from launcher import __version__; print(__version__)"
+          Compress-Archive -Path dist-launcher\edream-launcher\* -DestinationPath "edream-launcher-$version-win64.zip" -Force
+          Get-Item "edream-launcher-$version-win64.zip" | Select-Object Name, Length
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: edream-launcher-windows
-          path: dist-launcher/edream-launcher.exe
+          path: |
+            dist-installer/edream-launcher-setup-*.exe
+            edream-launcher-*-win64.zip
           if-no-files-found: error
 
       - name: 附到 Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          files: dist-launcher/edream-launcher.exe
+          files: |
+            dist-installer/edream-launcher-setup-*.exe
+            edream-launcher-*-win64.zip
           append_body: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

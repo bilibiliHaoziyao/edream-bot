@@ -10,8 +10,9 @@
 安装结果标记为「未校验」，由界面显示警告。
 
 0.5.0 起启动器与核心各自独立编号：启动器自己的 Release 用 ``launcher-v*`` tag，
-核心用 ``v*`` tag。查最新核心时必须把启动器的 Release 排除掉，GitHub 查不到时
-退回启动器内置的 :data:`PINNED_CORE_VERSION`（不再是启动器自己的版本号）。
+核心用 ``v*`` tag。查最新核心时必须把启动器的 Release 排除掉（见
+:mod:`launcher.core.releases`），GitHub 查不到时退回启动器内置的
+:data:`PINNED_CORE_VERSION`（不再是启动器自己的版本号）。
 """
 
 from __future__ import annotations
@@ -32,12 +33,11 @@ from typing import Callable
 
 from launcher import PINNED_CORE_VERSION
 from launcher import __version__ as LAUNCHER_VERSION
-from launcher.core import downloader, paths
+from launcher.core import downloader, paths, releases
 from launcher.core.settings import LauncherSettings
 
 logger = logging.getLogger("launcher.core")
 
-REPO = "bilibiliHaoziyao/edream-bot"
 CORE_ASSET = "edream-core-win64.zip"
 CHECKSUM_ASSET = f"{CORE_ASSET}.sha256"
 MAX_CORE_BYTES = 2 * 1024 * 1024 * 1024  # 压缩包与解压后累计大小上限 2GB，防止被恶意大文件撑爆磁盘
@@ -76,7 +76,7 @@ class CoreStatus:
         return bool(
             self.installed
             and self.latest
-            and _version_tuple(self.latest) > _version_tuple(self.version)
+            and version_tuple(self.latest) > version_tuple(self.version)
         )
 
 
@@ -97,11 +97,11 @@ def is_core_tag(tag: str) -> bool:
 
 
 def asset_url(tag: str) -> str:
-    return f"https://github.com/{REPO}/releases/download/{tag}/{CORE_ASSET}"
+    return f"https://github.com/{releases.REPO}/releases/download/{tag}/{CORE_ASSET}"
 
 
 def checksum_url(tag: str) -> str:
-    return f"https://github.com/{REPO}/releases/download/{tag}/{CHECKSUM_ASSET}"
+    return f"https://github.com/{releases.REPO}/releases/download/{tag}/{CHECKSUM_ASSET}"
 
 
 def tag_version(tag: str) -> str:
@@ -110,7 +110,8 @@ def tag_version(tag: str) -> str:
     return text[1:] if text.startswith("v") else text
 
 
-def _version_tuple(version: str) -> tuple[int, ...]:
+def version_tuple(version: str) -> tuple[int, ...]:
+    """版本号 → 可比较的整数元组；四段式（1.0.0.1）也按段比较。"""
     parts: list[int] = []
     for chunk in str(version).split("."):
         digits = "".join(char for char in chunk if char.isdigit())
@@ -147,17 +148,9 @@ def _parse_sha256(text: str) -> str:
 
 def _sha256_via_api(tag: str, timeout: float) -> str:
     """GitHub API 的 release 资产列表 → 官方资产下载地址（必须是 github.com）。"""
-    data = downloader.fetch_json(
-        f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", timeout=timeout
-    )
-    if not isinstance(data, dict):
-        raise downloader.DownloadError(f"release {tag} 的资产列表格式不对")
-    for asset in data.get("assets") or []:
-        if isinstance(asset, dict) and asset.get("name") == CHECKSUM_ASSET:
-            url = str(asset.get("browser_download_url") or "")
-            if not url.startswith("https://github.com/"):
-                raise downloader.DownloadError(f"校验值资产地址不在 github.com：{url}")
-            return _parse_sha256(downloader.fetch_text(url, timeout=timeout))
+    for asset in releases.assets(tag, timeout=timeout):
+        if asset.name == CHECKSUM_ASSET:
+            return _parse_sha256(downloader.fetch_text(asset.url, timeout=timeout))
     return ""
 
 
@@ -183,83 +176,16 @@ def expected_sha256(tag: str, timeout: float = 10.0) -> tuple[str, str]:
     return "", "；".join(errors) or f"release {tag} 没有发布 {CHECKSUM_ASSET}"
 
 
-def _latest_via_api(timeout: float) -> str:
-    """GitHub API：最准，但未登录时经常被限流或连不上。"""
-    data = downloader.fetch_json(
-        f"https://api.github.com/repos/{REPO}/releases/latest", timeout=timeout
-    )
-    if not isinstance(data, dict):
-        raise downloader.DownloadError("releases/latest 返回的不是对象")
-    tag = str(data.get("tag_name") or "").strip()
-    if tag and not is_core_tag(tag):
-        raise downloader.DownloadError(f"最新 Release {tag} 不是核心版本（启动器独立发布）")
-    return tag
-
-
-def _latest_via_api_list(timeout: float) -> str:
-    """GitHub API 的 Release 列表：最新一条是启动器时，取最近一条正式的核心版本。
-
-    只认非草稿、非预发布的核心 tag——预发布的核心不能被当成「最新版」推给用户。
-    """
-    data = downloader.fetch_json(
-        f"https://api.github.com/repos/{REPO}/releases?per_page=10", timeout=timeout
-    )
-    if not isinstance(data, list):
-        return ""
-    for release in data:
-        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
-            continue
-        tag = str(release.get("tag_name") or "").strip()
-        if is_core_tag(tag):
-            return tag
-    return ""
-
-
-def _latest_via_redirect(timeout: float) -> str:
-    """`/releases/latest` 会 302 到具体 tag 页，比 API 更容易连通。"""
-    final = downloader.fetch_final_url(f"https://github.com/{REPO}/releases/latest", timeout=timeout)
-    match = re.search(r"/releases/tag/([^/?#]+)", final)
-    tag = match.group(1) if match else ""
-    if tag and not is_core_tag(tag):
-        raise downloader.DownloadError(f"最新 Release {tag} 不是核心版本（启动器独立发布）")
-    return tag
-
-
-def _latest_via_atom(timeout: float) -> str:
-    """Release 的 Atom 订阅：第一条核心版本就是最新发布的。"""
-    text = downloader.fetch_text(f"https://github.com/{REPO}/releases.atom", timeout=timeout)
-    for match in re.finditer(r"/releases/tag/([^\"'<>]+)", text):
-        if is_core_tag(match.group(1)):
-            return match.group(1)
-    return ""
-
-
 def detect_latest(timeout: float = 8.0) -> tuple[str, str]:
     """查最新核心 Release tag，返回 ``(tag, 错误原因)``；全部探测失败时 tag 为空。
 
-    来源依次尝试：API latest → API 列表 → releases/latest 重定向 → Atom 订阅。
-    只用其中一个时，启动器会把「查不到」误当成「已是最新」，于是永远停在启动器
-    自带版本；最新一条是启动器自己的 Release 时也要能绕过去找到核心。
+    只认核心的 ``v*`` tag：最新一条是启动器自己的 Release 时要能绕过去找到核心。
     """
-    errors: list[str] = []
-    for name, probe in (
-        ("api", _latest_via_api),
-        ("list", _latest_via_api_list),
-        ("redirect", _latest_via_redirect),
-        ("atom", _latest_via_atom),
-    ):
-        try:
-            tag = probe(timeout).strip()
-        except downloader.DownloadError as exc:
-            errors.append(f"{name}: {exc}")
-            continue
-        if tag:
-            return tag, ""
-    return "", "；".join(errors) or "无法查询最新版本"
+    return releases.latest_tag(accept=is_core_tag, what="核心", timeout=timeout)
 
 
 def latest_tag(timeout: float = 8.0) -> str:
-    """查 GitHub 最新 Release tag；全部查不到才退回启动器自带的版本。"""
+    """查 GitHub 最新核心 Release tag；全部查不到才退回启动器内置的核心版本。"""
     tag, _error = detect_latest(timeout)
     return tag or pinned_tag()
 
@@ -331,7 +257,7 @@ def _check_manifest(manifest: dict, target_tag: str) -> None:
     if version != expected:
         raise BootstrapError(f"核心包版本 {version or '未知'} 与目标 {target_tag} 不一致")
     required = str(manifest.get("launcher_version") or "")
-    if required and _version_tuple(required) > _version_tuple(LAUNCHER_VERSION):
+    if required and version_tuple(required) > version_tuple(LAUNCHER_VERSION):
         raise CoreTooNewError(
             f"核心包需要启动器 {required} 或更新版本（当前 {LAUNCHER_VERSION}），请升级启动器"
         )

@@ -3,10 +3,12 @@
 
 用法（Windows + 装好依赖后）：
     pyinstaller launcher/launcher.spec --noconfirm
-产物：dist/edream-launcher.exe（onefile，双击即用）
+产物：dist/edream-launcher/edream-launcher.exe + _internal/（onedir，多文件目录）
 
-启动器是空壳：只带 GUI（PySide6 + QtWebEngine + QtSvg）与 edream.config（读写
-edream.toml 用，纯标准库）。服务代码在「核心」页下载的 edream-core-win64.zip 里。
+1.0.0.1 起不再是单 exe：先打成目录，再由 launcher/installer/edream-launcher.iss 编译成
+安装程序（或直接压缩成便携 zip）。启动器是空壳：只带 GUI（PySide6 + QtWebEngine +
+QtSvg）与 edream.config（读写 edream.toml 用，纯标准库）。服务代码在「核心」页下载的
+edream-core-win64.zip 里。
 """
 
 import os
@@ -80,17 +82,14 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
+    # onedir：依赖与资源放进 _internal/，由 COLLECT 收拢成目录（不再是单 exe）
+    exclude_binaries=True,
     name="edream-launcher",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
     console=False,  # 隐藏控制台：GUI 启动器不应弹黑框；子进程日志经管道回传
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -98,4 +97,15 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=None,  # 后续可放 launcher/assets/app.ico
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="edream-launcher",
 )

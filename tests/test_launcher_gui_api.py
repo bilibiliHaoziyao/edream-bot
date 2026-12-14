@@ -90,3 +90,49 @@ def test_launcher_spec_bundles_ba_assets():
     assert '"PySide6.QtSvg"' in spec
     assert 'os.path.join("edream", "webui", "ba")' in spec
     assert 'os.path.join("launcher", "gui", "assets", "nav")' in spec
+
+
+def test_about_page_can_check_for_launcher_updates():
+    """关于页必须能检查启动器自己的更新，并在有新版本时给出下载入口。"""
+    src = _src("main_window.py")
+    assert "检查启动器更新" in src
+    assert "self._launcher_check_button.clicked.connect(self._check_launcher_update)" in src
+    assert "self._launcher_download_button.clicked.connect(self._open_launcher_download)" in src
+    assert "self._launcher_download_button.hide()" in src  # 没有新版本时不显示下载按钮
+
+
+def test_launcher_update_check_runs_off_the_gui_thread():
+    """查更新要联网（最坏 4 个来源各等一次超时）：必须在后台线程里跑，且可被退出打断。"""
+    src = _src("main_window.py")
+    body = src.split("class _LauncherUpdateWorker")[1].split("\nclass ", 1)[0]
+    assert "selfupdate.check(cancel=self.isInterruptionRequested)" in body
+    assert "self.done.emit(" in body
+
+
+def test_launcher_update_worker_is_stopped_on_exit():
+    """线程还在跑就 app.quit() 会让 QThread 被析构，进程直接 abort。"""
+    src = _src("main_window.py")
+    body = src.split("def _stop_workers(self)")[1].split("\n    def ", 1)[0]
+    assert "self._launcher_worker" in body
+
+
+def test_core_too_new_triggers_launcher_update_check():
+    """核心提示「请升级启动器」时顺手查启动器更新，给出下载入口。"""
+    src = _src("main_window.py")
+    body = src.split("def _on_core_failed(self, reason: str)")[1].split("\n    def ", 1)[0]
+    assert "请升级启动器" in body
+    assert "_start_launcher_worker(silent=True)" in body
+
+
+def test_launcher_spec_is_onedir_with_installer_script():
+    """1.0.0.1 起不再是单 exe：onedir 目录 + Inno Setup 安装脚本。"""
+    root = LAUNCHER_GUI.parent
+    spec = (root / "launcher.spec").read_text(encoding="utf-8")
+    assert "exclude_binaries=True" in spec
+    assert "COLLECT(" in spec
+    installer = root / "installer" / "edream-launcher.iss"
+    assert installer.is_file()
+    script = installer.read_text(encoding="utf-8")
+    assert "{param:PORTABLE|0}" in script  # 可解压（免安装）模式
+    assert "Uninstallable := False" in script
+

@@ -293,42 +293,31 @@ def test_tag_version_only_strips_one_leading_v():
     assert bootstrap.tag_version("vv1") == "v1"
 
 
-def _boom(_timeout: float):
-    raise downloader.DownloadError("不可达")
+def test_detect_latest_only_accepts_core_tags(monkeypatch):
+    """查最新核心时只认 v* tag：启动器自己的 launcher-v* 不能被当成核心。"""
+    from launcher.core import releases
+
+    seen: dict[str, object] = {}
+
+    def fake_latest(*, accept, what, timeout=8.0):
+        seen.update(accept=accept, what=what, timeout=timeout)
+        return ("v0.5.0", "") if accept("v0.5.0") and not accept("launcher-v1.0.0.1") else ("", "x")
+
+    monkeypatch.setattr(releases, "latest_tag", fake_latest)
+
+    assert bootstrap.detect_latest() == ("v0.5.0", "")
+    assert seen["accept"] is bootstrap.is_core_tag
+    assert seen["what"] == "核心"
+    assert bootstrap.latest_tag() == "v0.5.0"
 
 
-def test_detect_latest_tries_api_then_list_then_redirect_then_atom(monkeypatch):
-    calls: list[str] = []
+def test_latest_tag_falls_back_to_pinned_when_remote_unreachable(monkeypatch):
+    from launcher.core import releases
 
-    def api(timeout: float) -> str:
-        calls.append("api")
-        raise downloader.DownloadError("api 被限流")
+    def unreachable(*, accept, what, timeout=8.0):
+        return "", "不可达"
 
-    def api_list(timeout: float) -> str:
-        calls.append("list")
-        return ""
-
-    def redirect(timeout: float) -> str:
-        calls.append("redirect")
-        return "v9.9.9"
-
-    def atom(timeout: float) -> str:
-        calls.append("atom")
-        return "v0.0.1"
-
-    monkeypatch.setattr(bootstrap, "_latest_via_api", api)
-    monkeypatch.setattr(bootstrap, "_latest_via_api_list", api_list)
-    monkeypatch.setattr(bootstrap, "_latest_via_redirect", redirect)
-    monkeypatch.setattr(bootstrap, "_latest_via_atom", atom)
-
-    assert bootstrap.detect_latest() == ("v9.9.9", "")
-    assert calls == ["api", "list", "redirect"]  # 命中即止，不再问 Atom
-    assert bootstrap.latest_tag() == "v9.9.9"
-
-
-def test_latest_tag_falls_back_to_pinned_when_all_probes_fail(monkeypatch):
-    for name in ("_latest_via_api", "_latest_via_api_list", "_latest_via_redirect", "_latest_via_atom"):
-        monkeypatch.setattr(bootstrap, name, _boom)
+    monkeypatch.setattr(releases, "latest_tag", unreachable)
 
     tag, error = bootstrap.detect_latest()
     assert tag == ""
@@ -336,84 +325,9 @@ def test_latest_tag_falls_back_to_pinned_when_all_probes_fail(monkeypatch):
     assert bootstrap.latest_tag() == bootstrap.pinned_tag()
 
 
-def test_latest_via_redirect_and_atom_parse_tag(monkeypatch):
-    monkeypatch.setattr(
-        downloader,
-        "fetch_final_url",
-        lambda url, timeout=10.0: "https://github.com/x/y/releases/tag/v1.2.3",
-    )
-    monkeypatch.setattr(
-        downloader,
-        "fetch_text",
-        lambda url, timeout=10.0: (
-            '<feed><entry><link href="https://github.com/x/y/releases/tag/v2.0.0"/></entry>'
-            '<entry><link href="https://github.com/x/y/releases/tag/v1.9.0"/></entry></feed>'
-        ),
-    )
-    assert bootstrap._latest_via_redirect(1.0) == "v1.2.3"
-    assert bootstrap._latest_via_atom(1.0) == "v2.0.0"  # 订阅第一条就是最新
-
-
-def test_latest_ignores_launcher_releases(monkeypatch):
-    """最新一条是启动器自己的 Release 时，要绕过去找到核心版本。"""
-    monkeypatch.setattr(
-        downloader,
-        "fetch_json",
-        lambda url, timeout=10.0: (
-            {"tag_name": "launcher-v1.0.0"}
-            if url.endswith("/releases/latest")
-            else [
-                {"tag_name": "launcher-v1.0.0", "draft": False, "prerelease": False},
-                {"tag_name": "v0.6.0-rc1", "draft": False, "prerelease": True},
-                {"tag_name": "v0.5.0", "draft": False, "prerelease": False},
-            ]
-        ),
-    )
-    monkeypatch.setattr(
-        downloader,
-        "fetch_final_url",
-        lambda url, timeout=10.0: "https://github.com/x/y/releases/tag/launcher-v1.0.0",
-    )
-    monkeypatch.setattr(
-        downloader,
-        "fetch_text",
-        lambda url, timeout=10.0: (
-            '<feed><entry><link href="https://github.com/x/y/releases/tag/launcher-v1.0.0"/></entry>'
-            '<entry><link href="https://github.com/x/y/releases/tag/v0.4.7"/></entry></feed>'
-        ),
-    )
-    # API latest 指向启动器 → 列表里取最近一条正式的核心版本（跳过预发布）
-    with pytest.raises(downloader.DownloadError, match="不是核心版本"):
-        bootstrap._latest_via_api(1.0)
-    assert bootstrap._latest_via_api_list(1.0) == "v0.5.0"
-    with pytest.raises(downloader.DownloadError, match="不是核心版本"):
-        bootstrap._latest_via_redirect(1.0)
-    assert bootstrap._latest_via_atom(1.0) == "v0.4.7"  # 订阅里第一条核心版本
-    assert bootstrap.detect_latest() == ("v0.5.0", "")
-    assert bootstrap.latest_tag() == "v0.5.0"
-
-
-def test_latest_via_api_list_skips_draft_and_non_core(monkeypatch):
-    monkeypatch.setattr(
-        downloader,
-        "fetch_json",
-        lambda url, timeout=10.0: [
-            {"tag_name": "v0.7.0", "draft": True, "prerelease": False},
-            "不是对象",
-            {"tag_name": "nightly", "draft": False, "prerelease": False},
-            {"tag_name": "v0.5.0", "draft": False, "prerelease": False},
-        ],
-    )
-    assert bootstrap._latest_via_api_list(1.0) == "v0.5.0"
-    monkeypatch.setattr(downloader, "fetch_json", lambda url, timeout=10.0: {"tag_name": "v1"})
-    assert bootstrap._latest_via_api_list(1.0) == ""  # 不是数组：交给下一个来源
-
-
-def test_api_probes_reject_unexpected_json_shapes(monkeypatch):
-    """fetch_json 也接受数组：按对象解析的两个调用方必须自己挡住，不能抛 AttributeError。"""
-    monkeypatch.setattr(downloader, "fetch_json", lambda url, timeout=10.0: [{"tag_name": "v1"}])
-    with pytest.raises(downloader.DownloadError, match="不是对象"):
-        bootstrap._latest_via_api(1.0)
+def test_sha256_via_api_rejects_unexpected_json_shape(monkeypatch):
+    """fetch_json 也接受数组：按对象解析的调用方必须自己挡住，不能抛 AttributeError。"""
+    monkeypatch.setattr(downloader, "fetch_json", lambda url, timeout=10.0: [{"assets": []}])
     with pytest.raises(downloader.DownloadError, match="格式不对"):
         bootstrap._sha256_via_api("v1.0.0", 1.0)
 

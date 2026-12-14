@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from launcher.core import paths, readiness
+from launcher.core import paths, readiness, selfupdate
 from launcher.core.autostart import Autostart, AutostartError
 from launcher.core.bootstrap import CoreManager
 from launcher.core.config_editor import (
@@ -184,6 +184,30 @@ class _CoreWorker(QThread):
             self.failed.emit(str(exc) or type(exc).__name__)
 
 
+class _LauncherUpdateWorker(QThread):
+    """在后台查启动器自己的新版本，避免联网探测阻塞 GUI 线程。"""
+
+    done = Signal(dict)
+
+    def run(self) -> None:
+        try:
+            status = selfupdate.check(cancel=self.isInterruptionRequested)
+        except Exception as exc:  # noqa: BLE001 — 失败原因原样回给状态栏
+            self.done.emit({"error": str(exc) or type(exc).__name__})
+            return
+        self.done.emit(
+            {
+                "version": status.version,
+                "latest": status.latest,
+                "tag": status.tag,
+                "url": status.url,
+                "size": status.size,
+                "needs_update": status.needs_update,
+                "error": status.error,
+            }
+        )
+
+
 class MainWindow(QMainWindow):
     """启动器窗口：顶栏 + 堆叠页面 + 底部图标栏 + 系统托盘。"""
 
@@ -218,6 +242,9 @@ class MainWindow(QMainWindow):
         self._form_initial = self._view
         self._core = CoreManager()
         self._core_worker: _CoreWorker | None = None
+        self._launcher_worker: _LauncherUpdateWorker | None = None
+        self._launcher_url = ""
+        self._launcher_silent = False
         self._core_latest = ""
         self._core_error = ""
         self._core_version = ""
@@ -254,6 +281,7 @@ class MainWindow(QMainWindow):
                 self._set_status("首次运行需要下载核心组件")
             elif self._core.settings.auto_update:
                 self._start_core_worker("check")
+                self._start_launcher_worker(silent=True)
 
     # ---------- 构建 ----------
     @staticmethod
@@ -624,7 +652,7 @@ class MainWindow(QMainWindow):
         options = QHBoxLayout()
         options.setSpacing(16)
         self._direct_first_check = BaCheckBox("优先直连 GitHub", page)
-        self._auto_update_check = BaCheckBox("启动时自动检查核心更新", page)
+        self._auto_update_check = BaCheckBox("启动时自动检查更新（核心与启动器）", page)
         options.addWidget(self._direct_first_check)
         options.addWidget(self._auto_update_check)
         options.addStretch(1)
@@ -681,6 +709,26 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(version)
         card_layout.addWidget(detail)
 
+        self._launcher_status_label = QLabel("启动器更新：点「检查启动器更新」查看", card)
+        self._launcher_status_label.setObjectName("fieldHint")
+        self._launcher_status_label.setWordWrap(True)
+        card_layout.addWidget(self._launcher_status_label)
+
+        update_row = QHBoxLayout()
+        update_row.setContentsMargins(0, 4, 0, 0)
+        update_row.setSpacing(12)
+        self._launcher_check_button = SkewButton("检查启动器更新", fill=style.BTN_PALE)
+        self._launcher_check_button.setMinimumWidth(170)
+        self._launcher_check_button.clicked.connect(self._check_launcher_update)
+        self._launcher_download_button = SkewButton("下载新版本", fill=style.BTN_CYAN)
+        self._launcher_download_button.setMinimumWidth(170)
+        self._launcher_download_button.clicked.connect(self._open_launcher_download)
+        self._launcher_download_button.hide()  # 有新版本时才出现
+        update_row.addWidget(self._launcher_check_button)
+        update_row.addWidget(self._launcher_download_button)
+        update_row.addStretch(1)
+        card_layout.addLayout(update_row)
+
         links = QHBoxLayout()
         links.setContentsMargins(0, 6, 0, 0)
         links.setSpacing(12)
@@ -724,6 +772,60 @@ class MainWindow(QMainWindow):
     def _open_url(self, url: str) -> None:
         if not QDesktopServices.openUrl(QUrl(url)):
             self._set_status("无法打开链接，请检查系统默认浏览器设置", error=True)
+
+    # ---------- 启动器自更新 ----------
+
+    def _start_launcher_worker(self, *, silent: bool = False) -> None:
+        """后台查启动器新版本。``silent``：自动检查，查不到时不在状态栏报错。"""
+        if self._launcher_worker is not None:
+            return
+        self._launcher_silent = silent
+        worker = _LauncherUpdateWorker(self)
+        worker.done.connect(self._on_launcher_checked)
+        worker.finished.connect(self._on_launcher_worker_finished)
+        self._launcher_worker = worker
+        self._launcher_check_button.setEnabled(False)
+        self._launcher_status_label.setText("启动器更新：正在检查…")
+        worker.start()
+
+    def _check_launcher_update(self) -> None:
+        self._launcher_silent = False  # 手动点的：结果要明确回报
+        self._start_launcher_worker()
+
+    def _on_launcher_checked(self, payload: dict) -> None:
+        self._launcher_url = str(payload.get("url") or "")
+        version = str(payload.get("version") or style.APP_VERSION)
+        if payload.get("needs_update"):
+            latest = str(payload.get("latest") or "")
+            self._launcher_status_label.setText(
+                f"发现新启动器 v{latest}（当前 v{version}）。"
+                "下载安装程序后运行即可升级，安装到当前目录会直接覆盖旧版本。"
+            )
+            self._launcher_download_button.show()
+            self._set_status(f"发现新启动器 v{latest}")
+        elif payload.get("error"):
+            reason = str(payload.get("error") or "")
+            self._launcher_status_label.setText(f"无法查询最新启动器版本：{reason}")
+            self._launcher_download_button.hide()
+            if not self._launcher_silent:
+                self._set_status(f"无法查询最新启动器版本：{reason}", error=True)
+        else:
+            self._launcher_status_label.setText(f"启动器已是最新（v{version}）")
+            self._launcher_download_button.hide()
+            if not self._launcher_silent:
+                self._set_status("启动器已是最新")
+
+    def _open_launcher_download(self) -> None:
+        if not self._launcher_url:
+            self._set_status("没有可用的下载地址", error=True)
+            return
+        self._open_url(self._launcher_url)
+
+    def _on_launcher_worker_finished(self) -> None:
+        worker, self._launcher_worker = self._launcher_worker, None
+        self._launcher_check_button.setEnabled(True)
+        if worker is not None:
+            worker.deleteLater()
 
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -1205,6 +1307,9 @@ class MainWindow(QMainWindow):
     def _on_core_failed(self, reason: str) -> None:
         self._core_message.setText(f"失败：{reason}")
         self._set_status(f"核心操作失败：{reason}", error=True)
+        if "请升级启动器" in reason:
+            # 核心要更新的启动器：顺手查一下启动器自己的新版本，在关于页给出下载入口
+            self._start_launcher_worker(silent=True)
 
     def _on_core_worker_finished(self) -> None:
         worker = self._core_worker
@@ -1360,7 +1465,12 @@ class MainWindow(QMainWindow):
         """
         pending = [
             worker
-            for worker in (self._ready_worker, self._core_worker, self._stop_worker)
+            for worker in (
+                self._ready_worker,
+                self._core_worker,
+                self._stop_worker,
+                self._launcher_worker,
+            )
             if worker is not None
         ]
         for worker in pending:
