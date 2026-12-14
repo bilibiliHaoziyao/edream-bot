@@ -14,7 +14,7 @@
 
 - **启动器拆成多文件目录**：PyInstaller 由 onefile 改为 onedir（`edream-launcher.exe` + `_internal/`），启动不再每次把整个程序解压到临时目录。
 - **新增安装程序** `edream-launcher-setup-1.0.0.1.exe`（Inno Setup）：可选安装到当前用户或所有用户、默认不建快捷方式、可选「立即启动」；已装旧版时直接运行安装程序覆盖升级。
-  - **可解压（免安装）**：`edream-launcher-setup-1.0.0.1.exe /PORTABLE=1 /VERYSILENT /DIR=D:\EDream` 只把文件铺到目标目录，不写注册表、不建快捷方式、不装卸载器、装完不自动启动（`/VERYSILENT` 可省略，省略时仍是便携模式，只是会显示安装向导）。
+  - **可解压（免安装）**：`edream-launcher-setup-1.0.0.1.exe /TASKS="portablemode" /VERYSILENT /DIR=D:\EDream` 只把文件铺到目标目录，不写注册表、不建快捷方式、不装卸载器、装完不自动启动；也可以在安装向导里勾选「便携模式」。
   - 同时发布便携版 `edream-launcher-1.0.0.1-win64.zip`：解压即用，Windows 自带解压即可。
 - Release 资产从单个 `edream-launcher.exe` 改为「安装程序 + 便携 zip」两个文件。
 

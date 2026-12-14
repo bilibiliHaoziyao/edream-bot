@@ -132,7 +132,24 @@ def test_launcher_spec_is_onedir_with_installer_script():
     assert "COLLECT(" in spec
     installer = root / "installer" / "edream-launcher.iss"
     assert installer.is_file()
-    script = installer.read_text(encoding="utf-8")
-    assert "{param:PORTABLE|0}" in script  # 可解压（免安装）模式
-    assert "Uninstallable := False" in script
+    # 含中文的安装脚本必须是 UTF-8 with BOM，否则 Inno Setup 6 按 ANSI 代码页读会乱码
+    assert installer.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_installer_portable_mode_is_task_based_without_pascal_code():
+    """便携模式（可解压）按官方示例用任务切换；不写 [Code]，避免脚本变量用错导致编译失败。
+
+    Uninstallable / CreateUninstallRegKey 是 [Setup] 指令（接受脚本布尔表达式），
+    不是 [Code] 里的可赋值变量——写成 `X := False` 编译不过。
+    """
+    script = (LAUNCHER_GUI.parent / "installer" / "edream-launcher.iss").read_text(
+        encoding="utf-8-sig"
+    )
+    assert "[Code]" not in script
+    assert ":=" not in script
+    assert 'Name: "portablemode"' in script
+    assert "Uninstallable=not IsTaskSelected('portablemode')" in script
+    assert "CreateUninstallRegKey=not IsTaskSelected('portablemode')" in script
+    # 便携模式下快捷方式全部跳过
+    assert script.count("Check: not IsTaskSelected('portablemode')") == 4
 

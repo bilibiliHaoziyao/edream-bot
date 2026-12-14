@@ -5,10 +5,12 @@
 ; 产物：dist-installer\edream-launcher-setup-<版本>.exe
 ;
 ; 解压（免安装 / 便携）：
-;   edream-launcher-setup-<版本>.exe /PORTABLE=1 /VERYSILENT /DIR=D:\EDream
+;   edream-launcher-setup-<版本>.exe /TASKS="portablemode" /VERYSILENT /DIR=D:\EDream
 ; 只把文件铺到目标目录：不写注册表、不建快捷方式、不装卸载器、装完不自动启动。
-; /VERYSILENT 可省略：静默只能由命令行给（WizardSilent 是只读函数，脚本里设不了），
-; 省略时仍是便携模式，只是会显示安装向导。
+; 也可以在安装向导里勾选「便携模式」（/VERYSILENT 省略时）。
+;
+; 便携模式由「任务」切换：Uninstallable / CreateUninstallRegKey 接受脚本布尔表达式，
+; 官方文档给的便携模式示例就是 not IsTaskSelected('portablemode')。本脚本不含 Pascal 代码段。
 ;
 ; 本文件含中文，必须存成 UTF-8 with BOM（Inno Setup 6 的要求）。
 
@@ -44,8 +46,11 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyAppExeName}
 RestartApplications=no
+Uninstallable=not IsTaskSelected('portablemode')
+CreateUninstallRegKey=not IsTaskSelected('portablemode')
 
 [Tasks]
+Name: "portablemode"; Description: "便携模式（不写注册表、不建快捷方式、不装卸载器）"; GroupDescription: "安装方式:"; Flags: unchecked
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标:"; Flags: unchecked
 Name: "startmenuicon"; Description: "创建「开始」菜单快捷方式"; GroupDescription: "附加图标:"; Flags: unchecked
 
@@ -53,30 +58,10 @@ Name: "startmenuicon"; Description: "创建「开始」菜单快捷方式"; Grou
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Check: NotPortable
-Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; Check: NotPortable
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Check: not IsTaskSelected('portablemode')
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; Check: not IsTaskSelected('portablemode')
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Check: not IsTaskSelected('portablemode')
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon; Check: not IsTaskSelected('portablemode')
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
-
-[Code]
-var
-  Portable: Boolean;
-
-function NotPortable(): Boolean;
-begin
-  Result := not Portable;
-end;
-
-function InitializeSetup(): Boolean;
-begin
-  Portable := ExpandConstant('{param:PORTABLE|0}') = '1';
-  if Portable then
-  begin
-    CreateUninstallRegKey := False;
-    Uninstallable := False;
-  end;
-  Result := True;
-end;
