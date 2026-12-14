@@ -6,6 +6,8 @@ search 保持按 user_id 过滤的 M2 语义；search_global 走全局批式召�
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import logging
 import sqlite3
@@ -44,6 +46,24 @@ CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at);
 """
 
 _METADATA_FIELDS = ("sender_name", "chat_type", "group_id")
+
+
+def same_group_hits(hits: list["MemoryHit"], group_id: str) -> list["MemoryHit"]:
+    """只保留本群产生的记忆。
+
+    群里的回复所有人都看得见：私聊里说过的话（哪怕是锚点本人的）一旦被带进群聊，
+    就等于把私聊内容群发。共享群与按人隔离的群会话都适用。
+    """
+    return [
+        hit
+        for hit in hits
+        if hit.metadata.get("chat_type") == "group"
+        and str(hit.metadata.get("group_id") or "") == group_id
+    ]
+
+
+class MemoryDimensionError(RuntimeError):
+    """记忆库里的向量维度与当前嵌入器不一致：检索与写入都已停用，等用户处理。"""
 
 
 @dataclass(frozen=True)
@@ -134,7 +154,27 @@ class LongTermMemory:
         self._conn.commit()
         self._last_scan_log_at = 0.0
         self._last_truncation_log_at = 0.0
+        self._dim_mismatch = False
         self._recall_latencies: deque[float] = deque(maxlen=1000)  # 毫秒，用于报 P95
+
+    # ---------- 嵌入器维度 ----------
+
+    def _latest_dim(self) -> int:
+        """最新一条记忆的向量维度（0 表示库里还没有记忆）。"""
+        row = self._conn.execute(
+            "SELECT length(vector) FROM memories ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return int(row[0]) // 4 if row and row[0] else 0
+
+    def _mark_dim_mismatch(self, stored: int, current: int) -> None:
+        if not self._dim_mismatch:
+            logger.error(
+                "记忆库向量维度 %d 与当前嵌入器维度 %d 不一致：检索与写入已停用。"
+                "换过嵌入器的话请换回原嵌入器，或备份后删除记忆库文件重建。",
+                stored,
+                current,
+            )
+        self._dim_mismatch = True
 
     async def add(
         self,
@@ -147,17 +187,25 @@ class LongTermMemory:
             raise ValueError("记忆文本不能为空")
         if not user_id:
             raise ValueError("user_id 不能为空")
+        if self._dim_mismatch:
+            raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
         if len(text) > MAX_MEMORY_TEXT_CHARS:
             text = text[:MAX_MEMORY_TEXT_CHARS] + "…（内容过长，已截断）"
         prepared = _prepare_metadata(metadata, user_id)
-        vector = await self._embedder.embed(text)
+        vector = np.asarray(await self._embedder.embed(text), dtype=np.float32)
+        # 换过嵌入器后继续写会把两种维度的向量混在一起，之后每一轮检索都报错：
+        # 宁可停写，也不能让记忆库变成永远查不动的状态
+        stored = self._latest_dim()
+        if stored and stored != int(vector.shape[0]):
+            self._mark_dim_mismatch(stored, int(vector.shape[0]))
+            raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
         cursor = self._conn.execute(
             "INSERT INTO memories (user_id, text, metadata, vector, created_at) VALUES (?, ?, ?, ?, ?)",
             (
                 user_id,
                 text,
                 json.dumps(prepared, ensure_ascii=False),
-                np.asarray(vector, dtype=np.float32).tobytes(),
+                vector.tobytes(),
                 time.time(),
             ),
         )
@@ -179,17 +227,21 @@ class LongTermMemory:
         vectors = [np.frombuffer(blob, dtype=np.float32) for _, _, blob, _, _ in rows]
         dim = len(vectors[0])
         if dim == 0 or any(len(vec) != dim for vec in vectors):
+            self._dim_mismatch = True
             raise ValueError("记忆向量维度不一致，已中止本轮检索")
         if query_vec.shape[0] != dim:
+            self._mark_dim_mismatch(dim, int(query_vec.shape[0]))
             raise ValueError(
                 f"查询向量维度 {query_vec.shape[0]} 与记忆库维度 {dim} 不一致："
                 "换过嵌入器的话需要重建向量库"
             )
-        matrix = np.stack(vectors).astype(np.float32)
+        # 一次性拼成连续矩阵：np.stack 再 astype 会多复制一份（5 万行 × 1536 维约 300MB）
+        matrix = np.frombuffer(b"".join(blob for _, _, blob, _, _ in rows), dtype=np.float32)
+        matrix = matrix.reshape(len(rows), dim)
         norms = np.linalg.norm(matrix, axis=1)
         q_norm = float(np.linalg.norm(query_vec))
         denom = norms * q_norm
-        scores = (matrix @ query_vec.astype(np.float32)) / np.where(denom > 0, denom, 1.0)
+        scores = (matrix @ np.asarray(query_vec, dtype=np.float32)) / np.where(denom > 0, denom, 1.0)
         scores = np.where(denom > 0, scores, 0.0)
         hits: list[MemoryHit] = []
         for row, score in zip(rows, scores):
@@ -210,7 +262,7 @@ class LongTermMemory:
 
     async def search(self, query: str, user_id: str, top_k: int = 3) -> list[MemoryHit]:
         """M2 语义不变：只检索指定用户的记忆（带行数上限，避免把整段历史读进内存）。"""
-        if not query.strip() or top_k <= 0:
+        if not query.strip() or top_k <= 0 or self._dim_mismatch:
             return []
         query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
         rows = self._conn.execute(
@@ -228,7 +280,7 @@ class LongTermMemory:
         window_days: int | None = None,
     ) -> list[MemoryHit]:
         """全局召回：双阈值 + 时间窗预筛 + 计数日志，不静默截断。"""
-        if not query.strip() or top_k <= 0:
+        if not query.strip() or top_k <= 0 or self._dim_mismatch:
             return []
         if max_rows <= 0:
             raise ValueError("max_rows 必须大于 0")
@@ -336,3 +388,18 @@ class LongTermMemory:
 
     def close(self) -> None:
         self._conn.close()
+        # 嵌入器可能持有 httpx 连接：异步 close 交给正在运行的事件循环收尾
+        closer = getattr(self._embedder, "close", None)
+        if closer is None:
+            return
+        try:
+            result = closer()
+        except Exception:  # noqa: BLE001 — 关闭嵌入器失败不影响停机
+            logger.warning("关闭嵌入器失败", exc_info=True)
+            return
+        if not inspect.isawaitable(result):
+            return
+        try:
+            asyncio.get_running_loop().create_task(result)
+        except RuntimeError:
+            result.close()  # 没有事件循环：关掉协程，避免「never awaited」告警

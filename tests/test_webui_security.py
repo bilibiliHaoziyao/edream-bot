@@ -405,3 +405,31 @@ async def test_put_config_rejects_zero_batch_size(tmp_path):
     async with make_client(app) as client:
         resp = await client.put("/api/config", json={"core": {"decision_batch_size": 0}})
     assert resp.status_code == 400
+
+
+async def test_non_ascii_bearer_is_401_not_500(tmp_path):
+    """非 ASCII 的 Authorization 头只能判为未授权，不能抛异常。"""
+    agent = make_agent(tmp_path, webui=WebUIConfig(enabled=True, token="tok"))
+    app = create_webui_app(agent, agent._config)
+    async with make_client(app) as client:
+        # 按原始字节发（真实客户端可以发 latin-1 头）；httpx 不接受非 ASCII 的 str 头
+        resp = await client.get("/api/status", headers={"Authorization": b"Bearer \xe9"})
+    assert resp.status_code == 401
+
+
+def test_save_config_file_is_atomic(tmp_path, monkeypatch):
+    """写盘失败时原配置必须原样保留，不能留下半截文件或临时文件。"""
+    path = tmp_path / "edream.toml"
+    path.write_text('[llm]\nprovider = "mock"\n', encoding="utf-8")
+    original = path.read_text(encoding="utf-8")
+    real_write = Path.write_text
+
+    def boom(self, *args, **kwargs):
+        if self.name.endswith(".tmp"):
+            raise OSError("disk full")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", boom)
+    assert save_config_file({"llm": {"provider": "mock"}}, path) is False
+    assert path.read_text(encoding="utf-8") == original
+    assert list(tmp_path.glob("*.tmp")) == []

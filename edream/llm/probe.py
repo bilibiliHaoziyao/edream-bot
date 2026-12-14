@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from edream.llm.openai_compat import parameter_rejected
+
 # 模型列表 / 测试聊天的响应体上限
 MAX_PROBE_BYTES = 4 * 1024 * 1024
 _ERROR_CHARS = 300
@@ -129,8 +131,10 @@ async def test_chat(
                     latency = int((time.monotonic() - started) * 1000)
                     return ChatProbeResult(True, _reply_text(body), latency)
                 last_error = f"HTTP {status}: {_error_text(body, api_key)}"
-                lowered = last_error.lower()
-                if status != 400 or "max_tokens" not in lowered and "max_completion_tokens" not in lowered:
+                if status != 400 or not (
+                    parameter_rejected(last_error, "max_tokens")
+                    or parameter_rejected(last_error, "max_completion_tokens")
+                ):
                     break
     except httpx.HTTPError as exc:
         return ChatProbeResult(False, error=f"连接失败：{exc.__class__.__name__}")

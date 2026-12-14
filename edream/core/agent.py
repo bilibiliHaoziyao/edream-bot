@@ -36,11 +36,15 @@ from edream.memory.embedder import HashingEmbedder, OpenAIEmbedder
 from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
 from edream.memory.reflect import ReflectionTask
-from edream.memory.store import LongTermMemory
+from edream.memory.store import LongTermMemory, same_group_hits
 
 logger = logging.getLogger("edream.core")
 
 ReplyHandler = Callable[[MessageEvent, str], Awaitable[None]]
+
+# 同一会话连续处理失败的上限：确定性异常（坏画像、坏配置）每轮重试都是白烧 LLM，
+# 队列满时还会顶掉别人的消息
+_MAX_GROUP_FAILURES = 3
 
 
 def _log_spawned_error(task: "asyncio.Task[None]") -> None:
@@ -102,6 +106,7 @@ class AgentCore(AgentDeliveryMixin):
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._reply_handlers: dict[str, ReplyHandler] = {}
         self._adapter_supervisor: Any | None = None
+        self._group_failures: dict[SessionKey, int] = {}  # 会话键 -> 连续处理失败轮数
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
         self.persona_store = persona_store
@@ -225,9 +230,22 @@ class AgentCore(AgentDeliveryMixin):
     def register_reply_handler(self, platform: str, handler: ReplyHandler) -> None:
         self._reply_handlers[platform] = handler
 
-    def unregister_reply_handler(self, platform: str) -> None:
-        """平台接入停掉后摘掉出站通道，避免把回复发给已经停掉的 adapter。"""
+    def unregister_reply_handler(self, platform: str, *, only_if: Any = None) -> None:
+        """平台接入停掉后摘掉出站通道，避免把回复发给已经停掉的 adapter。
+
+        ``only_if``：只有当前通道就是它时才摘。启动被取消留下的孤儿实例、被踢下线的旧
+        连接不能把重建后新实例的通道摘掉。
+        """
+        current = self._reply_handlers.get(platform)
+        if only_if is not None and current != only_if:
+            return
         self._reply_handlers.pop(platform, None)
+
+    def report_adapter_failure(self, instance_id: str, reason: str) -> None:
+        """运行中的平台实例自己掉了：交给托管器停掉、摘通道、记错误。"""
+        supervisor = self._adapter_supervisor
+        if supervisor is not None:
+            supervisor.report_failure(instance_id, reason)
 
     def attach_adapter_supervisor(self, supervisor: Any) -> None:
         """接入平台托管：adapters.* 热更后由它按平台启停 / 重建。"""
@@ -324,10 +342,20 @@ class AgentCore(AgentDeliveryMixin):
             try:
                 decision = await self._run_group(key, events, scored_users)
             except Exception:  # noqa: BLE001 — 单个会话失败不影响其余会话
+                count = self._group_failures.get(key, 0) + 1
+                if count >= _MAX_GROUP_FAILURES:
+                    # 确定性异常（坏画像、坏配置）每轮重试都是白烧 LLM，队列满时还会顶掉别人
+                    self._group_failures.pop(key, None)
+                    logger.error("会话 %s 连续 %d 轮处理失败，丢弃本批 %d 条消息", key, count, len(events))
+                    for event in events:
+                        self._release_target(event)
+                    continue
+                self._group_failures[key] = count
                 logger.exception("会话 %s 本轮处理失败，消息已放回队列", key)
                 for event in events:
                     self.queue.submit(event)
                 continue
+            self._group_failures.pop(key, None)
             if first is None and decision.action != "silence":
                 first = decision
         return first or Decision(action="silence", reason="所有会话本轮沉默")
@@ -412,8 +440,24 @@ class AgentCore(AgentDeliveryMixin):
         events: list[MessageEvent],
         scored_users: set[str] | None = None,
     ) -> Decision:
+        try:
+            decision = await self._decide_group(key, events, scored_users)
+        except Exception:
+            raise  # 消息会被放回队列重试：出站目标先留着，重试时还要用
+        # 无论走哪条出口（沉默、脱敏丢弃、未送达）都要清掉这一轮全部事件的出站目标，
+        # 否则官方平台的 msg_id 会一直滞留到目标表上限
+        for event in events:
+            self._release_target(event)
+        return decision
+
+    async def _decide_group(
+        self,
+        key: SessionKey,
+        events: list[MessageEvent],
+        scored_users: set[str] | None = None,
+    ) -> Decision:
         history = self.conversation_store.get_history(key)
-        hits = await self._recall_grouped(events)
+        hits = await self._recall_grouped(events, key)
         others = tuple(hit for hit in hits if hit.user_id != events[0].user_id)
         tier = self._disclosure_tier(key, events)
         directive = directive_of(tier) if self.relation_engine else ""
@@ -456,8 +500,6 @@ class AgentCore(AgentDeliveryMixin):
             reply = "\n".join(segments)
             decision = replace(decision, reply=reply, segments=segments)
         anchor = min(events, key=lambda event: (event.timestamp, event.event_id))
-        if key.startswith("group:") and len(key.split(":")) == 2:  # 共享群会话
-            self._discard_extra_targets(events, anchor)
         delivered = await self._dispatch_segments(anchor, segments)
         self._release_target(anchor)
         if not delivered:
@@ -489,13 +531,6 @@ class AgentCore(AgentDeliveryMixin):
             )
         return self.relation_engine.get(events[0].user_id).tier
 
-    def _discard_extra_targets(self, events: list[MessageEvent], anchor: MessageEvent) -> None:
-        handler = self._reply_handlers.get(anchor.platform)
-        adapter = getattr(handler, "__self__", None)
-        discard = getattr(adapter, "discard_targets", None)
-        if callable(discard):
-            discard([event.event_id for event in events if event is not anchor])
-
     def _release_target(self, event: MessageEvent) -> None:
         """出站完成（含分段全部发完）后清掉这条事件的回复目标，避免目标表无限增长。"""
         handler = self._reply_handlers.get(event.platform)
@@ -516,22 +551,29 @@ class AgentCore(AgentDeliveryMixin):
         except Exception:  # noqa: BLE001 — 检索失败不阻塞决策
             logger.exception("长期记忆检索失败，本轮跳过记忆注入")
             return []
+        first = pending[0]
+        if first.chat_type == "group" and first.group_id:
+            hits = same_group_hits(hits, first.group_id)
         return [hit.text for hit in hits]
 
-    async def _recall_grouped(self, events: list[MessageEvent]) -> list[MemoryHit]:
+    async def _recall_grouped(self, events: list[MessageEvent], key: SessionKey) -> list[MemoryHit]:
         if self.memory is None:
             return []
         query = "\n".join(event.content for event in events)
+        limit = min(self._config.memory.top_k, 10)
+        in_group = key.startswith("group:")
         try:
-            return await self.memory.search_global(
+            hits = await self.memory.search_global(
                 query,
-                top_k=min(self._config.memory.top_k, 10),
+                # 群会话要多取一些再按来源筛：只有本群产生的记忆能用
+                top_k=limit * 5 if in_group else limit,
                 max_rows=self._config.memory.max_recall_rows,
                 window_days=self._config.memory.recall_window_days,
             )
         except Exception:  # noqa: BLE001 — 全局召回失败不阻塞决策
             logger.exception("全局记忆检索失败，本轮跳过记忆注入")
             return []
+        return same_group_hits(hits, key.split(":")[1])[:limit] if in_group else hits
 
     async def _dispatch_reply(self, event: MessageEvent, reply: str) -> bool:
         if self._plugins is not None:

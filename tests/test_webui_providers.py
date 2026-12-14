@@ -21,7 +21,7 @@ def make_app(tmp_path):
     config = AppConfig(memory=MemoryConfig(enabled=False, db_path=str(tmp_path / "mem.db")))
     router = create_router(config.llm)
     agent = AgentCore(config=config, llm=router)
-    app = create_webui_app(agent, config, config_path=tmp_path / "edream.toml", llm_router=router)
+    app = create_webui_app(agent, config, config_path=tmp_path / "edream.toml")
     return agent, config, app
 
 
@@ -299,3 +299,46 @@ async def asyncio_settle() -> None:
 
     for _ in range(5):
         await asyncio.sleep(0)
+
+
+async def test_first_provider_keeps_legacy_credentials(tmp_path):
+    """旧 [llm] 有凭据时，第一次写服务列表要把它迁成条目：不能被新服务覆盖后写盘抹掉。"""
+    from edream.config import LLMConfig
+
+    config = AppConfig(
+        memory=MemoryConfig(enabled=False, db_path=str(tmp_path / "mem.db")),
+        llm=LLMConfig(
+            provider="openai_compat",
+            base_url="https://old.example.com/v1",
+            api_key="old-key",
+            model="old-model",
+        ),
+    )
+    agent = AgentCore(config=config, llm=create_router(config.llm))
+    app = create_webui_app(agent, config, config_path=tmp_path / "edream.toml")
+
+    async with make_client(app) as client:
+        resp = await client.post("/api/providers", json={"preset": "mock", "activate": True})
+        body = resp.json()
+        assert body["active"] == "mock"
+        legacy = next(item for item in body["providers"] if item["id"] == "legacy")
+        assert legacy["api_key"] == SECRET_MASK
+        assert legacy["model"] == "old-model"
+
+    saved = tomllib.loads((tmp_path / "edream.toml").read_text(encoding="utf-8"))
+    entry = next(item for item in saved["llm"]["providers"] if item["id"] == "legacy")
+    assert entry["api_key"] == "old-key"
+    await agent._llm_router.close()
+
+
+async def test_probe_requires_http_url_and_model_name(tmp_path):
+    agent, config, app = make_app(tmp_path)
+    async with make_client(app) as client:
+        bad = await client.post("/api/providers/probe", json={"base_url": "file:///etc/passwd"})
+        assert bad.status_code == 400 and "http" in bad.json()["detail"]
+
+        no_model = await client.post(
+            "/api/providers", json={"preset": "deepseek", "api_key": "k", "model": ""}
+        )
+        assert no_model.status_code == 400 and "模型名称" in no_model.json()["detail"]
+    await agent._llm_router.close()

@@ -273,3 +273,35 @@ async def test_start_stop_lifecycle_with_mock_ws():
     await adapter.stop()
     assert not adapter._running
     assert adapter._session_task is None
+
+
+async def test_non_object_frame_does_not_kill_the_connection():
+    """合法 JSON 但不是对象的帧：忽略这一帧，后面的正常消息照常入队。"""
+    import contextlib
+
+    agent = _make_agent()
+    adapter = OneBotAdapter(
+        config=QQOneBotConfig(ws_url="ws://fake"),
+        agent=agent,  # type: ignore[arg-type]
+    )
+    adapter.register()
+    adapter._running = True  # 接收循环只在运行态下收帧
+    event = {
+        "post_type": "message",
+        "message_type": "private",
+        "user_id": 10001,
+        "message": "你好",
+    }
+    ws = FakeWebSocket(["[1, 2, 3]", json.dumps(event)], responder=adapter._dispatch_frame)
+    adapter._ws = ws
+
+    task = asyncio.create_task(adapter._recv_loop(ws))
+    for _ in range(100):
+        if agent.queue.snapshot():
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    assert [item.content for item in agent.queue.snapshot()] == ["你好"]

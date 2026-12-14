@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import time
 import zipfile
 from dataclasses import dataclass
@@ -59,7 +60,16 @@ class CoreStatus:
 
     @property
     def needs_update(self) -> bool:
-        return bool(self.installed and self.latest and self.latest != self.version)
+        """远端比本地新才算有更新。
+
+        字符串比较会把「本地比远端新」（预发布、手动装的 tag、release 被删）判成
+        有更新，界面一点就降级；``0.10.0`` 与 ``0.9.0`` 也会比反。
+        """
+        return bool(
+            self.installed
+            and self.latest
+            and _version_tuple(self.latest) > _version_tuple(self.version)
+        )
 
 
 def pinned_tag() -> str:
@@ -243,10 +253,11 @@ def _extract(
                                 f"核心包解压后超过 {MAX_CORE_BYTES // 1024 // 1024}MB"
                             )
                         fh.write(chunk)
-                # zipfile 不保留可执行位；核心入口在 Linux / macOS 上需要它才能直接运行
+                # zipfile 不保留可执行位；核心入口在 Linux / macOS 上需要它才能直接运行。
+                # 只保留 rwx 位：恶意 zip 里的 setuid / setgid 位不能跟着落盘。
                 mode = info.external_attr >> 16
                 if mode & 0o111:
-                    destination.chmod(mode | 0o700)
+                    destination.chmod((mode & 0o777) | 0o700)
     except zipfile.BadZipFile as exc:
         raise BootstrapError(f"核心包不是合法的 zip: {exc}") from exc
 
@@ -312,6 +323,7 @@ class CoreManager:
     def __init__(self, settings: LauncherSettings | None = None, root: Path | None = None) -> None:
         self._root = Path(root) if root is not None else paths.runtime_dir()
         self._settings = settings or LauncherSettings.load(self._root / paths.SETTINGS_NAME)
+        self._busy = threading.Lock()  # 安装 / 卸载互斥：并发切换会互相把核心目录搬走
         self.recover()
 
     @property
@@ -391,7 +403,25 @@ class CoreManager:
     ) -> dict:
         """下载并切换到指定 tag 的核心包；返回 ``{tag, version, url, bytes, verified}``。
 
-        「下载 + sha256 校验 + 解压 + 清单校验」在同一个回退循环里：任何一步失败
+        同一时间只允许一个安装 / 卸载：两个安装交错会在切换那一步互相把核心目录
+        搬走，用户只看到一句莫名的失败。
+        """
+        if not self._busy.acquire(blocking=False):
+            raise BootstrapError("核心包正在安装或卸载中，请等待当前操作结束")
+        try:
+            return self._install(tag=tag, progress=progress, report=report, cancel=cancel)
+        finally:
+            self._busy.release()
+
+    def _install(
+        self,
+        *,
+        tag: str,
+        progress: downloader.ProgressCallback | None,
+        report: StatusCallback | None,
+        cancel: downloader.CancelCallback | None,
+    ) -> dict:
+        """「下载 + sha256 校验 + 解压 + 清单校验」在同一个回退循环里：任何一步失败
         都换下一个下载源重试，全部失败才报错（并列出已尝试过的源）。
         """
         say = report or (lambda _message: None)
@@ -493,5 +523,10 @@ class CoreManager:
 
     def uninstall(self) -> None:
         """删除核心目录（配置与启动器本身不动）。"""
-        if self.core_dir.exists():
-            _remove_tree(self.core_dir)
+        if not self._busy.acquire(blocking=False):
+            raise BootstrapError("核心包正在安装中，暂时不能卸载")
+        try:
+            if self.core_dir.exists():
+                _remove_tree(self.core_dir)
+        finally:
+            self._busy.release()

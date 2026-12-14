@@ -182,15 +182,21 @@ class RelationEngine:
     def directive(self, user_id: str) -> str:
         return _TIER_DIRECTIVES[self.get(user_id).tier]
 
-    def apply(self, user_id: str, delta: ScoreDelta, scored_at: float) -> RelationState:
-        """clamp 后重算综合分与档位；分数下降时指令段自动收紧。"""
+    def apply(
+        self, user_id: str, delta: ScoreDelta, scored_at: float, *, refresh: bool = True
+    ) -> RelationState:
+        """clamp 后重算综合分与档位；分数下降时指令段自动收紧。
+
+        ``refresh=False``：只改分数，不动 ``last_scored_at``（规则兜底不该续上 LLM 打分冷却）。
+        """
         before = self.get(user_id)
         affinity = _clamp(before.affinity + delta.affinity_delta, 0.0, 100.0)
         trust = _clamp(before.trust + delta.trust_delta, 0.0, 100.0)
         score = self.composite(affinity, trust)
         tier = self.tier_of(score, self._boundaries)
+        last_scored = scored_at if refresh else before.last_scored_at
         self._profiles.apply_relation_delta(
-            user_id, affinity, trust, score, tier, scored_at
+            user_id, affinity, trust, score, tier, scored_at, last_scored_at=last_scored
         )
         return RelationState(
             user_id=user_id,
@@ -198,7 +204,7 @@ class RelationEngine:
             trust=trust,
             score=score,
             tier=tier,
-            last_scored_at=scored_at,
+            last_scored_at=last_scored,
             last_delta_at=scored_at,
         )
 
@@ -215,8 +221,13 @@ class RelationScorer:
 
     def _try_reserve(self, user_id: str, now: float) -> bool:
         last = float(self._engine._profiles.get_relation(user_id).get("last_scored_at", 0.0))
+        # 过期的占位顺手清掉：用户来来去去，占位表不能只增不减
+        cooldown = self._config.scoring_cooldown_seconds
+        self._reserved = {
+            key: stamp for key, stamp in self._reserved.items() if now - stamp < cooldown
+        }
         last = max(last, self._reserved.get(user_id, 0.0))
-        if last > 0 and now - last < self._config.scoring_cooldown_seconds:
+        if last > 0 and now - last < cooldown:
             return False
         self._reserved[user_id] = now
         return True

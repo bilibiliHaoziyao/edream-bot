@@ -345,3 +345,19 @@ def test_dump_config_toml_roundtrip(tmp_path):
     restored_file = tmp_path / "edream.toml"
     restored_file.write_text(dumped, encoding="utf-8")
     assert AppConfig.load(restored_file).persona.name == config.persona.name
+
+
+def test_groups_hot_reload_keeps_values():
+    """群会话配置热更后运行时必须是新值：之前会被重置成默认值，与落盘内容不一致。"""
+    config = AppConfig()
+    result = config.apply_runtime_patch(
+        {"conversation": {"groups": {"123": {"isolated": False, "context_window": 7}}}}
+    )
+
+    group = config.conversation.groups["123"]
+    assert group.isolated is False
+    assert group.context_window == 7
+    assert result.saved_config["conversation"]["groups"]["123"] == {
+        "isolated": False,
+        "context_window": 7,
+    }

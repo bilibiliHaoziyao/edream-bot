@@ -120,7 +120,10 @@ def _read_schemas() -> list[dict[str, Any]]:
             {
                 "path": _PATH,
                 "sheet": {"type": "string", "description": "工作表名，留空读第一张"},
-                "max_rows": {"type": "integer", "description": "最多返回多少行，默认 200"},
+                "max_rows": {
+                    "type": "integer",
+                    "description": f"最多返回多少行，默认 200（上限 {documents.MAX_XLSX_ROWS}）",
+                },
             },
             ["path"],
         ),
@@ -129,7 +132,10 @@ def _read_schemas() -> list[dict[str, Any]]:
             "读取 PDF 文档的文字内容。",
             {
                 "path": _PATH,
-                "max_pages": {"type": "integer", "description": "最多读取多少页，默认 20"},
+                "max_pages": {
+                    "type": "integer",
+                    "description": f"最多读取多少页，默认 20（上限 {documents.MAX_PDF_PAGES}）",
+                },
             },
             ["path"],
         ),
@@ -186,14 +192,15 @@ class AgentToolset:
         if name == "doc_read_docx":
             return documents.read_docx(self._workspace.read_bytes(path)) or "（文档为空）"
         if name == "doc_read_xlsx":
+            # 行数 / 页数原样交给 documents：非数字、超范围都由它收进合法区间
             return documents.read_xlsx(
                 self._workspace.read_bytes(path),
                 str(args.get("sheet") or ""),
-                int(args.get("max_rows") or 200),
+                args.get("max_rows") or 200,
             )
         if name == "doc_read_pdf":
             return documents.read_pdf(
-                self._workspace.read_bytes(path), int(args.get("max_pages") or 20)
+                self._workspace.read_bytes(path), args.get("max_pages") or 20
             )
         if name not in _WRITE_TOOL_NAMES:
             return f"错误：未知工具 {name}"

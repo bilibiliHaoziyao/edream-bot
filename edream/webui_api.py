@@ -14,10 +14,12 @@ import copy
 import dataclasses
 import json
 import logging
+import asyncio
 import os
 import re
 import secrets
 import time
+import tomllib
 from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
@@ -37,7 +39,8 @@ from edream.config import (
     ProviderConfig,
     dump_config_toml,
 )
-from edream.config.presets import apply_preset, preset_status
+from edream.config.presets import PRESET_KEYS, apply_preset, preset_status
+from edream.config.loader import LEGACY_PROVIDER_ID
 from edream.core.agent import AgentCore
 from edream.core.conversation import build_session_key
 from edream.core.relation import ScoreDelta
@@ -107,17 +110,23 @@ def resolve_config_path(config_path: str | Path | None) -> Path:
 def save_config_file(saved_config: dict[str, Any], path: Path) -> bool:
     """把合并补丁后的完整配置落盘为 TOML；失败只记日志不中断请求。
 
+    临时文件 → 回读校验（必须能被 tomllib 解析）→ 权限收紧到 0600 → 原子替换：
+    写到一半崩溃或磁盘满时不能留下半截配置（服务下次启动会直接拒绝加载）。
     配置文件里有 API Key / Cookie / 令牌，写完收紧到 0600（本机其它用户读不到）。
     """
+    temp = path.with_name(f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(dump_config_toml(saved_config), encoding="utf-8")
+        temp.write_text(dump_config_toml(saved_config), encoding="utf-8")
+        tomllib.loads(temp.read_text(encoding="utf-8"))
         try:
-            os.chmod(path, 0o600)
+            os.chmod(temp, 0o600)
         except OSError:
             logging.getLogger("edream.webui").warning("配置权限收紧失败: %s", path)
+        os.replace(temp, path)
         return True
     except Exception:  # noqa: BLE001 — 落盘失败（含 TOML 渲染失败）不能把请求打成 500
+        temp.unlink(missing_ok=True)
         logging.getLogger("edream.webui").warning("配置落盘失败: %s", path, exc_info=True)
         return False
 
@@ -468,8 +477,10 @@ def _token_dependency(config: AppConfig):
             return
         supplied = request.headers.get("authorization", "")
         bearer = supplied[7:] if supplied.startswith("Bearer ") else ""
-        if secrets.compare_digest(bearer, token) or secrets.compare_digest(
-            request.headers.get("x-api-token", ""), token
+        # 按字节比：非 ASCII 的请求头会让 str 版的 compare_digest 抛 TypeError（500）
+        expected = token.encode("utf-8")
+        if secrets.compare_digest(bearer.encode("utf-8"), expected) or secrets.compare_digest(
+            request.headers.get("x-api-token", "").encode("utf-8"), expected
         ):
             return
         raise HTTPException(status_code=401, detail="未授权：缺少或错误的访问 token")
@@ -493,17 +504,18 @@ def create_webui_app(
     config_path: str | Path | None = None,
     plugin_manager: Any | None = None,
     adapter_supervisor: Any | None = None,
-    llm_router: Any | None = None,
 ) -> FastAPI:
     """构建 WebUI API 应用。
 
     adapters 为活列表（配置热更后原地增删，状态读它）；adapter_supervisor 用来对
-    「平台接入」页的增删改做即时对账，llm_router 用来热切换模型服务（都只在服务模式有）。
+    「平台接入」页的增删改做即时对账（只在服务模式有）。
     """
     plugins = list(plugins or [])
     # 保留调用方给的列表引用：平台接入热更后原地增删，拷贝会让状态页永远显示未连接
     live_adapters = adapters if adapters is not None else []
     registry = adapter_supervisor.registry if adapter_supervisor is not None else default_registry()
+    # 所有写配置的端点共用一把锁：读列表 → 校验 → 落盘之间有 await，并发请求会互相覆盖
+    config_lock = asyncio.Lock()
     started = time.monotonic()
     app = FastAPI(title="EDream WebUI API", docs_url=None, redoc_url=None, openapi_url=None)
     auth = _token_dependency(config)
@@ -641,26 +653,29 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail=f"请求体不是合法 JSON: {exc}")
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="配置必须是 JSON 对象")
-        patch = _restore_masked(body, dataclasses.asdict(config), registry)
-        _validate_instances(patch.get("adapters"), registry)
-        current_mode = config.preset.mode
-        requested_mode: str | None = None
-        preset_section = patch.get("preset")
-        if isinstance(preset_section, dict):
-            candidate = preset_section.get("mode")
-            if isinstance(candidate, str) and candidate != current_mode:
-                requested_mode = candidate
-        try:
-            result = config.apply_runtime_patch(patch)
-            preset_changed: list[str] = []
-            if requested_mode is not None:
-                # 改预设等于切换预设：该模式的共管字段一并覆盖，优先于本次请求里的手改值
-                result, preset_changed = apply_preset(config, requested_mode)
-        except (ValueError, TypeError, AttributeError) as exc:
-            raise HTTPException(status_code=400, detail=f"配置校验失败: {exc}")
-        if result.reloaded:
-            agent.sync_runtime_config(result.reloaded)
-        saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        async with config_lock:
+            patch = _restore_masked(body, dataclasses.asdict(config), registry)
+            _validate_instances(patch.get("adapters"), registry)
+            current_mode = config.preset.mode
+            requested_mode: str | None = None
+            preset_section = patch.get("preset")
+            if isinstance(preset_section, dict):
+                candidate = preset_section.get("mode")
+                if isinstance(candidate, str) and candidate != current_mode:
+                    if candidate not in PRESET_KEYS:
+                        raise HTTPException(status_code=400, detail=f"未知预设 {candidate!r}")
+                    requested_mode = candidate
+            try:
+                result = config.apply_runtime_patch(patch)
+                preset_changed: list[str] = []
+                if requested_mode is not None:
+                    # 改预设等于切换预设：该模式的共管字段一并覆盖，优先于本次请求里的手改值
+                    result, preset_changed = apply_preset(config, requested_mode)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise HTTPException(status_code=400, detail=f"配置校验失败: {exc}")
+            if result.reloaded:
+                agent.sync_runtime_config(result.reloaded)
+            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
         response: dict[str, Any] = {
             "saved": saved,
             "reloaded": result.reloaded,
@@ -678,13 +693,14 @@ def create_webui_app(
     @app.post("/api/presets", dependencies=[Depends(auth)])
     async def presets_apply(body: PresetIn) -> dict[str, Any]:
         """切换预设：覆盖该模式的全部共管字段并落盘。"""
-        try:
-            result, changed = apply_preset(config, body.mode)
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=400, detail=f"预设切换失败: {exc}")
-        if result.reloaded:
-            agent.sync_runtime_config(result.reloaded)
-        saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        async with config_lock:
+            try:
+                result, changed = apply_preset(config, body.mode)
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(status_code=400, detail=f"预设切换失败: {exc}")
+            if result.reloaded:
+                agent.sync_runtime_config(result.reloaded)
+            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
         return {
             "mode": body.mode,
             "saved": saved,
@@ -706,11 +722,12 @@ def create_webui_app(
     async def admins_put(body: AdminsIn) -> dict[str, Any]:
         """整体替换管理员名单：校验 -> 热更 -> 落盘。"""
         users = _normalize_admin_ids(body.users)
-        try:
-            result = config.apply_runtime_patch({"admin": {"users": users}})
-        except (ValueError, TypeError, AttributeError) as exc:
-            raise HTTPException(status_code=400, detail=f"管理员名单校验失败: {exc}")
-        saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        async with config_lock:
+            try:
+                result = config.apply_runtime_patch({"admin": {"users": users}})
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise HTTPException(status_code=400, detail=f"管理员名单校验失败: {exc}")
+            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
         return {"users": list(config.admin.users), "saved": saved}
 
     # ---------- 平台接入（0.4.6）：添加式实例，增删改即时生效 ----------
@@ -778,8 +795,9 @@ def create_webui_app(
             enabled=body.enabled,
             config=cleaned,
         )
-        saved = _save_instances([*config.adapters.instances, instance])
-        await supervisor.apply()
+        async with config_lock:
+            saved = _save_instances([*config.adapters.instances, instance])
+            await supervisor.apply()
         return {"saved": saved, "instance": _instance_view(supervisor, instance_id)}
 
     @app.put("/api/adapters/{instance_id}", dependencies=[Depends(auth)])
@@ -807,10 +825,11 @@ def create_webui_app(
             enabled=body.enabled,
             config=cleaned,
         )
-        saved = _save_instances(
-            [updated if item.id == instance_id else item for item in config.adapters.instances]
-        )
-        await supervisor.apply()
+        async with config_lock:
+            saved = _save_instances(
+                [updated if item.id == instance_id else item for item in config.adapters.instances]
+            )
+            await supervisor.apply()
         return {"saved": saved, "instance": _instance_view(supervisor, instance_id)}
 
     @app.delete("/api/adapters/{instance_id}", dependencies=[Depends(auth)])
@@ -818,10 +837,11 @@ def create_webui_app(
         supervisor = _supervisor()
         if config.adapters.find(instance_id) is None:
             raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
-        saved = _save_instances(
-            [item for item in config.adapters.instances if item.id != instance_id]
-        )
-        await supervisor.apply()
+        async with config_lock:
+            saved = _save_instances(
+                [item for item in config.adapters.instances if item.id != instance_id]
+            )
+            await supervisor.apply()
         return {"status": "ok", "saved": saved}
 
     @app.post("/api/adapters/{instance_id}/restart", dependencies=[Depends(auth)])
@@ -869,6 +889,8 @@ def create_webui_app(
 
     async def _check_provider(provider: ProviderConfig) -> None:
         """校验服务配置并试构建一次；只为校验而建的连接立刻关掉。"""
+        if provider.type == "openai_compat" and not provider.model.strip():
+            raise HTTPException(status_code=400, detail="模型服务配置不合法: OpenAI 兼容服务必须填写模型名称")
         try:
             provider.validate()
             built = build_provider(config.llm, provider)
@@ -878,6 +900,22 @@ def create_webui_app(
             await built.close()
         except Exception:  # noqa: BLE001 — 关闭校验用的连接失败不影响结果
             logging.getLogger("edream.webui").warning("关闭校验用的模型服务连接失败", exc_info=True)
+
+    async def _reload_llm() -> str:
+        """热切换到当前服务；失败时配置已落盘，返回一句警告给界面（路由器保持原服务不动）。"""
+        try:
+            await agent.reload_llm()
+        except Exception as exc:  # noqa: BLE001 — 配置已保存，不能把请求打成 500
+            logging.getLogger("edream.webui").warning("模型服务热切换失败", exc_info=True)
+            return f"模型服务已保存，但切换失败：{exc}"
+        return ""
+
+    @staticmethod
+    def _probe_base_url(raw: str) -> str:
+        url = raw.strip()
+        if not url.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="接口地址必须以 http:// 或 https:// 开头")
+        return url
 
     def _resolve_form(
         body: ProviderIn, existing: ProviderConfig | None = None
@@ -894,6 +932,29 @@ def create_webui_app(
         return body.type or fallback, body.base_url.strip(), dict(body.headers)
 
     def _save_providers(providers: list[ProviderConfig], active: str) -> bool:
+        ids = {item.id for item in providers}
+        if (
+            not config.llm.providers
+            and providers
+            and config.llm.provider != "mock"
+            and LEGACY_PROVIDER_ID not in ids
+        ):
+            # 第一次写服务列表：旧 [llm] 里的接口地址与密钥先迁成一个条目。
+            # 不迁的话，新服务一成为当前服务，旧字段就被它覆盖，整份写盘后旧密钥找不回来。
+            providers = [
+                ProviderConfig(
+                    id=LEGACY_PROVIDER_ID,
+                    type=config.llm.provider,
+                    name="旧配置",
+                    base_url=config.llm.base_url,
+                    api_key=config.llm.api_key,
+                    model=config.llm.model,
+                ),
+                *providers,
+            ]
+            ids.add(LEGACY_PROVIDER_ID)
+        if not active or active not in ids:
+            active = LEGACY_PROVIDER_ID if LEGACY_PROVIDER_ID in ids else providers[0].id
         patch = {
             "llm": {
                 "providers": [dataclasses.asdict(item) for item in providers],
@@ -921,12 +982,9 @@ def create_webui_app(
     @app.post("/api/providers/probe", dependencies=[Depends(auth)])
     async def providers_probe(body: ProviderProbeIn) -> dict[str, Any]:
         """按表单里填的地址与密钥拉取模型列表（不必先保存）。"""
-        if not body.base_url.strip():
-            raise HTTPException(status_code=400, detail="请先填写接口地址")
+        base_url = _probe_base_url(body.base_url)
         try:
-            models = await fetch_models(
-                body.base_url.strip(), _probe_key(body), headers=body.headers
-            )
+            models = await fetch_models(base_url, _probe_key(body), headers=body.headers)
         except ProbeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"models": models}
@@ -934,10 +992,11 @@ def create_webui_app(
     @app.post("/api/providers/test", dependencies=[Depends(auth)])
     async def providers_test(body: ProviderTestIn) -> dict[str, Any]:
         """发一条最小聊天请求验证「真的能用」；连通与否都返回 200，看 ok 字段。"""
-        if not body.base_url.strip() or not body.model.strip():
+        base_url = _probe_base_url(body.base_url)
+        if not body.model.strip():
             raise HTTPException(status_code=400, detail="接口地址与模型名都要填")
         result = await test_chat(
-            body.base_url.strip(), _probe_key(body), body.model.strip(), headers=body.headers
+            base_url, _probe_key(body), body.model.strip(), headers=body.headers
         )
         return dataclasses.asdict(result)
 
@@ -947,28 +1006,30 @@ def create_webui_app(
         for key in _secret_header_keys(headers):
             if headers[key] == SECRET_MASK:
                 headers.pop(key)  # 新服务没有原值可保留：掩码当作用户没填
-        taken = {item.id for item in config.llm.providers}
-        base_id = body.id.strip() or body.preset.strip() or ("mock" if provider_type == "mock" else "llm")
-        provider_id = base_id if base_id not in taken else ""
-        if not provider_id:
-            raise HTTPException(status_code=400, detail=f"模型服务 id {base_id} 已存在")
-        provider = ProviderConfig(
-            id=provider_id,
-            type=provider_type,
-            name=body.name.strip() or provider_id,
-            base_url=base_url,
-            api_key=body.api_key,
-            model=body.model.strip(),
-            models=[item.strip() for item in body.models if item.strip()],
-            headers=headers,
-        )
-        await _check_provider(provider)
-        providers = [*config.llm.providers, provider]
-        active = provider.id if body.activate else (config.llm.active or providers[0].id)
-        saved = _save_providers(providers, active)
-        if config.llm.active == provider.id:
-            await agent.reload_llm()
-        return {"saved": saved, **_providers_payload()}
+        async with config_lock:
+            taken = {item.id for item in config.llm.providers}
+            base_id = body.id.strip() or body.preset.strip() or ("mock" if provider_type == "mock" else "llm")
+            provider_id = base_id if base_id not in taken else ""
+            if not provider_id:
+                raise HTTPException(status_code=400, detail=f"模型服务 id {base_id} 已存在")
+            provider = ProviderConfig(
+                id=provider_id,
+                type=provider_type,
+                name=body.name.strip() or provider_id,
+                base_url=base_url,
+                # 新服务没有原值可保留：掩码当作用户没填，不能把 "********" 当密钥存下
+                api_key="" if body.api_key == SECRET_MASK else body.api_key,
+                model=body.model.strip(),
+                models=[item.strip() for item in body.models if item.strip()],
+                headers=headers,
+            )
+            await _check_provider(provider)
+            providers = [*config.llm.providers, provider]
+            # 不勾「立即使用」时保持原当前服务；还没有服务列表时由 _save_providers 决定
+            # （旧配置有凭据就先把旧配置留作当前服务）
+            saved = _save_providers(providers, provider.id if body.activate else config.llm.active)
+            warning = await _reload_llm() if config.llm.active == provider.id else ""
+        return {"saved": saved, **({"warning": warning} if warning else {}), **_providers_payload()}
 
     @app.put("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def providers_update(provider_id: str, body: ProviderIn) -> dict[str, Any]:
@@ -990,13 +1051,13 @@ def create_webui_app(
             models=[item.strip() for item in body.models if item.strip()] or list(existing.models),
             headers=headers,
         )
-        await _check_provider(updated)
-        providers = [updated if item.id == provider_id else item for item in config.llm.providers]
-        active = provider_id if body.activate else config.llm.active
-        saved = _save_providers(providers, active)
-        if config.llm.active == provider_id:
-            await agent.reload_llm()
-        return {"saved": saved, **_providers_payload()}
+        async with config_lock:
+            await _check_provider(updated)
+            providers = [updated if item.id == provider_id else item for item in config.llm.providers]
+            active = provider_id if body.activate else config.llm.active
+            saved = _save_providers(providers, active)
+            warning = await _reload_llm() if config.llm.active == provider_id else ""
+        return {"saved": saved, **({"warning": warning} if warning else {}), **_providers_payload()}
 
     @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def providers_delete(provider_id: str) -> dict[str, Any]:
@@ -1006,10 +1067,11 @@ def create_webui_app(
             raise HTTPException(
                 status_code=400, detail="当前正在使用的模型服务不能删除，请先切换到其它服务"
             )
-        saved = _save_providers(
-            [item for item in config.llm.providers if item.id != provider_id],
-            config.llm.active,
-        )
+        async with config_lock:
+            saved = _save_providers(
+                [item for item in config.llm.providers if item.id != provider_id],
+                config.llm.active,
+            )
         return {"saved": saved, **_providers_payload()}
 
     @app.post("/api/providers/active", dependencies=[Depends(auth)])
@@ -1018,10 +1080,11 @@ def create_webui_app(
         provider = next((item for item in config.llm.providers if item.id == body.id), None)
         if provider is None:
             raise HTTPException(status_code=404, detail=f"模型服务 {body.id} 不存在")
-        await _check_provider(provider)
-        saved = _save_providers(list(config.llm.providers), provider.id)
-        await agent.reload_llm()
-        return {"saved": saved, **_providers_payload()}
+        async with config_lock:
+            await _check_provider(provider)
+            saved = _save_providers(list(config.llm.providers), provider.id)
+            warning = await _reload_llm()
+        return {"saved": saved, **({"warning": warning} if warning else {}), **_providers_payload()}
 
     @app.get("/api/logs", dependencies=[Depends(auth)])
     async def logs(tail: int = Query(200, ge=1, le=_LOG_BUFFER_SIZE)) -> list[dict[str, Any]]:
@@ -1169,6 +1232,16 @@ def create_webui_app(
             messages = [text for text in decision.messages() if text and text.strip()]
         return {"reply": "\n".join(messages), "messages": messages}
 
+    def _live_plugins() -> list[Any]:
+        """当前在跑的插件实例。
+
+        启动时传进来的列表只是快照：插件被重载 / 禁用后记录里的实例已经换掉，
+        继续用快照会调到一个已经关掉的旧实例（feed_video 的 httpx 客户端都已关闭）。
+        """
+        if plugin_manager is not None:
+            return list(plugin_manager.legacy_plugins())
+        return list(plugins)
+
     @app.get("/api/plugins", dependencies=[Depends(auth)])
     async def plugins_list() -> list[dict[str, Any]]:
         return [
@@ -1177,14 +1250,14 @@ def create_webui_app(
                 "enabled": bool(getattr(p, "enabled", True)),
                 "description": str(getattr(p, "description", "")),
             }
-            for p in plugins
+            for p in _live_plugins()
         ]
 
     @app.post("/api/plugins/feed_video/trigger", dependencies=[Depends(auth)])
     async def feed_trigger(body: FeedTriggerIn) -> dict[str, Any]:
         if not body.user_id.strip():
             raise HTTPException(status_code=400, detail="user_id 不能为空")
-        plugin = next((p for p in plugins if getattr(p, "name", "") == "feed_video"), None)
+        plugin = next((p for p in _live_plugins() if getattr(p, "name", "") == "feed_video"), None)
         if plugin is None:
             raise HTTPException(status_code=404, detail="插件 feed_video 未启用")
         pushed = await plugin.feed(body.user_id, force=True)  # type: ignore[attr-defined]
@@ -1237,25 +1310,26 @@ def create_webui_app(
             if body.url.strip():
                 url = body.url.strip()
                 cached = _take_preview(body.install_token) if body.install_token else None
-                if not body.confirm:
-                    if cached is not None:
-                        data, filename = cached
-                        manifest = manager.inspect_bytes(filename, data)
-                    else:
-                        manifest, data, filename = await manager.inspect_url(url)
+                if cached is None:
+                    # 没有有效预览令牌（过期 / 被挤出缓存 / 根本没预览过）：一律重新预览。
+                    # 「确认安装」必须针对用户看到的那份权限声明，不能拿远端现在给的东西直接装。
+                    manifest, data, filename = await manager.inspect_url(url)
                     return {
                         "status": "confirm_required",
                         "manifest": manifest,
                         "install_token": _cache_preview(data, filename),
                     }
-                if cached is not None:
-                    data, filename = cached
-                    plugin = await manager.install_bytes(
-                        filename, data, source_url=url
-                    )
-                else:
-                    plugin = await manager.install_url(url)
-                return {"status": "installed", "plugin": plugin}
+                data, filename = cached
+                if not body.confirm:
+                    return {
+                        "status": "confirm_required",
+                        "manifest": manager.inspect_bytes(filename, data),
+                        "install_token": _cache_preview(data, filename),
+                    }
+                return {
+                    "status": "installed",
+                    "plugin": await manager.install_bytes(filename, data, source_url=url),
+                }
             filename, data = _decode_upload(body)
             if not body.confirm:
                 return {

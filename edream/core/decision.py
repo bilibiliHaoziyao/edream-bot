@@ -266,6 +266,11 @@ class DecisionEngine:
                     tools.append(SEND_MESSAGE_TOOL)
                     use_tools = True
                     segments_enabled = True
+            if use_tools and self._shared_multi_speaker(inp):
+                # 工具按发言者身份执行；共享群里同一批有多人开口时，模型这次调工具算谁的
+                # 说不清（后发言者可以借首发言者的身份），本轮干脆不提供工具
+                logger.info("共享群会话本轮有多人发言，不提供工具")
+                use_tools = False
             if use_tools:
                 reply, segments = await self._call_with_tools(
                     messages, tools, inp.events[0], segments_enabled=segments_enabled
@@ -273,7 +278,8 @@ class DecisionEngine:
             else:
                 reply, segments = await self._llm.chat(messages), ()
         except Exception as exc:  # noqa: BLE001 — 决策失败静默降级，心跳不中断
-            return Decision(action="silence", reason=f"LLM 调用失败: {exc}")
+            # 异常原文可能带接口地址、路径之类，不进 reason
+            return Decision(action="silence", reason=f"LLM 调用失败: {type(exc).__name__}")
         if not reply.strip():
             return Decision(action="silence", reason="模型返回空回复")
         return Decision(
@@ -281,6 +287,16 @@ class DecisionEngine:
             reply=reply,
             segments=segments,
             reason=f"响应 {len(inp.events)} 条新消息",
+        )
+
+    @staticmethod
+    def _shared_multi_speaker(inp: SessionDecisionInput) -> bool:
+        """共享群会话（group:<群号>）里本批是否有多个人发言。"""
+        key = inp.session_key
+        return (
+            key.startswith("group:")
+            and len(key.split(":")) == 2
+            and len({event.user_id for event in inp.events}) > 1
         )
 
     def _take_segments(self, calls: tuple[ToolCall, ...]) -> tuple[str, ...]:

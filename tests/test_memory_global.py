@@ -71,3 +71,31 @@ async def test_metadata_boundary_validation(tmp_path):
     hits = await store.search("旧记忆", "u1")
     assert hits[0].metadata["schema_version"] == 0
     assert hits[0].sender_name == ""
+
+
+async def test_group_recall_excludes_private_memories(tmp_path):
+    """群会话只认本群产生的记忆：私聊里说的话不能被带进群聊回复（群友都看得见）。"""
+    from edream.config import AppConfig, MemoryConfig
+    from edream.core import AgentCore
+    from edream.llm import MockProvider
+
+    store = LongTermMemory(tmp_path / "mem.db")
+    await store.add("我的银行卡密码是 888888", user_id="u1", metadata=_metadata("u1", "小寒"))
+    await store.add(
+        "我在群里说过喜欢天文", user_id="u1", metadata=_metadata("u1", "小寒", group_id="G1")
+    )
+    await store.add(
+        "我在别的群说过喜欢地理", user_id="u2", metadata=_metadata("u2", "小明", group_id="G2")
+    )
+    agent = AgentCore(
+        config=AppConfig(memory=MemoryConfig(db_path=str(tmp_path / "mem.db"))),
+        llm=MockProvider(),
+        memory=store,
+    )
+
+    group_events = [MessageEvent("qq", "u1", "密码是多少", group_id="G1", chat_type="group")]
+    hits = await agent._recall_grouped(group_events, "group:G1")
+    assert [hit.text for hit in hits] == ["我在群里说过喜欢天文"]
+
+    private_hits = await agent._recall_grouped([MessageEvent("qq", "u1", "密码是多少")], "private:u1")
+    assert any("888888" in hit.text for hit in private_hits)

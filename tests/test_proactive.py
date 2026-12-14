@@ -172,3 +172,103 @@ def test_acquire_release_and_official_group_guard(tmp_path):
         agent.deliver_proactive("qq_official", "u1", "群消息", chat_type="group", group_id="555")
     )
     assert ok is False  # allow_official_group_push 默认 False
+
+
+async def test_official_group_guard_uses_platform_type_not_instance_id(tmp_path):
+    """第二个官方实例的 id 是 qq_official-2：守卫认平台类型，不能认实例 id。"""
+    agent, _ = _make_agent(tmp_path)
+
+    class OfficialLike:
+        platform_type = "qq_official"
+
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def _handle_reply(self, event, reply):
+            self.sent.append(reply)
+
+    official = OfficialLike()
+    agent.register_reply_handler("qq_official-2", official._handle_reply)
+
+    assert (
+        await agent.deliver_proactive(
+            "qq_official-2", "u1", "群消息", chat_type="group", group_id="555"
+        )
+        is False
+    )
+    assert official.sent == []
+
+    agent._config.proactive.allow_official_group_push = True
+    assert (
+        await agent.deliver_proactive(
+            "qq_official-2", "u1", "群消息", chat_type="group", group_id="555", bypass_gap=True
+        )
+        is True
+    )
+    assert official.sent == ["群消息"]
+
+
+async def test_bypass_gap_allows_consecutive_plugin_pushes(tmp_path):
+    """插件 / 投喂明确要发的消息不受最小间隔限制；主动引擎自己照常受限。"""
+    agent, _ = _make_agent(tmp_path)
+    sent: list[str] = []
+
+    async def handler(event, reply):
+        sent.append(reply)
+
+    agent.register_reply_handler("qq", handler)
+    key = "private:u1"
+    assert await agent.deliver_proactive("qq", "u1", "第一条", session_key=key, bypass_gap=True)
+    assert await agent.deliver_proactive("qq", "u1", "第二条", session_key=key, bypass_gap=True)
+    assert sent == ["第一条", "第二条"]
+    assert await agent.deliver_proactive("qq", "u1", "第三条", session_key=key) is False
+
+
+async def test_proactive_compose_excludes_private_memories(tmp_path):
+    """群里的主动消息同样所有人可见：私聊记忆不能进生成上下文。"""
+    from edream.core.proactive import ProactiveEngine
+    from edream.core.relation import RelationEngine
+    from edream.memory.store import LongTermMemory, build_memory_metadata
+
+    class SpyLLM:
+        name = "spy"
+
+        def __init__(self) -> None:
+            self.messages: list[list[dict]] = []
+
+        async def chat(self, messages, **kwargs):
+            self.messages.append(messages)
+            return "在的"
+
+    spy = SpyLLM()
+    config = AppConfig(memory=MemoryConfig(enabled=False))
+    profiles = UserProfileStore(tmp_path / "compose.db")
+    agent = AgentCore(config=config, llm=spy, profiles=profiles)  # type: ignore[arg-type]
+    memory = LongTermMemory(tmp_path / "mem.db")
+    await memory.add(
+        "我的银行卡密码是 888888",
+        user_id="u1",
+        metadata=build_memory_metadata(MessageEvent("qq", "u1", "x"), "user_message"),
+    )
+    await memory.add(
+        "群里聊过喜欢天文",
+        user_id="u1",
+        metadata=build_memory_metadata(
+            MessageEvent("qq", "u1", "x", group_id="G1", chat_type="group"), "user_message"
+        ),
+    )
+    engine = ProactiveEngine(
+        config.proactive,
+        agent,
+        RelationEngine(config.relation, profiles, config.proactive.tiers),
+        memory,
+    )
+
+    assert await engine._compose(ProactiveSession("group:G1", "qq", "group", "G1", "u1")) == "在的"
+    group_prompt = "\n".join(str(m["content"]) for m in spy.messages[-1])
+    assert "888888" not in group_prompt
+    assert "天文" in group_prompt
+
+    spy.messages.clear()
+    await engine._compose(ProactiveSession("private:u1", "qq", "private", "", "u1"))
+    assert "888888" in "\n".join(str(m["content"]) for m in spy.messages[-1])

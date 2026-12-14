@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -218,11 +219,18 @@ def apply_preset(config: Any, mode: str) -> tuple[RuntimeApplyResult, list[str]]
     但面板读到的配置与落盘内容必须一致，否则切完预设会看到一堆「已自定义」。
     """
     preset = get_preset(mode)
-    before = {path: get_path(config, path) for path in preset.fields}
-    result = config.apply_runtime_patch(_to_patch({**preset.fields, "preset.mode": mode}))
+    fields = dict(preset.fields)
+    # 自定义的 familiar 门槛可能高于预设的主动门槛：抬到门槛之上，否则整份配置校验不过去
+    familiar = float(config.relation.tier_boundaries["familiar"])
+    fields["proactive.min_score_to_activate"] = max(
+        float(fields["proactive.min_score_to_activate"]), familiar
+    )
+    # 深拷贝：dict 字段（如 proactive.tiers）热更时原地更新，存引用会拿同一对象自比，漏报变化
+    before = {path: copy.deepcopy(get_path(config, path)) for path in preset.fields}
+    result = config.apply_runtime_patch(_to_patch({**fields, "preset.mode": mode}))
     for path in result.restart_required:
-        if path in preset.fields:
-            _set_path(config, path, preset.fields[path])
+        if path in fields:
+            _set_path(config, path, fields[path])
     changed = [path for path, old in before.items() if get_path(config, path) != old]
     return result, changed
 

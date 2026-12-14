@@ -193,6 +193,20 @@ class BaseAdapter(ABC):
         """把出站回复处理器挂到 AgentCore（幂等）。"""
         self._agent.register_reply_handler(self.platform, self._handle_reply)
 
+    def unregister(self) -> None:
+        """摘掉出站通道；只有当前通道确实是自己挂的才摘。
+
+        同一个路由键可能已经被重建的新实例接管（启动被取消留下的孤儿、被踢下线的旧
+        连接）：不校验就按平台键摘，会把新实例的通道摘掉，回复全部静默丢弃。
+        """
+        self._agent.unregister_reply_handler(self.platform, only_if=self._handle_reply)
+
+    def _report_failure(self, reason: str) -> None:
+        """运行中掉线（端口没监听上、被踢、触发风控）：请托管器停掉实例并记错误。"""
+        report = getattr(self._agent, "report_adapter_failure", None)
+        if callable(report):
+            report(self.platform, reason)
+
     @property
     def running(self) -> bool:
         """接入是否处于运行状态（WebUI 状态展示用）。"""

@@ -53,7 +53,8 @@ def verify_signature(client_secret: str, raw_body: str, signature: str) -> bool:
     if not client_secret or not signature:
         return False
     expected = hashlib.sha1((client_secret + raw_body).encode("utf-8")).hexdigest()
-    return secrets.compare_digest(expected, signature.strip().lower())
+    # 两边都按字节比：非 ASCII 的请求头会让 str 版的 compare_digest 抛 TypeError（500）
+    return secrets.compare_digest(expected.encode("ascii"), signature.strip().lower().encode("utf-8"))
 
 
 def parse_inbound(payload: dict[str, Any], open_id: str) -> ParsedInbound | None:
@@ -214,6 +215,8 @@ class DouyinAdapter(BaseAdapter):
 
     def _mark_down(self) -> None:
         self._running = False
+        self.unregister()
+        self._report_failure(f"Webhook 端口 {self._server.address} 未能监听（可能被占用）")
 
     def build_app(self) -> FastAPI:
         """构造 Webhook 接收器（独立方法便于测试）。"""

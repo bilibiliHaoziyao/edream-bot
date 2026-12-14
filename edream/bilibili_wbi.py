@@ -26,6 +26,28 @@ MIXIN_KEY_ENC_TAB: tuple[int, ...] = (
 )
 
 
+def wbi_keys_from_nav(wbi_img: Any) -> tuple[str, str]:
+    """nav 接口的 ``wbi_img`` → ``(img_key, sub_key)``。
+
+    线上只返回 ``img_url`` / ``sub_url``，密钥就是 URL 里的文件名（去掉扩展名）；
+    旧文档里的 ``img_key`` / ``sub_key`` 字段作兜底。取不到时返回空串，由调用方降级。
+    """
+    if not isinstance(wbi_img, dict):
+        return "", ""
+
+    def pick(key_field: str, url_field: str) -> str:
+        direct = str(wbi_img.get(key_field) or "").strip()
+        if direct:
+            return direct
+        url = str(wbi_img.get(url_field) or "").strip()
+        if not url:
+            return ""
+        name = url.split("?", 1)[0].rsplit("/", 1)[-1]
+        return name.rsplit(".", 1)[0] if "." in name else name
+
+    return pick("img_key", "img_url"), pick("sub_key", "sub_url")
+
+
 def get_mixin_key(img_key: str, sub_key: str) -> str:
     """按官方混淆表置换 img_key+sub_key，取前 32 字符得到签名密钥。"""
     raw = img_key + sub_key

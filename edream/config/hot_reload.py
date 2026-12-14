@@ -106,10 +106,16 @@ def _apply_hot_field(config: "AppConfig", path: str, value: Any) -> None:
     for part in parents:
         obj = getattr(obj, part)
     if field_name == "groups" and isinstance(obj, ConversationConfig):
-        # 群会话配置须保持 dataclass 实例（运行时按属性读取）
+        # 群会话配置须保持 dataclass 实例（运行时按属性读取）。
+        # _diff_config 归一化时 dict 里的 dataclass 实例不会被展开，这里两种形态都要认。
         obj.groups.clear()
         obj.groups.update(
-            {gid: GroupConversationConfig(**(v if isinstance(v, dict) else {})) for gid, v in value.items()}
+            {
+                gid: GroupConversationConfig(
+                    **(dataclasses.asdict(v) if _is_dc(v) else (v if isinstance(v, dict) else {}))
+                )
+                for gid, v in value.items()
+            }
         )
         return
     if path in _LIST_DC_FIELDS and isinstance(value, list):

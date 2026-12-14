@@ -113,6 +113,8 @@ function askToken() {
 /* ---------------- 请求 ---------------- */
 
 const API_TIMEOUT_MS = 60000;
+/* 对话要走 LLM 与多轮工具调用，比普通接口慢得多：单独放宽，前端不能先放弃 */
+const CHAT_TIMEOUT_MS = 300000;
 
 function detailText(data) {
   const detail = data && data.detail;
@@ -129,16 +131,21 @@ function detailText(data) {
 }
 
 async function apiFetch(path, opts = {}) {
+  const timeoutMs = opts.timeoutMs || API_TIMEOUT_MS;
+  const fetchOpts = Object.assign({}, opts);
+  delete fetchOpts.timeoutMs;
   const request = async () => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const token = getToken();
-    const headers = Object.assign({}, opts.headers || {});
+    const headers = Object.assign({}, fetchOpts.headers || {});
     if (token) headers.Authorization = `Bearer ${token}`;
     try {
-      return await fetch(path, Object.assign({}, opts, { headers, signal: controller.signal }));
+      return await fetch(path, Object.assign({}, fetchOpts, { headers, signal: controller.signal }));
     } catch (e) {
-      if (e && e.name === 'AbortError') throw new Error('请求超时：后端在 60 秒内没有响应');
+      if (e && e.name === 'AbortError') {
+        throw new Error(`请求超时：后端在 ${Math.round(timeoutMs / 1000)} 秒内没有响应`);
+      }
       throw new Error('网络请求失败：无法连接到忆梦后端服务');
     } finally {
       clearTimeout(timer);
@@ -168,10 +175,23 @@ async function apiFetch(path, opts = {}) {
 }
 
 const getJSON = (path) => apiFetch(path);
-const sendJSON = (method, path, body) => apiFetch(path, {
+
+/* 外链只放行 http(s)：插件注册的平台类型可以把 docs_url 写成 javascript:… */
+function safeUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return '';
+  try {
+    const parsed = new URL(url, window.location.href);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? url : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+const sendJSON = (method, path, body, timeoutMs) => apiFetch(path, {
   method,
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(body || {}),
+  timeoutMs,
 });
 
 /* ---------------- Toast ---------------- */
@@ -442,6 +462,7 @@ async function renderDashboard(view) {
     bindRetry(view, load);
     throw e; /* 交给 route() 的兜底捕获；外层见已有错误态就不再覆盖 */
   }
+  if (seq !== routeSeq) return; /* 加载期间已切页：旧页面的轮询不能带到新页面上 */
   activeTimers.push(startPolling(load, 10000));
 }
 
@@ -729,7 +750,7 @@ async function renderChat(view) {
     /* 发送期间重绘 chat-box 会让回复气泡脱离文档，回复静默丢失 */
     historyBtn.disabled = true;
     try {
-      const resp = await sendJSON('POST', '/api/chat', { user_id: chatUserId, message: text });
+      const resp = await sendJSON('POST', '/api/chat', { user_id: chatUserId, message: text }, CHAT_TIMEOUT_MS);
       const parts = resp && Array.isArray(resp.messages) && resp.messages.length
         ? resp.messages
         : [resp && resp.reply != null ? resp.reply : '(后端未返回回复内容)'];
@@ -1389,6 +1410,7 @@ function adapterCardHTML(inst) {
 }
 
 function adapterTypeCardHTML(type) {
+  const docsUrl = safeUrl(type.docs_url);
   return `<article class="ba-panel plugin-card">
     <div class="plugin-top">
       ${icon('i-plugin', 'panel-icon')}
@@ -1399,7 +1421,7 @@ function adapterTypeCardHTML(type) {
     ${riskNoticeHTML(type.risk)}
     <div class="plugin-foot">
       <button class="ba-button ba-button--sm" data-adapter-add="${esc(type.type)}">添加</button>
-      ${type.docs_url ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(type.docs_url)}" target="_blank" rel="noopener noreferrer">接入文档</a>` : ''}
+      ${docsUrl ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(docsUrl)}" target="_blank" rel="noopener noreferrer">接入文档</a>` : ''}
     </div>
   </article>`;
 }
@@ -1634,6 +1656,7 @@ function providerCardHTML(provider) {
 }
 
 function providerPresetCardHTML(preset) {
+  const keyUrl = safeUrl(preset.key_url);
   return `<article class="ba-panel plugin-card">
     <div class="plugin-top">
       ${icon('i-zap', 'panel-icon')}
@@ -1644,7 +1667,7 @@ function providerPresetCardHTML(preset) {
     <p class="plugin-desc">${esc(preset.note || preset.base_url || '选这个预设后只需要填 API Key')}</p>
     <div class="plugin-foot">
       <button class="ba-button ba-button--sm" data-provider-add="${esc(preset.key)}">添加</button>
-      ${preset.key_url ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(preset.key_url)}" target="_blank" rel="noopener noreferrer">获取密钥</a>` : ''}
+      ${keyUrl ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(keyUrl)}" target="_blank" rel="noopener noreferrer">获取密钥</a>` : ''}
     </div>
   </article>`;
 }
@@ -2028,7 +2051,15 @@ async function renderPlugins(view) {
           /* install_token：确认时复用预览那份字节，避免远端在两次请求之间换包 */
           const confirmPayload = Object.assign({}, payload, { confirm: true });
           if (previewToken) confirmPayload.install_token = previewToken;
-          await sendJSON('POST', '/api/plugins/install', confirmPayload);
+          const resp = await sendJSON('POST', '/api/plugins/install', confirmPayload);
+          if (resp.status === 'confirm_required') {
+            /* 预览令牌过期 / 被挤出缓存，或远端换了包：必须让用户重新确认这份新的权限声明，
+               不能当成「已安装」 */
+            previewToken = resp.install_token || '';
+            showPreview(resp.manifest, payload);
+            toast('插件包与刚才预览的不一致，请重新确认权限后再安装', 'error');
+            return;
+          }
           toast(`已安装 ${manifest.name}`);
           await load();
         } catch (e) {

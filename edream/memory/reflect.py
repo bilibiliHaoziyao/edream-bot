@@ -41,6 +41,19 @@ _SYSTEM_PROMPT = (
 _ALLOWED_PROFILE_KEYS = {"nickname", "preferences", "relation"}
 # 蒸馏输入里单条记忆的字符上限
 _MAX_MEMORY_LINE_CHARS = 500
+# 人格建议：限长并拒掉明显的「改写指令」类内容（它会进 system prompt 并持久化）
+_MAX_PERSONA_SUGGESTION_CHARS = 200
+_INJECTION_MARKERS = (
+    "ignore previous",
+    "ignore all",
+    "disregard",
+    "system prompt",
+    "忽略之前",
+    "忽略以上",
+    "忽略上面",
+    "系统提示词",
+    "系统指令",
+)
 
 
 @dataclass(frozen=True)
@@ -77,6 +90,22 @@ def sanitize_profile_patch(patch: object) -> dict:
         elif isinstance(value, str) and value.strip():
             clean[key] = value.strip()
     return clean
+
+
+def _sanitize_persona_suggestion(value: object) -> str:
+    """反思产出的人格建议要进 system prompt 并落库，先过一遍：压成一行、限长、拒掉
+    明显的指令注入。聊天内容能被 LLM 蒸馏成建议，不设防等于给所有人留了持久化后门。
+    """
+    if not isinstance(value, str):
+        return ""
+    note = " ".join(value.split())
+    if not note or _EVOLUTION_HEADER in note:
+        return ""
+    lowered = note.lower()
+    if any(marker in lowered for marker in _INJECTION_MARKERS):
+        logger.warning("反思任务丢弃了疑似指令注入的人格建议")
+        return ""
+    return note[:_MAX_PERSONA_SUGGESTION_CHARS]
 
 
 def build_next_persona_prompt(current: str | None, suggestion: str) -> str:
@@ -159,27 +188,39 @@ class ReflectionTask:
             return ReflectionResult()
 
         applied: dict[str, dict] = {}
-        for user_id, patch in (data.get("profile_updates") or {}).items():
+        # 只给本次近期记忆里出现过的用户写画像：LLM 输出里的其它 user_id（别人的、
+        # 编造的）一律丢弃，否则一句聊天内容就能改写任意用户的画像
+        allowed = {hit.user_id for hit in recent if hit.user_id}
+        raw_updates = data.get("profile_updates")
+        skipped = 0
+        for user_id, patch in (raw_updates if isinstance(raw_updates, dict) else {}).items():
+            if not isinstance(user_id, str) or user_id not in allowed:
+                skipped += 1
+                continue
             clean = sanitize_profile_patch(patch)
-            if not user_id or not clean:
+            if not clean:
                 continue
             try:
                 applied[user_id] = self._profiles.update(user_id, clean)
             except Exception:  # noqa: BLE001 — 单个用户画像更新失败不影响其余
-                logger.exception("反思任务更新用户画像失败: %s", user_id)
+                logger.exception("反思任务更新用户画像失败")
+        if skipped:
+            logger.warning("反思任务丢弃了 %d 个不在近期记忆里的画像更新", skipped)
 
         persona_prompt: str | None = None
         suggestion = data.get("persona_suggestion")
-        if isinstance(suggestion, str) and suggestion.strip():
-            persona_prompt = build_next_persona_prompt(self._current_persona(), suggestion)
+        note = _sanitize_persona_suggestion(suggestion)
+        if note:
+            persona_prompt = build_next_persona_prompt(self._current_persona(), note)
             if self._persona_store is not None:
                 self._persona_store.save(persona_prompt)
             if self._agent is not None:
                 self._agent.set_persona_prompt(persona_prompt)
 
+        raw_insights = data.get("insights")
         insights = [
             str(item).strip()
-            for item in (data.get("insights") or [])
+            for item in (raw_insights if isinstance(raw_insights, list) else [])
             if str(item).strip()
         ]
         return ReflectionResult(insights=insights, profile_updates=applied, persona_prompt=persona_prompt)

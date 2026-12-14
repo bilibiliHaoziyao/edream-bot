@@ -235,6 +235,10 @@ class OneBotAdapter(QQAdapter):
             except json.JSONDecodeError:
                 logger.warning("OneBot 上报了非 JSON 帧，已忽略")
                 continue
+            if not isinstance(data, dict):
+                # 合法 JSON 但不是对象（数组 / 标量）：忽略这一帧，不能让它掀掉整条连接
+                logger.warning("OneBot 上报了非对象帧，已忽略")
+                continue
             self._dispatch_frame(data)
 
     def _dispatch_frame(self, data: dict) -> None:

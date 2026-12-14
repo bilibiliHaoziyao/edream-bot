@@ -69,7 +69,8 @@ class ToolRouter:
                 return f"工具 {call.name} 执行超时"
             except Exception as exc:  # noqa: BLE001 — 工具异常回喂模型，不中断决策
                 logger.exception("工具 %s（来源 %s）异常", call.name, _source_name(source))
-                return f"工具 {call.name} 执行失败: {exc}"
+                # 异常原文可能带路径、地址之类，只回喂类型
+                return f"工具 {call.name} 执行失败（{type(exc).__name__}）"
             return "" if result is None else str(result)
         return f"工具 {call.name} 不存在或已停用"
 

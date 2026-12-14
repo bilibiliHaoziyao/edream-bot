@@ -798,3 +798,57 @@ def test_settings_persist_through_manager(tmp_path):
     reloaded = CoreManager(root=tmp_path)
     assert reloaded.settings.mirrors == ["https://m2/"]
     assert reloaded.settings.direct_first is True
+
+
+def test_settings_save_is_atomic_and_leaves_no_temp_file(tmp_path):
+    target = tmp_path / "settings.json"
+    LauncherSettings(mirrors=["https://a.example/"]).save(target)
+    LauncherSettings(mirrors=["https://b.example/"]).save(target)
+    assert [item.name for item in tmp_path.iterdir()] == ["settings.json"]
+    assert LauncherSettings.load(target).mirrors == ["https://b.example/"]
+
+
+def test_needs_update_only_when_remote_is_newer():
+    from launcher.core.bootstrap import CoreStatus
+
+    assert CoreStatus(installed=True, version="0.4.6", latest="0.4.7").needs_update is True
+    assert CoreStatus(installed=True, version="0.4.7", latest="0.4.7").needs_update is False
+    # 本地比远端新（预发布 / 手装的 tag / release 被删）：不能判成有更新，否则一点就降级
+    assert CoreStatus(installed=True, version="0.4.8", latest="0.4.7").needs_update is False
+    # 字符串比较会把 0.9.0 当成比 0.10.0 新
+    assert CoreStatus(installed=True, version="0.9.0", latest="0.10.0").needs_update is True
+    assert CoreStatus(installed=False, version="0.4.6", latest="0.4.7").needs_update is False
+    assert CoreStatus(installed=True, version="0.4.6", latest="").needs_update is False
+
+
+def test_extract_drops_setuid_and_setgid_bits(tmp_path):
+    """恶意 zip 里的 setuid / setgid 位不能跟着可执行文件落盘。"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        info = zipfile.ZipInfo(EXE_NAME)
+        info.external_attr = 0o6755 << 16  # setuid + setgid + 可执行
+        zf.writestr(info, "binary")
+    archive = tmp_path / "core.zip"
+    archive.write_bytes(buffer.getvalue())
+    target = tmp_path / "out"
+    bootstrap._extract(archive, target)
+    if paths.sys.platform != "win32":
+        mode = (target / EXE_NAME).stat().st_mode
+        assert mode & 0o111  # 可执行位保留
+        assert mode & 0o6000 == 0  # setuid / setgid 被剥掉
+
+
+def test_install_is_rejected_while_another_one_runs(tmp_path, monkeypatch):
+    serve_downloads(monkeypatch, {"https://m1/" + ASSET: make_core_zip("0.3.0")})
+    manager = CoreManager(LauncherSettings(mirrors=["https://m1/"]), root=tmp_path)
+
+    manager._busy.acquire()  # 模拟另一个安装正在进行
+    try:
+        with pytest.raises(BootstrapError, match="正在安装"):
+            manager.install(tag="v0.3.0")
+        with pytest.raises(BootstrapError, match="正在安装"):
+            manager.uninstall()
+    finally:
+        manager._busy.release()
+
+    assert manager.install(tag="v0.3.0")["version"] == "0.3.0"  # 锁释放后照常

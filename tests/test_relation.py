@@ -133,3 +133,39 @@ def test_rule_fallback_trust_rules(tmp_path):
     lowered = high.apply("u1", ScoreDelta(-40.0, -40.0, "下降", "rule"), time.time())
     assert lowered.tier in ("stranger", "familiar")
     assert "模糊片段" in high.directive("u1")  # 降到 familiar，指令段自动收紧
+
+
+def test_rule_fallback_does_not_extend_llm_cooldown(tmp_path):
+    """冷却内的规则兜底只改分数：不能把 last_scored_at 续上，否则活跃用户永远轮不到 LLM 打分。"""
+    engine, profiles = _engine(tmp_path)
+    engine.apply("u1", ScoreDelta(1.0, 0.0, "llm", "llm"), 1000.0)
+
+    state = engine.apply("u1", ScoreDelta(0.5, 0.0, "规则", "rule"), 1060.0, refresh=False)
+
+    assert state.last_scored_at == 1000.0
+    assert state.last_delta_at == 1060.0
+    assert profiles.get("u1")["last_scored_at"] == 1000.0
+    assert state.affinity == pytest.approx(51.5)
+
+
+async def test_scheduled_rule_score_keeps_last_scored_at(tmp_path):
+    """后台打分任务拿到规则兜底结果时，同样不能刷新冷却时间戳。"""
+    from edream.config import MemoryConfig
+    from edream.core import AgentCore, MessageEvent
+    from edream.core.relation import ScoreDelta
+
+    config = AppConfig(memory=MemoryConfig(enabled=False))
+    profiles = UserProfileStore(tmp_path / "scheduled.db")
+    agent = AgentCore(config=config, llm=MockProvider(), profiles=profiles)
+
+    class RuleScorer:
+        async def score(self, turn):
+            return ScoreDelta(0.5, 0.0, "规则", "rule")
+
+    agent.relation_scorer = RuleScorer()  # type: ignore[assignment]
+    agent._schedule_scoring([MessageEvent("qq", "u1", "你好")], "回复", [])
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    assert profiles.get("u1")["last_scored_at"] == 0.0
+    assert profiles.get("u1")["affinity"] == pytest.approx(50.5)

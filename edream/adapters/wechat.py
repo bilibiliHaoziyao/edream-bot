@@ -21,7 +21,7 @@ import secrets
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -82,6 +82,25 @@ def _as_int(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def is_trusted_ilink_host(host: str) -> bool:
+    """iLink 跳转主机是否可信：只认腾讯官方域名。
+
+    扫码流程里服务器会返回 ``redirect_host`` / ``baseurl``，之后 bot_token 会作为 Bearer
+    发到那个地址；不校验的话，伪造或被劫持的响应能把令牌引到第三方。
+    """
+    name = str(host or "").strip().lower().rstrip(".")
+    if not name or any(char in name for char in "/:@?# \t"):
+        return False
+    return name == "qq.com" or name.endswith(".qq.com") or name == "weixin.qq.com" or name.endswith(
+        ".weixin.qq.com"
+    )
+
+
+def is_trusted_ilink_url(url: str) -> bool:
+    parsed = urlparse(str(url or "").strip())
+    return parsed.scheme == "https" and is_trusted_ilink_host(parsed.hostname or "")
 
 
 def extract_text(item_list: Any) -> str:
@@ -269,7 +288,10 @@ class WeChatILinkAdapter(BaseAdapter):
     def _save_cursor(self) -> None:
         try:
             self._cursor_path.parent.mkdir(parents=True, exist_ok=True)
-            self._cursor_path.write_text(self._cursor, encoding="utf-8")
+            # 临时文件 + 原子替换：写到一半被中断也不会留下半截游标
+            temp = self._cursor_path.with_name(f"{self._cursor_path.name}.tmp")
+            temp.write_text(self._cursor, encoding="utf-8")
+            temp.replace(self._cursor_path)
         except OSError as exc:
             logger.warning("微信游标写入失败（%s），重启后可能重复处理旧消息", exc)
 
@@ -349,8 +371,10 @@ class WeChatILinkAdapter(BaseAdapter):
         self._status = "expired"
         self._running = False
         # 摘掉出站通道：会话过期后不能再往外发消息
-        self._agent.unregister_reply_handler(self.platform)
-        logger.error("微信 iLink 会话已过期，请重新运行 edream wechat-login 扫码登录")
+        self.unregister()
+        message = "微信 iLink 会话已过期，请重新运行 edream wechat-login 扫码登录"
+        logger.error("%s", message)
+        self._report_failure(message)
 
     # ---------- 出站 ----------
 

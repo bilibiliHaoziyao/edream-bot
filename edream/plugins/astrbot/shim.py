@@ -9,8 +9,8 @@ AstrBot 插件在 import 时就会 ``from astrbot.api.star import Star, register
 - ``Star`` 基类与 ``register`` 装饰器
 - ``filter`` 装饰器：把处理器登记成 ``_ASTRBOT_FILTERS``，由 loader 分类注册
 
-没转译的 API 一律抛 ``NotImplementedError`` / ``AttributeError`` 并写明缺什么，
-不静默吞掉——插件作者能从插件页的错误里看到原因。
+没转译的 API 一律抛 ``AstrBotAPIError``（同时是 ``NotImplementedError`` 与 ``AttributeError``）
+并写明缺什么，不静默吞掉——插件作者能从插件页的错误里看到原因。
 """
 
 from __future__ import annotations
@@ -227,6 +227,50 @@ class UIInteraction(_GenericComponent):
     type = ComponentType.Unknown
 
 
+class AstrBotAPIError(NotImplementedError, AttributeError):
+    """未转译的 AstrBot API。
+
+    既是 ``NotImplementedError``（直接调用时能看见「缺什么」），又是 ``AttributeError``
+    （插件里 ``hasattr(context, "xxx")`` / ``getattr(context, "xxx", None)`` 这类探测
+    按「没有这个属性」走兜底，不会被异常掀掉）。
+    """
+
+
+class _Completed:
+    """已完成的空操作：``await`` 它立即返回（send 没有可发内容时的返回值）。"""
+
+    __slots__ = ()
+
+    def __await__(self) -> Any:
+        return iter(())
+
+
+_COMPLETED = _Completed()
+
+# 这些组件没法用文字表达（图片 / 语音 / 文件 / 合并转发…）：忆梦的出站只有文本，
+# 只能降级成占位符；每个类型提醒一次，免得刷屏
+_NON_TEXT_COMPONENTS = (Image, Record, Video, File, Json, Node, Nodes, Forward, Poke, Unknown)
+_WARNED_COMPONENTS: set[str] = set()
+
+
+def _warn_non_text(component: BaseMessageComponent) -> None:
+    name = type(component).__name__
+    if name in _WARNED_COMPONENTS:
+        return
+    _WARNED_COMPONENTS.add(name)
+    logger.warning(
+        "AstrBot 插件的消息链含 %s 组件，忆梦的出站目前只有文本，已降级成占位符", name
+    )
+
+
+def _log_task_error(task: "asyncio.Task[Any]") -> None:
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.warning("AstrBot 插件的后台任务异常: %s", error)
+
+
 def chain_to_text(chain: Any) -> str:
     """消息链转纯文本：文本原样，图片 / 语音 / @ 等转成占位符。"""
     if chain is None:
@@ -234,6 +278,8 @@ def chain_to_text(chain: Any) -> str:
     if isinstance(chain, str):
         return chain
     if isinstance(chain, BaseMessageComponent):
+        if isinstance(chain, _NON_TEXT_COMPONENTS):
+            _warn_non_text(chain)
         return chain.to_text()
     if isinstance(chain, (list, tuple)):
         return "".join(chain_to_text(item) for item in chain)
@@ -445,6 +491,11 @@ class AstrMessageEvent:
         self._extra: dict[str, Any] = {}
         self.llm_request: LLMRequest | None = None
         self.bot: Any = None  # 平台 bot 对象未转译
+        try:
+            # 处理器可能在工作线程里跑（同步处理器），出站要回到主循环
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
 
         group_id = str(getattr(raw, "group_id", "") or "")
         user_id = str(getattr(raw, "user_id", "") or "")
@@ -470,10 +521,19 @@ class AstrMessageEvent:
     # ---------- 基础信息 ----------
 
     def get_platform_name(self) -> str:
-        return str(getattr(self._raw, "platform", "") or "console")
+        """平台类型（qq_onebot / console …）：AstrBot 的过滤器按类型名判断。
+
+        忆梦的 ``platform`` 是实例 id（用户自己起的名字），拿它去比适配器类型会让所有
+        ``platform_adapter_type`` 过滤器永久不匹配。
+        """
+        return str(
+            getattr(self._raw, "platform_type", "")
+            or getattr(self._raw, "platform", "")
+            or "console"
+        )
 
     def get_platform_id(self) -> str:
-        return self.get_platform_name()
+        return str(getattr(self._raw, "platform", "") or self.get_platform_name())
 
     def get_message_str(self) -> str:
         return self.message_obj.message_str
@@ -592,11 +652,34 @@ class AstrMessageEvent:
 
     # ---------- 出站 ----------
 
-    async def send(self, message: Any) -> None:
+    def send(self, message: Any) -> Any:
+        """发一条消息，返回可等待对象：``await event.send(...)`` 照常工作。
+
+        不 await 也会真的发出去——同步处理器在线程里跑，``event.send()`` 产生的协程永远
+        没人 await，消息会静默丢失。
+        """
         text = chain_to_text(message)
         if not text.strip():
-            return
-        await self._host.agent.deliver_reply(self._raw, text)
+            return _COMPLETED
+        coro = self._deliver(text)
+        try:
+            running: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            return asyncio.ensure_future(coro)
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            coro.close()
+            logger.warning("AstrBot 插件请求发送消息，但找不到事件循环，已丢弃")
+            return _COMPLETED
+        return asyncio.run_coroutine_threadsafe(coro, loop)
+
+    async def _deliver(self, text: str) -> None:
+        try:
+            await self._host.agent.deliver_reply(self._raw, text)
+        except Exception:  # noqa: BLE001 — 没人 await 的任务不能把异常留给事件循环
+            logger.exception("AstrBot 插件发送消息失败")
 
     async def react(self, emoji: str) -> None:
         logger.debug("AstrBot 插件请求表情回应，未转译: %s", emoji)
@@ -697,6 +780,34 @@ class Context:
         self._plugin_name = plugin_name
         self._manager = manager
         self._provider = _ProviderShim(host)
+        try:
+            # 同步的 initialize 可能在线程里跑，起任务要回到主循环
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
+
+    def _adopt(self, coro: Any) -> None:
+        """在主循环里把协程变成任务并登记给管理器（卸载 / 禁用时随插件取消）。"""
+        task = asyncio.ensure_future(coro)
+        if self._manager is not None:
+            self._manager.track_task(self._plugin_name, task)
+        else:
+            task.add_done_callback(_log_task_error)
+
+    def _spawn(self, coro: Any) -> None:
+        try:
+            running: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            self._adopt(coro)
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            coro.close()
+            logger.warning("AstrBot 插件的后台任务找不到事件循环，已忽略")
+            return
+        loop.call_soon_threadsafe(self._adopt, coro)
 
     # ---------- 插件信息 ----------
 
@@ -727,9 +838,13 @@ class Context:
         return items
 
     async def reload_star(self, star_name: str) -> tuple[bool, str | None]:
+        """重载插件自己。AstrBot 没有这个接口，忆梦只放开「重载自己」：
+        第三方插件不该有权把内置系统指令或其它插件卸掉重装。"""
         manager = self._manager
         if manager is None:
             return False, "插件系统未启用"
+        if star_name != self._plugin_name:
+            return False, "只能重载插件自己"
         try:
             await manager.reload(star_name)
         except Exception as exc:  # noqa: BLE001 — 失败原因原样回给插件
@@ -784,10 +899,11 @@ class Context:
         logger.warning("AstrBot 插件使用了 register_commands（动态指令注册），未转译")
 
     def register_task(self, task: Any, desc: str = "") -> None:
-        if asyncio.iscoroutine(task):
-            asyncio.get_running_loop().create_task(task)
-        else:
+        """登记一个后台协程任务；插件卸载 / 禁用时随插件一起取消。"""
+        if not asyncio.iscoroutine(task):
             logger.warning("register_task 只接受协程，已忽略: %s", desc)
+            return
+        self._spawn(task)
 
     def get_llm_tool_manager(self) -> Any:
         raise NotImplementedError("AstrBot 的 LLM 工具管理器未转译")
@@ -844,7 +960,7 @@ class Context:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
-        raise NotImplementedError(f"AstrBot Context.{name} 未转译")
+        raise AstrBotAPIError(f"AstrBot Context.{name} 未转译")
 
 
 def _parse_session(session: str) -> tuple[str, str, str]:
@@ -910,7 +1026,7 @@ class StarTools:
     """占位：AstrBot 的 StarTools 工具集未转译。"""
 
     def __getattr__(self, name: str) -> Any:
-        raise NotImplementedError(f"AstrBot StarTools.{name} 未转译")
+        raise AstrBotAPIError(f"AstrBot StarTools.{name} 未转译")
 
 
 class ServiceRequirement:

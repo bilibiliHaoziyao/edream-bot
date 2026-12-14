@@ -12,7 +12,12 @@ from typing import Any
 
 import httpx
 
-from edream.adapters.wechat import ILINK_BASE_URL, ILinkLogin
+from edream.adapters.wechat import (
+    ILINK_BASE_URL,
+    ILinkLogin,
+    is_trusted_ilink_host,
+    is_trusted_ilink_url,
+)
 from edream.config import DEFAULT_CONFIG_FILENAME, dump_config_toml
 
 _MAX_QR_REFRESH = 3
@@ -44,12 +49,18 @@ def save_token(path: Path, instance_id: str, token: str, base_url: str) -> None:
     config = target.setdefault("config", {})
     config["bot_token"] = token
     if base_url:
+        if not is_trusted_ilink_url(base_url):
+            raise ValueError(f"接口地址 {base_url!r} 不是腾讯官方域名，拒绝写入（bot_token 会发到那里）")
         config["base_url"] = base_url
-    path.write_text(dump_config_toml(data), encoding="utf-8")
+    # 临时文件 + 回读校验 + 原子替换：写到一半失败也不会留下半截配置
+    temp = path.with_name(f"{path.name}.tmp")
+    temp.write_text(dump_config_toml(data), encoding="utf-8")
+    tomllib.loads(temp.read_text(encoding="utf-8"))
     try:
-        os.chmod(path, 0o600)  # 配置里有密钥，本机其它用户不能读
+        os.chmod(temp, 0o600)  # 配置里有密钥，本机其它用户不能读
     except OSError:
         pass
+    temp.replace(path)
 
 
 async def login(login_client: ILinkLogin) -> dict[str, Any]:
@@ -78,6 +89,9 @@ async def login(login_client: ILinkLogin) -> dict[str, Any]:
         if state == "scaned_but_redirect":
             host = str(status.get("redirect_host") or "")
             if host:
+                # 之后 bot_token 会发到这个地址：不是腾讯官方域名就拒绝，不能跟着跳
+                if not is_trusted_ilink_host(host):
+                    raise RuntimeError(f"登录失败：服务器返回了不受信任的跳转地址 {host!r}")
                 base_url = f"https://{host}"
             continue
         if state in ("expired", "verify_code_blocked"):
@@ -114,6 +128,12 @@ async def run_wechat_login(args: argparse.Namespace) -> int:
 
     token = str(status["bot_token"])
     base_url = str(status.get("baseurl") or "")
+    if base_url and not is_trusted_ilink_url(base_url):
+        print(
+            f"警告：服务器返回的接口地址 {base_url!r} 不是腾讯官方域名，已忽略（继续用默认地址）",
+            file=sys.stderr,
+        )
+        base_url = ""
     print("登录成功！")
     print(f"  Bot ID: {status.get('ilink_bot_id') or '（未返回）'}")
     if base_url:

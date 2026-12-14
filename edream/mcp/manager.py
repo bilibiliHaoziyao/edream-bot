@@ -220,6 +220,7 @@ class MCPManager:
             self._connections.clear()
             self._tool_index.clear()
             self._descriptions.clear()
+            self._errors.clear()  # 上一次启动的错误不能带到下一次：已连上的 server 不该还显示旧错误
 
     # ---------- 工具契约 ----------
 

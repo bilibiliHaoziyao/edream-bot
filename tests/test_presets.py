@@ -204,3 +204,15 @@ def test_cli_preset_list_and_set(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "经济模式" in out
     assert "* economy" in out
+
+
+def test_apply_preset_reports_tiers_and_respects_custom_familiar():
+    """tiers 是原地更新的 dict：变化必须如实上报；自定义 familiar 门槛高于预设时抬到门槛。"""
+    config = AppConfig()
+    config.relation.tier_boundaries["familiar"] = 50.0
+
+    _result, changed = apply_preset(config, "aggressive")
+
+    assert "proactive.tiers" in changed
+    assert config.proactive.min_score_to_activate == 50.0
+    config.validate()

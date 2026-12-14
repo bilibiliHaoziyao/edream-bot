@@ -62,7 +62,7 @@ def setup(ctx):
 | `await ctx.send(platform, user_id, text)` | 主动发消息，需 `messages` 权限 |
 | `ctx.commands()` | 0.4.5：全部已注册指令的只读快照（`CommandEntry` 列表，含别名与 `admin_only`） |
 | `ctx.manager` / `ctx.config_path` | 0.4.5：插件管理器 / 配置文件路径（写配置、触发重载时用） |
-| `ctx.data_dir` | 插件私有数据目录（自动创建） |
+| `ctx.data_dir` | 插件私有数据目录（自动创建）；需 `storage` 权限 |
 | `ctx.logger` | 独立 logger（`edream.plugins.<name>`） |
 | `ctx.config` / `ctx.agent` / `ctx.profiles` | 宿主对象，逃生舱 |
 | `ctx.require(permission)` | 未声明权限时抛 `PluginError` |
@@ -223,21 +223,30 @@ plugins/
 | `@filter.command("x", alias={...})` | 指令（`/x 参数`）；处理器签名里的额外参数按类型注解从参数串解析 |
 | `@filter.llm_tool("name")` | 模型工具；参数 schema 从函数注释的 `Args:` 段解析（`名字(类型): 说明`） |
 | `@filter.event_message_type(...)` / `@filter.regex(...)` | `message` 钩子（带类型 / 正则过滤）；`event.stop_event()` 终止事件 |
-| `@filter.permission_type(ADMIN)` | 管理员判定：`[admin] users` 与 `[plugins.astrbot] admins` 里的用户 id，控制台始终算管理员；非管理员执行时回一条「仅管理员可用」（0.4.5 起不再是静默不回应） |
-| `@filter.platform_adapter_type(...)` | 平台过滤（`qq_official` / `qq_onebot` / `console`） |
+| `@filter.permission_type(ADMIN)` | 管理员判定：`[admin] users` 与 `[plugins.astrbot] admins` 里的用户 id，控制台始终算管理员；非管理员执行时回一条「仅管理员可用」（0.4.5 起不再是静默不回应）。只标 `GROUP_ADMIN` / `SHARED_GROUP_ADMIN` 也按仅管理员处理（拿不到平台的群管理员信息，保守判定）；带 `MEMBER` 位按人人可执行 |
+| `@filter.platform_adapter_type(...)` | 平台过滤，按平台类型判定（`qq_official` / `qq_onebot` / `console`），不是实例 id |
 | `@filter.on_llm_request()` | `llm_request` 钩子，可改写 `req.system_prompt` / `req.prompt` / `req.contexts` |
 | `@filter.on_decorating_result()` | `reply` 钩子（改写最终出站文本） |
-| `@filter.on_astrbot_loaded()` / `on_plugin_loaded()` | `start` 钩子 |
+| `@filter.on_astrbot_loaded()` / `on_plugin_loaded()` | `start` 钩子（运行期安装 / 启用 / 重载的插件也会触发） |
 | `@filter.on_plugin_unloaded()` | `stop` 钩子 |
-| `event.plain_result` / `chain_result` / `set_result` / `send` / `request_llm` | 结果落地（多条 yield 逐条发送；`request_llm` 用给定 prompt 调一次主模型） |
+| `event.plain_result` / `chain_result` / `set_result` / `send` / `request_llm` | 结果落地（多条 yield 逐条发送；`request_llm` 用给定 prompt 调一次主模型，带上 `system_prompt` / `contexts`） |
 | `context.get_config()` / `send_message()` / `register_llm_tool()` / `register_task()` / `get_using_provider().text_chat()` / `llm_generate()` / `get_all_stars()` / `reload_star()` | 对接宿主 |
 
 消息链里的图片 / 语音 / 视频 / @ / 回复等富媒体组件会转成占位符（`[图片]`、`[语音]`…）。
 
+0.4.7 起的行为：
+
+- **指令过滤器不匹配时消息继续交给模型处理**（平台 / 权限 / 消息类型不匹配都不再把消息吞掉）。
+- `event.send(...)` 不 await 也会发出去（同步处理器在线程里跑，没人 await 的协程以前会静默丢失）；`await event.send(...)` 照常。
+- `context.register_task()` 登记给插件管理器，插件卸载 / 停用时随插件取消。
+- `context.reload_star()` 只能重载插件自己。
+- `context.get_config()` 返回的是整份配置（含模型密钥）——AstrBot 插件与主服务同进程，权限是告知而非沙箱，安装来源必须可信。
+- 一个方法上叠多个 `@filter.command` 会全部登记；`@filter.command("x", sub_command="y")` 只在 `/x y` 时命中。
+
 ### 8.3 没转译的部分
 
 - `command_group` / `custom_filter` / `after_message_sent` / `on_llm_response` / `on_agent_*` / `on_using_llm_tool` / `on_llm_tool_respond` / `on_waiting_llm_request` / `on_platform_loaded` / `on_plugin_error` / `button_action` / `ui_action`：**不报错、也不执行**，会列在插件卡片的「未转译的处理器」里。
-- `context.get_db()` / `register_web_api()` / `get_platform()` / 自定义 Provider / 文转图 / 流式发送：调用时抛 `NotImplementedError`，错误信息写明缺的是哪个 API。
+- `context.get_db()` / `register_web_api()` / `get_platform()` / 自定义 Provider / 文转图 / 流式发送：调用时抛 `NotImplementedError`（同时也是 `AttributeError`，`hasattr` 探测按「没有这个属性」处理），错误信息写明缺的是哪个 API。
 - 插件自己的 `_conf_schema.json` 配置项没有接入，`Star` 的 `config` 传入空字典。
 - AstrBot 插件不支持在线更新（`repo` 是仓库主页而不是发布清单），重新安装即可。
 

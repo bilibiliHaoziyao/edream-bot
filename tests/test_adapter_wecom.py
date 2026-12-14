@@ -277,3 +277,44 @@ def test_spec_requires_credentials():
     config = WECOM_SPEC.validate_config({"bot_id": "b", "secret": "s"})
     assert config["ws_url"] == "wss://openws.work.weixin.qq.com"
     assert config["heartbeat_interval"] == 30.0
+
+
+class _HangingWS(FakeWS):
+    """订阅帧发出去后一直不回执：让 start() 停在等待里。"""
+
+    async def recv(self) -> str:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
+async def test_cancelled_start_leaves_no_orphan():
+    """启动被取消时后台连接任务必须一起停掉，否则它之后会把新实例的通道摘掉。"""
+    agent = make_agent()
+    adapter = make_adapter(_HangingWS(), agent)
+
+    task = asyncio.create_task(adapter.start())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert adapter._task is None
+    assert adapter.running is False
+    assert "wecom-1" not in agent._reply_handlers
+
+
+def test_kicked_orphan_cannot_unregister_new_instance():
+    from edream.adapters.wecom import CMD_EVENT_CALLBACK
+
+    agent = make_agent()
+    old = make_adapter(FakeWS(), agent)
+    new = make_adapter(FakeWS(), agent)
+    old.register()
+    new.register()  # 新实例接管同一个路由键
+
+    old._handle_frame(
+        callback({"event": {"eventtype": "disconnected_event"}}, cmd=CMD_EVENT_CALLBACK)
+    )
+
+    assert agent._reply_handlers["wecom-1"].__self__ is new

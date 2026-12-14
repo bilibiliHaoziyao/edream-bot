@@ -6,6 +6,7 @@ register 装饰器 + filter 指令 / 工具 / 事件类型 / on_llm_request / on
 
 from __future__ import annotations
 
+import asyncio
 import io
 import zipfile
 from pathlib import Path
@@ -177,6 +178,18 @@ def test_parse_metadata_yaml_variants():
 def test_parse_metadata_yaml_rejects_garbage():
     with pytest.raises(PluginError):
         parse_metadata_yaml("这不是 YAML")
+
+
+def test_parse_metadata_yaml_accepts_zero_indent_block_list():
+    """``key:`` 下面的 ``- item`` 与键同列也是合法 YAML（很多 metadata.yaml 这么写）。"""
+    data = parse_metadata_yaml(
+        "name: hello\npermissions:\n- commands\n- tools\nauthor: me\n"
+    )
+    assert data["permissions"] == ["commands", "tools"]
+    assert data["author"] == "me"
+    # 缩进列表后面跟同缩进的键仍然按层级报错，不能悄悄挂到根上
+    with pytest.raises(PluginError):
+        parse_metadata_yaml("a:\n  - x\n  b: 1\n")
 
 
 # ---------- 识别与加载 ----------
@@ -441,3 +454,346 @@ def test_shim_modules_are_importable():
         context.get_db()
     with pytest.raises(NotImplementedError, match="未转译"):
         context.something_unknown()
+    # 同时是 AttributeError：插件里的 hasattr / getattr(..., None) 探测不会被异常掀掉
+    assert not hasattr(context, "something_unknown")
+    assert getattr(context, "something_unknown", None) is None
+
+
+# ---------- 0.4.7：过滤器不匹配不再吞消息、线程里的 send、任务与钩子生命周期 ----------
+
+PLATFORM_MAIN_PY = '''
+from astrbot.api.event import filter
+from astrbot.api.star import Context, Star
+
+
+class PlatformPlugin(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+
+    @filter.command("onlyqq")
+    @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
+    async def onlyqq(self, event):
+        yield event.plain_result("QQ 专用")
+
+    @filter.command("gadmin")
+    @filter.permission_type(filter.PermissionType.GROUP_ADMIN)
+    async def gadmin(self, event):
+        yield event.plain_result("群管理专用")
+
+    @filter.command("multi")
+    @filter.command("multi2")
+    async def multi(self, event):
+        yield event.plain_result("多指令名")
+
+    @filter.command("weather", sub_command="today")
+    async def weather(self, event):
+        yield event.plain_result("今天天气")
+'''
+
+
+async def test_command_predicate_mismatch_falls_through_to_llm(tmp_path):
+    """过滤器不匹配时消息要继续交给 LLM，不能既不回复也不处理（静默吞）。"""
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="plat", main=PLATFORM_MAIN_PY)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    # 平台类型按 platform_type 判定：实例 id 是用户自己起的名字
+    await agent.run_for_event(
+        MessageEvent(
+            platform="qq", user_id="u1", content="/onlyqq", platform_type="qq_onebot"
+        )
+    )
+    assert agent.replies == ["QQ 专用"]
+
+    # 控制台不是 AIOCQHTTP：谓词不匹配 → 回落 LLM，而不是把消息吞掉
+    agent.replies.clear()
+    decision = await agent.run_for_event(
+        MessageEvent(platform="console", user_id="u1", content="/onlyqq")
+    )
+    assert decision.action == "reply"
+    assert agent.replies and "QQ 专用" not in agent.replies[-1]
+    assert "/onlyqq" in agent.replies[-1]  # LLM 确实看到了这条消息
+
+    # 子指令：/weather today 命中，/weather 回落 LLM
+    agent.replies.clear()
+    await agent.run_for_event(MessageEvent(platform="console", user_id="u1", content="/weather today"))
+    assert agent.replies == ["今天天气"]
+    agent.replies.clear()
+    await agent.run_for_event(MessageEvent(platform="console", user_id="u1", content="/weather"))
+    assert agent.replies and "今天天气" not in agent.replies[-1]
+
+
+async def test_group_admin_only_command_is_registered_as_admin_only(tmp_path):
+    """只标 GROUP_ADMIN 的指令运行时要求全局管理员：注册表必须同步标成仅管理员。"""
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="plat", main=PLATFORM_MAIN_PY)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    admin_only = {entry.name: entry.admin_only for entry in manager.registry.commands()}
+    assert admin_only["gadmin"] is True
+
+    await agent.run_for_event(MessageEvent(platform="qq", user_id="u2", content="/gadmin"))
+    assert agent.replies == ["（/gadmin 仅管理员可用）"]
+    await agent.run_for_event(MessageEvent(platform="console", user_id="me", content="/gadmin"))
+    assert agent.replies[-1] == "群管理专用"
+
+
+async def test_every_command_decorator_on_one_method_is_registered(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="plat", main=PLATFORM_MAIN_PY)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    assert {"multi", "multi2"} <= {entry.name for entry in manager.registry.commands()}
+    await agent.run_for_event(MessageEvent(platform="console", user_id="u1", content="/multi2"))
+    assert agent.replies == ["多指令名"]
+
+
+FAIL_ONCE_MAIN_PY = '''
+from astrbot.api.star import Context, Star
+from . import helper
+
+
+class FlakyPlugin(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+        if helper.VALUE == 1:
+            raise RuntimeError("第一次加载故意失败")
+'''
+
+
+async def test_failed_load_drops_modules_so_reload_sees_new_code(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    target = write_astrbot_plugin(manager.plugins_dir, name="flaky", main=FAIL_ONCE_MAIN_PY)
+    (target / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    await manager.load_all()
+    assert manager.describe("flaky")["loaded"] is False
+
+    (target / "helper.py").write_text("VALUE = 22\n", encoding="utf-8")
+    await manager.reload("flaky")
+    assert manager.describe("flaky")["loaded"] is True
+
+
+BASE_MAIN_PY = '''
+from astrbot.api.event import filter
+from astrbot.api.star import Context
+from .base import BaseStar
+
+
+class RealPlugin(BaseStar):
+    def __init__(self, context: Context):
+        super().__init__(context)
+
+    @filter.command("real")
+    async def real(self, event):
+        yield event.plain_result("真插件")
+'''
+
+BASE_PY = '''
+from astrbot.api.star import Star
+
+
+class BaseStar(Star):
+    """插件自己的基类：也是 Star 子类，但不是要实例化的插件。"""
+'''
+
+
+async def test_plugin_base_class_is_not_mistaken_for_the_plugin(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    target = write_astrbot_plugin(manager.plugins_dir, name="based", main=BASE_MAIN_PY)
+    (target / "base.py").write_text(BASE_PY, encoding="utf-8")
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    assert manager.describe("based")["loaded"] is True
+    assert manager.describe("based")["counts"]["commands"] == 1
+    await agent.run_for_event(MessageEvent(platform="console", user_id="u1", content="/real"))
+    assert agent.replies == ["真插件"]
+
+
+NOISY_MAIN_PY = '''
+from astrbot.api.event import filter
+from astrbot.api.star import Context, Star
+
+
+class NoisyPlugin(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+
+    @filter.on_decorating_result()
+    async def decorate(self, event):
+        await event.send("附带消息")
+        event.set_result(event.plain_result(event.get_result().get_plain_text() + "！"))
+'''
+
+SYNC_MAIN_PY = '''
+from astrbot.api.event import filter
+from astrbot.api.star import Context, Star
+
+
+class SyncPlugin(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+
+    @filter.command("sync")
+    def sync(self, event):
+        event.send("同步处理器发的消息")
+'''
+
+
+async def test_send_inside_reply_hook_does_not_recurse(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="noisy", main=NOISY_MAIN_PY)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    decision = await asyncio.wait_for(
+        agent.run_for_event(MessageEvent(platform="console", user_id="u1", content="你好")),
+        timeout=5,
+    )
+    assert decision.action == "reply"
+    # 钩子里那条只发一次、不再套钩子；正式回复照常被装饰
+    assert agent.replies == ["附带消息", agent.replies[-1]]
+    assert agent.replies[-1].endswith("！") and len(agent.replies) == 2
+
+
+async def test_sync_handler_send_without_await_is_delivered(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="syncp", main=SYNC_MAIN_PY)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    await agent.run_for_event(MessageEvent(platform="console", user_id="u1", content="/sync"))
+    for _ in range(100):  # 投递是从工作线程排回主循环的，给它一点时间
+        if agent.replies:
+            break
+        await asyncio.sleep(0.01)
+    assert agent.replies == ["同步处理器发的消息"]
+
+
+TASK_MAIN_PY = '''
+import asyncio
+from astrbot.api.star import Context, Star
+
+
+class TaskPlugin(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+        self.context.register_task(self.forever(), desc="后台循环")
+
+    async def forever(self):
+        while True:
+            await asyncio.sleep(0.05)
+'''
+
+LATE_MAIN_PY = '''
+from astrbot.api.event import filter
+from astrbot.api.star import Context, Star
+
+
+class LatePlugin(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+        self.started = 0
+
+    @filter.on_plugin_loaded()
+    async def on_loaded(self):
+        self.started += 1
+'''
+
+
+async def test_register_task_is_cancelled_on_unload(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="task", main=TASK_MAIN_PY)
+    await manager.load_all()
+    running = [
+        task
+        for task in asyncio.all_tasks()
+        if task.get_coro().__qualname__.endswith("TaskPlugin.forever")
+    ]
+    assert running
+
+    await manager.unload("task")
+    assert all(task.done() for task in running)
+
+
+async def test_plugin_loaded_hook_fires_after_manager_start(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    await manager.load_all()
+    await manager.start()
+
+    write_astrbot_plugin(manager.plugins_dir, name="late", main=LATE_MAIN_PY)
+    manager.scan()
+    await manager.load("late")
+    assert manager._records["late"].instance.started == 1
+
+
+async def test_reload_star_only_reloads_itself(tmp_path):
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir)
+    await manager.load_all()
+    context = manager._records["hello"].instance.context
+
+    ok, error = await context.reload_star("system")
+    assert ok is False and error
+    ok, error = await context.reload_star("hello")
+    assert ok is True and error is None
+
+
+REQUEST_LLM_MAIN_PY = '''
+from astrbot.api.event import filter
+from astrbot.api.star import Context, Star
+
+
+class ReqPlugin(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+
+    @filter.command("ask")
+    async def ask(self, event):
+        event.request_llm("现在几点")
+        event.llm_request.system_prompt = "自定义系统提示"
+        event.llm_request.contexts = [{"role": "user", "content": "上文"}]
+'''
+
+
+async def test_request_llm_keeps_system_prompt_and_contexts(tmp_path):
+    captured: list[list[dict]] = []
+
+    class CapturingProvider(MockProvider):
+        async def chat(self, messages, **kwargs):
+            captured.append(messages)
+            return "模型答案"
+
+    config = AppConfig(memory=MemoryConfig(enabled=False, db_path=str(tmp_path / "mem.db")))
+    agent = AgentCore(config=config, llm=CapturingProvider())
+    agent.replies = []  # type: ignore[attr-defined]
+
+    async def capture(event, reply: str) -> None:
+        agent.replies.append(reply)  # type: ignore[attr-defined]
+
+    agent.register_reply_handler("console", capture)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="req", main=REQUEST_LLM_MAIN_PY)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    await agent.run_for_event(MessageEvent(platform="console", user_id="u1", content="/ask"))
+    assert agent.replies == ["模型答案"]
+    assert captured[0] == [
+        {"role": "system", "content": "自定义系统提示"},
+        {"role": "user", "content": "上文"},
+        {"role": "user", "content": "现在几点"},
+    ]

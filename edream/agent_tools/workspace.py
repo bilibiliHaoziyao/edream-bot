@@ -133,8 +133,18 @@ class Workspace:
     def write_text(self, relative: str, content: str, *, append: bool = False) -> dict[str, Any]:
         target = self.resolve(relative, allow_root=False)
         payload = content if isinstance(content, str) else str(content)
-        if len(payload.encode("utf-8")) > self.max_file_bytes:
+        incoming = len(payload.encode("utf-8"))
+        if incoming > self.max_file_bytes:
             raise WorkspaceError(f"内容超过 {self.max_file_bytes // 1024 // 1024}MB 上限")
+        if append and target.exists():
+            # 追加也要按「追加后的总大小」校验：否则可以一小段一小段把文件顶到任意大
+            existing = target.stat().st_size
+            if existing + incoming > self.max_file_bytes:
+                raise WorkspaceError(
+                    f"追加后 {self.display(target)} 会超过 "
+                    f"{self.max_file_bytes // 1024 // 1024}MB 上限"
+                    f"（现有 {existing} 字节，本次 {incoming} 字节）"
+                )
         target.parent.mkdir(parents=True, exist_ok=True)
         if append and target.exists():
             with open(target, "a", encoding="utf-8") as fh:

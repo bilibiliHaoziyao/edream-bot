@@ -157,6 +157,38 @@ async def test_enable_disable_reload_uninstall(tmp_path):
         assert unknown.status_code == 404
 
 
+async def test_feed_trigger_follows_live_plugin_instances(tmp_path):
+    """/api/plugins 与投喂触发必须读当前在跑的实例：禁用 / 重载后不能再调启动时的快照。"""
+
+    class FakeFeed:
+        name = "feed_video"
+        enabled = True
+        description = "视频投喂"
+
+        async def feed(self, user_id: str, force: bool = False):
+            return []
+
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    manager.register_builtin({"name": "feed_video"}, lambda ctx: FakeFeed())
+    await manager.load_all()
+    app = create_webui_app(
+        agent, agent._config, plugins=manager.legacy_plugins(), plugin_manager=manager
+    )
+
+    async with make_client(app) as client:
+        listed = await client.get("/api/plugins")
+        assert [item["name"] for item in listed.json()] == ["feed_video"]
+
+        ok = await client.post("/api/plugins/feed_video/trigger", json={"user_id": "u1"})
+        assert ok.status_code == 200
+
+        await manager.disable("feed_video")
+        gone = await client.post("/api/plugins/feed_video/trigger", json={"user_id": "u1"})
+        assert gone.status_code == 404
+        assert (await client.get("/api/plugins")).json() == []
+
+
 async def test_chat_returns_command_reply(tmp_path):
     """指令命中时决策为 silence，但 /api/chat 仍要拿到指令回复。"""
     agent = make_agent(tmp_path)
@@ -201,9 +233,19 @@ async def test_check_update_and_update_endpoints(tmp_path):
     manager._download = fake_download  # type: ignore[method-assign]
 
     async with make_client(app) as client:
-        installed = await client.post(
+        # 确认安装必须带上预览令牌：没有令牌只会重新预览，不会把远端现在给的东西直接装上
+        preview = await client.post(
             "/api/plugins/install",
             json={"url": "https://example.com/greeter.json", "confirm": True},
+        )
+        assert preview.json()["status"] == "confirm_required"
+        installed = await client.post(
+            "/api/plugins/install",
+            json={
+                "url": "https://example.com/greeter.json",
+                "confirm": True,
+                "install_token": preview.json()["install_token"],
+            },
         )
         assert installed.json()["plugin"]["version"] == "1.2.3"
 

@@ -205,6 +205,32 @@ class AdapterSupervisor:
         task = asyncio.create_task(self._reconcile_if_started())
         task.add_done_callback(_log_apply_failure)
 
+    def report_failure(self, instance_id: str, reason: str) -> None:
+        """运行中的实例自己掉了（端口没监听上、被踢下线、触发风控）。
+
+        停掉它、摘掉出站通道、记一条错误；同一份配置不再自动重试，等配置改了或手动「重启」。
+        """
+        current = self._running.get(instance_id)
+        if current is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            logger.warning("平台接入 %s 已停止（%s），但当前没有事件循环，状态未同步", instance_id, reason)
+            return
+        task = loop.create_task(self._retire_failed(instance_id, current, reason))
+        task.add_done_callback(_log_apply_failure)
+
+    async def _retire_failed(self, instance_id: str, current: _Running, reason: str) -> None:
+        async with self._lock:
+            if self._running.get(instance_id) is not current:
+                return  # 期间已经被对账停掉，或换成了新实例
+            await self._stop_one(instance_id)
+            if any(item.id == instance_id for item in self._config.adapters.instances):
+                self._errors[instance_id] = reason
+                self._failures[instance_id] = current.fingerprint
+        logger.error("平台接入 %s 已停止: %s", instance_id, reason)
+
     async def start_all(self) -> None:
         self._started = True
         await self.apply()

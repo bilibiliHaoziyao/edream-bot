@@ -308,3 +308,40 @@ def test_supervisor_without_loop_does_not_raise():
     agent.sync_runtime_config(["adapters.instances"])  # 不在协程里调用
 
     assert supervisor.adapters == []
+
+
+async def test_report_failure_stops_instance_and_records_error():
+    """运行中的实例自己掉了：停掉、摘通道、记错误；同一份配置不自动重试。"""
+    agent = make_agent()
+    supervisor = make_supervisor(agent, [instance("bot-a")])
+    agent.attach_adapter_supervisor(supervisor)
+    await supervisor.start_all()
+    adapter = supervisor.built[0]
+
+    agent.report_adapter_failure("bot-a", "被踢下线")
+    await settle()
+
+    assert adapter.stopped == 1
+    state = state_of(supervisor, "bot-a")
+    assert state.running is False
+    assert state.error == "被踢下线"
+    assert "bot-a" not in agent._reply_handlers
+    await supervisor.apply()
+    assert supervisor.built[0].started == 1  # 配置没变：不偷偷重启
+    await supervisor.apply(force={"bot-a"})  # 手动重试才再来
+    assert state_of(supervisor, "bot-a").running is True
+
+
+def test_unregister_only_removes_own_handler():
+    """被取消的旧实例不能把重建后新实例的出站通道摘掉。"""
+    agent = make_agent()
+    old = FakeAdapter("bot-a", {}, agent)
+    new = FakeAdapter("bot-a", {}, agent)
+    old.register()
+    new.register()
+
+    old.unregister()
+    assert agent._reply_handlers["bot-a"].__self__ is new
+
+    new.unregister()
+    assert "bot-a" not in agent._reply_handlers

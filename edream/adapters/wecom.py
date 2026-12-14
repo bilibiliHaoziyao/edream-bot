@@ -199,9 +199,15 @@ class WeComAdapter(BaseAdapter):
             await asyncio.wait_for(self._first_outcome.wait(), timeout=_START_WAIT)
         except asyncio.TimeoutError:
             return  # 还没连上：后台继续重连
+        except asyncio.CancelledError:
+            # 启动被取消（停机、配置又变了）：后台任务不能留成孤儿——它还连着，
+            # 之后收到 disconnected_event 会把新实例的出站通道摘掉
+            await self.stop()
+            self.unregister()
+            raise
         if self._error:
             await self.stop()
-            self._agent.unregister_reply_handler(self.platform)
+            self.unregister()
             raise RuntimeError(self._error)  # 认证失败：让面板直接显示原因
 
     async def stop(self) -> None:
@@ -285,8 +291,10 @@ class WeComAdapter(BaseAdapter):
                 # 新连接把旧连接踢了：不抢回来（抢回去只会两边互相踢）
                 self._status = "kicked"
                 self._running = False
-                self._agent.unregister_reply_handler(self.platform)  # 别把回复发给已断的连接
-                logger.warning("企业微信长连接被新连接踢下线，停止重连")
+                self.unregister()  # 别把回复发给已断的连接（只摘自己挂的那个通道）
+                message = "企业微信长连接被新连接踢下线（同一机器人同时只能有一条长连接），已停止"
+                logger.warning("%s", message)
+                self._report_failure(message)
             return
         if cmd == CMD_MSG_CALLBACK:
             body = data.get("body") or {}

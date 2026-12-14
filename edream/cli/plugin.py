@@ -58,7 +58,7 @@ def setup(ctx: Any) -> None:
     #   ctx.on("message", handler)   # 监听入站消息，可返回 HookResult(stop=True / reply="...")
     #   ctx.on("reply", handler)     # 改写回复文本
     #   ctx.schedule(3600, handler)  # 定时任务（秒）
-    #   ctx.data_dir                 # 插件私有数据目录
+    #   ctx.data_dir                 # 插件私有数据目录（需在 permissions 里声明 storage）
     #   await ctx.send("console", "u1", "主动消息")
 '''
 

@@ -63,6 +63,14 @@ def test_start_service_ensures_webui_enabled_before_launch():
     assert src.index(ensure_call) < src.index(start_call), "必须在拉起子进程之前确保 WebUI"
 
 
+def test_stop_service_runs_off_the_gui_thread():
+    """停服务最多等 16 秒（优雅 8s + terminate 8s）：不能在 GUI 线程里同步等，否则窗口假死。"""
+    src = _src("main_window.py")
+    body = src.split("def _stop_service(self)")[1].split("\n    def ", 1)[0]
+    assert "self._service.stop()" not in body
+    assert "_StopWorker" in body
+
+
 def test_about_page_links_to_bilibili_homepage():
     """关于页必须能跳到 B站主页（用户固定要求）。"""
     src = _src("main_window.py")

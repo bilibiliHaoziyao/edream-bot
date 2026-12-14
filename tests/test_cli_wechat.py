@@ -38,7 +38,7 @@ async def test_login_walks_through_scan_pin_and_redirect(monkeypatch, capsys):
             {"status": "wait"},
             {"status": "scaned"},
             {"status": "need_verifycode"},
-            {"status": "scaned_but_redirect", "redirect_host": "idc.example.com"},
+            {"status": "scaned_but_redirect", "redirect_host": "idc.weixin.qq.com"},
             {"status": "confirmed", "bot_token": "tok", "ilink_bot_id": "bot"},
         ]
     )
@@ -50,9 +50,18 @@ async def test_login_walks_through_scan_pin_and_redirect(monkeypatch, capsys):
         ("QR1", "", "https://ilinkai.weixin.qq.com"),
         ("QR1", "", "https://ilinkai.weixin.qq.com"),
         ("QR1", "123456", "https://ilinkai.weixin.qq.com"),
-        ("QR1", "123456", "https://idc.example.com"),
+        ("QR1", "123456", "https://idc.weixin.qq.com"),
     ]
     assert "已扫码" in capsys.readouterr().out
+
+
+async def test_login_refuses_untrusted_redirect_host():
+    """跳转主机决定 bot_token 发到哪里：不是腾讯官方域名一律拒绝。"""
+    client = FakeLogin(
+        [{"status": "scaned_but_redirect", "redirect_host": "idc.example.com"}]
+    )
+    with pytest.raises(RuntimeError, match="不受信任的跳转地址"):
+        await login(client)
 
 
 async def test_login_refreshes_expired_qrcode_then_gives_up(capsys):
@@ -78,16 +87,59 @@ def test_save_token_updates_only_the_target_instance(tmp_path: Path):
         '[adapters.instances.config]\nws_url = "ws://127.0.0.1:3001"\n',
         encoding="utf-8",
     )
-    save_token(path, "wx", "tok", "https://idc.example.com")
+    save_token(path, "wx", "tok", "https://idc.weixin.qq.com")
 
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     wx, qq = data["adapters"]["instances"]
-    assert wx["config"] == {"poll_timeout": 40, "bot_token": "tok", "base_url": "https://idc.example.com"}
+    assert wx["config"] == {
+        "poll_timeout": 40,
+        "bot_token": "tok",
+        "base_url": "https://idc.weixin.qq.com",
+    }
     assert qq["config"] == {"ws_url": "ws://127.0.0.1:3001"}
     assert AppConfig.load(path).adapters.instances[0].config["bot_token"] == "tok"
 
     with pytest.raises(ValueError, match="没有 id 为"):
         save_token(path, "missing", "tok", "")
+
+
+def test_save_token_refuses_untrusted_base_url(tmp_path: Path):
+    path = tmp_path / "edream.toml"
+    path.write_text(
+        '[[adapters.instances]]\nid = "wx"\ntype = "wechat_ilink"\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="不是腾讯官方域名"):
+        save_token(path, "wx", "tok", "https://evil.example.com")
+    # 拒绝时不能留下半截文件或把令牌写进去
+    assert "bot_token" not in path.read_text(encoding="utf-8")
+
+
+async def test_run_ignores_untrusted_baseurl_from_server(tmp_path: Path, monkeypatch, capsys):
+    path = tmp_path / "edream.toml"
+    path.write_text(
+        '[[adapters.instances]]\nid = "wx"\ntype = "wechat_ilink"\n'
+        '[adapters.instances.config]\nbot_token = "old"\n',
+        encoding="utf-8",
+    )
+    client = FakeLogin(
+        [
+            {
+                "status": "confirmed",
+                "bot_token": "new",
+                "ilink_bot_id": "bot",
+                "baseurl": "https://evil.example.com",
+            }
+        ]
+    )
+    monkeypatch.setattr("edream.cli.wechat.ILinkLogin", lambda: client)
+
+    code = await run_wechat_login(argparse.Namespace(config=str(path), instance="wx"))
+
+    assert code == 0
+    config = tomllib.loads(path.read_text(encoding="utf-8"))["adapters"]["instances"][0]["config"]
+    assert config["bot_token"] == "new"
+    assert "base_url" not in config
+    assert "不是腾讯官方域名" in capsys.readouterr().err
 
 
 def test_resolve_config_path(tmp_path: Path, monkeypatch):

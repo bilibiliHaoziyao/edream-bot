@@ -16,6 +16,8 @@ SessionKey = str
 
 SHARED_PRIVATE_UID = "__shared__"
 LEGACY_KEY = "legacy:global"
+# 同时保留的会话数上限：群 / 用户来来去去，分片只增不减会慢慢吃内存
+_MAX_SESSIONS = 2000
 
 _seq = itertools.count(1)
 
@@ -128,6 +130,10 @@ class ConversationStore:
     def _ensure(self, key: SessionKey) -> deque[Message]:
         session = self._sessions.get(key)
         if session is None:
+            if len(self._sessions) >= _MAX_SESSIONS:
+                # 会话表只增不减：到上限时淘汰最久没写入的那条
+                oldest = min(self._write_seq, key=self._write_seq.get)
+                self.reset(oldest)
             # 窗口在首次写入时解析并固定，配置变更需重启
             session = deque(maxlen=self.window_for(key))
             self._sessions[key] = session

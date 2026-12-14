@@ -173,8 +173,9 @@ class FeedVideoPlugin(Plugin):
             for video in picked:
                 ok = True
                 if self._agent is not None:
+                    # 一次投喂里连发多条：不受主动层的最小间隔限制（否则只送达第一条）
                     ok = await self._agent.deliver_proactive(
-                        self._platform, user_id, self.render(video)
+                        self._platform, user_id, self.render(video), bypass_gap=True
                     )
                 if ok:
                     self._dedup.record(video.bvid, user_id)

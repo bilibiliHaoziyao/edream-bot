@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from edream.bilibili_wbi import USER_AGENT, get_mixin_key, sign_wbi_params
+from edream.bilibili_wbi import USER_AGENT, get_mixin_key, sign_wbi_params, wbi_keys_from_nav
 
 BASE_URL = "https://api.bilibili.com"
 _NAV_PATH = "/x/web-interface/nav"
@@ -58,11 +58,13 @@ def _parse_video(item: dict) -> VideoInfo | None:
         return None
     if not bvid or not title:
         return None
+    # 热门列表用 desc，搜索结果用 description；字段可能是 null，不能直接 str() 成 "None"
+    raw_desc = item.get("desc") or item.get("description") or ""
     return VideoInfo(
         title=title,
         bvid=bvid,
         author=author,
-        desc=str(item.get("desc", "")).strip(),
+        desc=raw_desc.strip() if isinstance(raw_desc, str) else "",
     )
 
 
@@ -105,8 +107,7 @@ class BilibiliClient:
                 resp = await self._client.get(_NAV_PATH)
                 resp.raise_for_status()
                 wbi_img = ((resp.json().get("data") or {}).get("wbi_img")) or {}
-                img_key = str(wbi_img.get("img_key", "")).strip()
-                sub_key = str(wbi_img.get("sub_key", "")).strip()
+                img_key, sub_key = wbi_keys_from_nav(wbi_img)
             except Exception as exc:  # noqa: BLE001 — 拿不到签名密钥时降级为不带签名
                 logger.warning("获取 WBI 签名密钥失败，本次请求不带签名: %s", exc)
                 return None

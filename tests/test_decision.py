@@ -46,7 +46,9 @@ async def test_decide_degrades_to_silence_on_llm_failure():
     q.submit(MessageEvent(platform="qq", user_id="u", content="hi"))
     decision, events = await engine.decide(q, history=[], batch_size=8)
     assert decision.action == "silence"
-    assert "boom" in decision.reason
+    # 异常原文可能带接口地址、路径：reason 里只留类型
+    assert "RuntimeError" in decision.reason
+    assert "boom" not in decision.reason
     assert len(events) == 1  # 事件已消费，不重投
 
 
@@ -74,3 +76,53 @@ async def test_emotion_failure_not_leaked_into_system_prompt():
     system_text = captured["messages"][0]["content"]
     assert "boom-secret-detail" not in system_text
     assert "情绪分析失败" not in system_text
+
+
+async def test_shared_group_multi_speaker_batch_gets_no_tools():
+    """共享群里同一批有多人开口时，工具按谁的身份执行说不清：本轮不提供工具。"""
+    from edream.core.decision import SessionDecisionInput
+    from edream.llm.base import ChatResult
+
+    class Spy:
+        name = "spy"
+
+        def __init__(self) -> None:
+            self.tool_calls = 0
+            self.plain = 0
+
+        async def chat(self, messages, **kwargs):
+            self.plain += 1
+            return "回复"
+
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            self.tool_calls += 1
+            return ChatResult(content="回复", tool_calls=())
+
+    spy = Spy()
+    engine = DecisionEngine(llm=spy, system_prompt=SYSTEM)  # type: ignore[arg-type]
+    engine.set_tool_source(
+        lambda: [
+            {"type": "function", "function": {"name": "lookup", "description": "d", "parameters": {}}}
+        ],
+        lambda call, event: None,
+    )
+
+    events = (
+        MessageEvent("qq", "u1", "帮我查", group_id="G1", chat_type="group"),
+        MessageEvent("qq", "u2", "也帮我查", group_id="G1", chat_type="group"),
+    )
+    decision = await engine.decide_batch(
+        SessionDecisionInput(
+            session_key="group:G1", events=events, history=(), memory_hits=None, relation_directive=""
+        )
+    )
+    assert decision.action == "reply"
+    assert spy.tool_calls == 0 and spy.plain == 1
+
+    single = (MessageEvent("qq", "u1", "帮我查", group_id="G1", chat_type="group"),)
+    await engine.decide_batch(
+        SessionDecisionInput(
+            session_key="group:G1", events=single, history=(), memory_hits=None, relation_directive=""
+        )
+    )
+    assert spy.tool_calls == 1

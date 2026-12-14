@@ -188,6 +188,54 @@ async def test_other_errors_are_not_retried_and_secret_is_redacted():
     assert "sk-secret" not in str(excinfo.value) and "***" in str(excinfo.value)
 
 
+async def test_unrelated_400_mentioning_max_tokens_does_not_downgrade():
+    """「max_tokens 太大」也点名参数，但它不是「不接受这个参数」：不能降级，更不能记住。"""
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if len(payloads) == 1:
+            return httpx.Response(400, json={"error": {"message": "max_tokens is too large: 99999"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    provider = _provider(handler)
+    with pytest.raises(ProviderHTTPError, match="too large"):
+        await provider.chat([{"role": "user", "content": "hi"}])
+    assert provider._max_tokens_field == "max_tokens"
+    assert await provider.chat([{"role": "user", "content": "hi"}]) == "ok"
+    await provider.close()
+
+    assert len(payloads) == 2  # 失败的那次不重试
+    assert "max_tokens" in payloads[1] and "max_completion_tokens" not in payloads[1]
+
+
+async def test_failed_downgrade_chain_is_not_remembered():
+    """降级到底仍然失败时不能改写长期状态：之后的请求照常带输出上限。"""
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if "max_tokens" in payload:
+            message = "Unsupported parameter: 'max_tokens' is not supported. Use 'max_completion_tokens'."
+        elif "max_completion_tokens" in payload:
+            message = "Unsupported parameter: 'max_completion_tokens' is not supported"
+        else:
+            message = "Unsupported parameter: 'max_completion_tokens' is not supported"
+        return httpx.Response(400, json={"error": {"message": message}})
+
+    provider = _provider(handler)
+    with pytest.raises(ProviderHTTPError):
+        await provider.chat([{"role": "user", "content": "hi"}])
+    assert provider._max_tokens_field == "max_tokens"
+    await provider.close()
+
+    # 三档都试过（max_tokens → max_completion_tokens → 不带上限），最后一档不再降级
+    assert ["max_tokens" in p for p in payloads] == [True, False, False]
+    assert ["max_completion_tokens" in p for p in payloads] == [False, True, False]
+
+
 # ---------- 探测 ----------
 
 

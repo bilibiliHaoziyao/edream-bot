@@ -29,7 +29,7 @@ from edream.adapters.base import (
     ReplyTarget,
     clamp_inbound,
 )
-from edream.bilibili_wbi import USER_AGENT, get_mixin_key, sign_wbi_params
+from edream.bilibili_wbi import USER_AGENT, get_mixin_key, sign_wbi_params, wbi_keys_from_nav
 from edream.core.agent import AgentCore
 
 logger = logging.getLogger("edream.adapters.bilibili")
@@ -132,17 +132,21 @@ class SendLimiter:
         self._sleep = sleep
         self._last: dict[str, float] = {}
         self._recent: list[float] = []
+        # 检查 → 等待 → 记账必须原子：否则并发调用（心跳、主动引擎、插件同时发）会一起
+        # 通过检查、各自等待，然后一起记账，限速被击穿。
+        self._lock = asyncio.Lock()
 
     async def wait(self, chat_id: str) -> None:
-        now = self._clock()
-        gap = self._min_interval - (now - self._last[chat_id]) if chat_id in self._last else 0.0
-        self._recent = [sent for sent in self._recent if now - sent < 60.0]
-        if len(self._recent) >= self._max_per_minute:
-            gap = max(gap, 60.0 - (now - self._recent[0]))
-        if gap > 0:
-            await self._sleep(gap)
-        self._last[chat_id] = self._clock()
-        self._recent.append(self._last[chat_id])
+        async with self._lock:
+            now = self._clock()
+            gap = self._min_interval - (now - self._last[chat_id]) if chat_id in self._last else 0.0
+            self._recent = [sent for sent in self._recent if now - sent < 60.0]
+            if len(self._recent) >= self._max_per_minute:
+                gap = max(gap, 60.0 - (now - self._recent[0]))
+            if gap > 0:
+                await self._sleep(gap)
+            self._last[chat_id] = self._clock()
+            self._recent.append(self._last[chat_id])
 
 
 class BilibiliDMClient:
@@ -190,8 +194,7 @@ class BilibiliDMClient:
             return self._mixin_key
         # nav 未登录也返回 wbi_img（code 可能是 -101），所以这里不校验 code
         wbi_img = ((await self.nav()).get("data") or {}).get("wbi_img") or {}
-        img_key = str(wbi_img.get("img_key") or "")
-        sub_key = str(wbi_img.get("sub_key") or "")
+        img_key, sub_key = wbi_keys_from_nav(wbi_img)
         if not img_key or not sub_key:
             logger.warning("nav 接口未返回 WBI 密钥，本次请求不带签名")
             return ""
@@ -405,8 +408,10 @@ class BilibiliDMAdapter(BaseAdapter):
         self._status = status
         self._running = False
         # 摘掉出站通道：登录失效 / 触发风控后不能再往外发私信
-        self._agent.unregister_reply_handler(self.platform)
+        self.unregister()
         logger.error("%s", message)
+        # 让托管器也停掉实例（取消轮询、关连接）并把原因记到面板上
+        self._report_failure(message)
 
     # ---------- 出站 ----------
 
@@ -419,6 +424,8 @@ class BilibiliDMAdapter(BaseAdapter):
         try:
             await self._client.send_text(target.chat_id, clamp_outbound(text, self._ai_label))
         except BilibiliDMError as exc:
+            # 发送路径同样会撞上登录失效与风控：必须立刻停，不能等下一条消息再打一次接口
+            self._fatal(exc)
             if exc.code == CODE_STRANGER_LIMIT:
                 raise RuntimeError("对方未关注你，陌生人最多只能发 1 条（21047），已放弃该会话") from exc
             if exc.code in (CODE_TOO_FAST, CODE_DAILY_LIMIT):

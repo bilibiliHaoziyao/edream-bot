@@ -115,6 +115,16 @@ def test_workspace_rejects_binary_and_oversized(tmp_path):
         workspace.write_text("big.txt", "x" * 128)
 
 
+def test_append_respects_total_file_size(tmp_path):
+    """追加按「追加后的总大小」校验：不能一小段一小段把文件顶到任意大。"""
+    workspace = Workspace.create(tmp_path / "ws", max_file_bytes=64)
+    workspace.write_text("a.txt", "x" * 60)
+    with pytest.raises(WorkspaceError, match="上限"):
+        workspace.write_text("a.txt", "y" * 10, append=True)
+    assert (workspace.root / "a.txt").stat().st_size == 60
+    assert workspace.write_text("a.txt", "y" * 4, append=True)["bytes"] == 64
+
+
 # ---------- 文档往返 ----------
 
 async def test_text_tools_roundtrip(tmp_path):
@@ -186,6 +196,49 @@ async def test_pdf_roundtrip(tmp_path):
     )
     text = await call(toolset, "doc_read_pdf", path="说明.pdf")
     assert "使用说明" in text and "Second paragraph" in text
+
+
+# ---------- 读取上限：max_rows / max_pages 是模型自己传的，不设上限就能把内存拖爆 ----------
+
+async def test_xlsx_read_caps_rows_and_characters(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "MAX_XLSX_ROWS", 3)
+    toolset = make_toolset(tmp_path)
+    await call(
+        toolset,
+        "doc_create_xlsx",
+        path="big.xlsx",
+        rows=[[f"r{index}", index] for index in range(10)],
+    )
+    text = await call(toolset, "doc_read_xlsx", path="big.xlsx", max_rows=10**9)
+    assert text.splitlines() == ["r0 | 0", "r1 | 1", "r2 | 2", "…（只显示前 3 行）"]
+    # 模型传非数字也不能抛：按默认值收进上限
+    assert "r0 | 0" in await call(toolset, "doc_read_xlsx", path="big.xlsx", max_rows="abc")
+
+    monkeypatch.setattr(documents, "MAX_READ_CHARS", 10)
+    clipped = await call(toolset, "doc_read_xlsx", path="big.xlsx")
+    assert clipped.endswith("已截断）")
+
+
+async def test_docx_read_is_clipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "MAX_READ_CHARS", 20)
+    toolset = make_toolset(tmp_path)
+    await call(toolset, "doc_create_docx", path="长.docx", title="标题", paragraphs=["段落" * 50])
+    text = await call(toolset, "doc_read_docx", path="长.docx")
+    assert "已截断" in text and len(text) < 100
+
+
+async def test_pdf_read_caps_pages(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "MAX_PDF_PAGES", 1)
+    toolset = make_toolset(tmp_path)
+    await call(
+        toolset,
+        "doc_create_pdf",
+        path="多页.pdf",
+        title="说明",
+        paragraphs=[f"第 {index} 段" for index in range(200)],
+    )
+    text = await call(toolset, "doc_read_pdf", path="多页.pdf", max_pages=10**9)
+    assert "只读取前 1 页" in text
 
 
 # ---------- 权限与错误 ----------

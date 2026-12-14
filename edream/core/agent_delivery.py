@@ -30,8 +30,13 @@ class AgentDeliveryMixin:
         group_id: str = "",
         sender_name: str = "",
         session_key: SessionKey | None = None,
+        bypass_gap: bool = False,
     ) -> bool:
-        """所有主动消息的唯一出站收口；失败不刷新静默时间戳。"""
+        """所有主动消息的唯一出站收口；失败不刷新静默时间戳。
+
+        ``bypass_gap``：插件 / 投喂这类明确要发的消息不受主动层的最小间隔限制
+        （同一次调用里连发多条不该只送达第一条）；间隔仍然会记账，主动引擎自己照常受限。
+        """
         if not content.strip():
             return False
         event = MessageEvent(
@@ -40,9 +45,12 @@ class AgentDeliveryMixin:
             sender_name=sender_name,
         )
         key = session_key or self._key_for(event)  # type: ignore[attr-defined]
+        # 平台类型取自出站通道所属的适配器：platform 是实例 id，第二个官方实例叫 qq_official-2
+        handler = self._reply_handlers.get(platform)  # type: ignore[attr-defined]
+        platform_type = str(getattr(getattr(handler, "__self__", None), "platform_type", "") or "")
         if (
             chat_type == "group"
-            and platform == "qq_official"
+            and platform_type == "qq_official"
             and not self._config.proactive.allow_official_group_push  # type: ignore[attr-defined]
         ):
             logger.warning("官方 Bot 群主动推送未开放: reason=not_allowed")
@@ -52,7 +60,7 @@ class AgentDeliveryMixin:
             proactive.register_session(
                 ProactiveSession(key, platform, chat_type, event.group_id, user_id)
             )
-            if not proactive.mark_attempt(key, time.time()):
+            if not proactive.mark_attempt(key, time.time(), bypass_gap=bypass_gap):
                 return False
         try:
             delivered = await self._dispatch_reply(event, content)  # type: ignore[attr-defined]
@@ -137,7 +145,9 @@ class AgentDeliveryMixin:
         async def score_task() -> None:
             try:
                 delta = await scorer.score(turn)
-                engine.apply(event.user_id, delta, time.time())
+                # 规则兜底（冷却内、超时、解析失败）不刷新 last_scored_at：
+                # 否则活跃用户每轮都把冷却续上，LLM 打分永远轮不到
+                engine.apply(event.user_id, delta, time.time(), refresh=delta.source == "llm")
             except Exception:  # noqa: BLE001 — 后台任务异常不能变成「never retrieved」
                 logger.warning("关系打分任务失败: reason=score_task_error")
 

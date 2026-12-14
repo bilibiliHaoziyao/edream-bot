@@ -15,6 +15,7 @@ import uvicorn
 
 from edream import __version__
 from edream.adapters import AdapterSupervisor, default_registry
+from edream.adapters.webhook import EmbeddedServer
 from edream.agent_tools import AgentToolset
 from edream.config import AppConfig
 from edream.core.agent import AgentCore
@@ -123,7 +124,6 @@ async def run_start(args: argparse.Namespace) -> int:
     mcp_manager: MCPManager | None = None
     if config.mcp.enabled:
         mcp_manager = MCPManager(config.mcp)
-        await mcp_manager.start()
         tool_sources.append(mcp_manager)
     agent.attach_tool_router(ToolRouter(tool_sources))
     plugins = manager.legacy_plugins()
@@ -143,14 +143,12 @@ async def run_start(args: argparse.Namespace) -> int:
             config_path=args.config,
             plugin_manager=manager,
             adapter_supervisor=supervisor,
-            llm_router=provider,
         )
         uv_config = uvicorn.Config(
             webui_app, host=config.webui.host, port=config.webui.port, log_level="info"
         )
-        webui_server = uvicorn.Server(uv_config)
-        # 信号处理统一由 run_start 管理，避免 uvicorn 覆盖本处的 SIGINT/SIGTERM
-        webui_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+        # 信号处理统一由 run_start 管理：内嵌服务不抢 SIGINT / SIGTERM
+        webui_server = EmbeddedServer(uv_config)
 
     current = config.llm.active_provider()
     print(f"忆梦 v{__version__} | 模型服务={current.type} model={current.model or '（未选）'}")
@@ -224,10 +222,36 @@ async def run_start(args: argparse.Namespace) -> int:
         await agent.start()
         await supervisor.start_all()
         await manager.start()
-        if webui_server is not None:
-            webui_task = asyncio.create_task(webui_server.serve())
-        await stop_event.wait()
-        print("\n正在关闭忆梦...")
+        # MCP 连接放在 try 里：连不上时也要走到 finally，把已拉起的组件清理干净
+        if mcp_manager is not None:
+            await mcp_manager.start()
+        stop_waiter = asyncio.ensure_future(stop_event.wait())
+        try:
+            if webui_server is None:
+                await stop_waiter
+                print("\n正在关闭忆梦...")
+            else:
+                webui_task = asyncio.create_task(webui_server.serve())
+                done, _pending = await asyncio.wait(
+                    {stop_waiter, webui_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if webui_task in done:
+                    # WebUI 自己结束了（端口被占用等）：不能傻等停机信号，否则进程挂死
+                    stop_waiter.cancel()
+                    exit_code = 1
+                    reason = "服务已停止"
+                    if not webui_task.cancelled():
+                        error = webui_task.exception()
+                        if error is not None:
+                            reason = str(error) or type(error).__name__
+                    print(
+                        f"\nWebUI 已停止运行（{reason}）：端口 {config.webui.port} 可能被占用",
+                        flush=True,
+                    )
+                else:
+                    print("\n正在关闭忆梦...")
+        finally:
+            stop_waiter.cancel()
     except KeyboardInterrupt:
         print("\n正在关闭忆梦...")
     finally:
@@ -238,8 +262,10 @@ async def run_start(args: argparse.Namespace) -> int:
         if webui_task is not None:
             try:
                 await webui_task
-            except Exception:  # noqa: BLE001 — 退出阶段逐个清理
-                logger.exception("WebUI 服务停止异常")
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:  # noqa: BLE001 — 含 uvicorn 的 SystemExit：吞掉，否则后面的清理全被跳过
+                logger.error("WebUI 服务异常停止: %s", exc)
         await manager.stop()
         if mcp_manager is not None:
             await mcp_manager.stop()

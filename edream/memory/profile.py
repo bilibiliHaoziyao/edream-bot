@@ -100,8 +100,13 @@ class UserProfileStore:
         score: float,
         tier: str,
         scored_at: float,
+        *,
+        last_scored_at: float | None = None,
     ) -> dict:
-        """一个写边界：六字段一次落盘；同步函数内无 await，单循环内不可交错。"""
+        """一个写边界：六字段一次落盘；同步函数内无 await，单循环内不可交错。
+
+        ``last_scored_at`` 单独给：规则兜底只改分数，不该把 LLM 打分的冷却时间续上。
+        """
         return self.update(
             user_id,
             {
@@ -109,7 +114,7 @@ class UserProfileStore:
                 "trust": float(trust),
                 "score": float(score),
                 "tier": tier,
-                "last_scored_at": float(scored_at),
+                "last_scored_at": float(scored_at if last_scored_at is None else last_scored_at),
                 "last_delta_at": float(scored_at),
             },
         )

@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -72,17 +74,22 @@ class LauncherSettings:
         ).normalize()
 
     def save(self, path: Path) -> None:
+        """原子落盘：先写临时文件再 os.replace，写到一半被读到会得到半截 JSON。"""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(
-                {
-                    "mirrors": self.mirrors,
-                    "direct_first": self.direct_first,
-                    "auto_update": self.auto_update,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        payload = json.dumps(
+            {
+                "mirrors": self.mirrors,
+                "direct_first": self.direct_first,
+                "auto_update": self.auto_update,
+            },
+            ensure_ascii=False,
+            indent=2,
         )
+        temp = target.with_name(f".{target.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp")
+        try:
+            temp.write_text(payload, encoding="utf-8")
+            os.replace(temp, target)
+        except OSError:
+            temp.unlink(missing_ok=True)
+            raise

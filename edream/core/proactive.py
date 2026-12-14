@@ -15,12 +15,15 @@ from edream.core.decision import DecisionEngine
 from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef
 from edream.core.relation import RelationEngine, RelationTier
 from edream.llm.base import Message
-from edream.memory.store import LongTermMemory, MemoryHit
+from edream.memory.store import LongTermMemory, MemoryHit, same_group_hits
 
 if TYPE_CHECKING:  # 避免 core 内部循环导入
     from edream.core.agent import AgentCore
 
 logger = logging.getLogger("edream.core")
+
+# 会话状态表上限：用户 / 群来去不停，状态只增不减会慢慢吃内存
+_MAX_SESSIONS = 5000
 
 _COMPOSE_DIRECTIVE = (
     "像朋友惦记，不像客服跟进。语气自然，不重复最近说过的话；"
@@ -123,13 +126,27 @@ class ProactiveEngine:
         chat_type, chat_id, user_id = parse_session_key(key)
         return _Record(key, "", chat_type, chat_id, user_id)
 
+    def _record_for(self, session_key: str) -> _Record:
+        """取会话状态；没有就建一条（到上限时淘汰最久没互动的那条）。"""
+        record = self._records.get(session_key)
+        if record is not None:
+            return record
+        if len(self._records) >= _MAX_SESSIONS:
+            oldest = min(self._records.values(), key=lambda item: item.last_interaction_at)
+            self._records.pop(oldest.session_key, None)
+        record = self._placeholder(session_key)
+        self._records[session_key] = record
+        return record
+
     def register_session(self, session: ProactiveSession) -> None:
         record = self._records.get(session.session_key)
         if record is None:
-            self._records[session.session_key] = _Record(
-                session.session_key, session.platform, session.chat_type,
-                session.chat_id, session.user_id,
-            )
+            self._record_for(session.session_key)
+            record = self._records[session.session_key]
+            record.platform = session.platform
+            record.chat_type = session.chat_type
+            record.chat_id = session.chat_id
+            record.user_id = session.user_id
             return
         record.platform = session.platform
         record.chat_type = session.chat_type
@@ -137,19 +154,13 @@ class ProactiveEngine:
         record.user_id = session.user_id
 
     def note_inbound(self, session_key: str, ts: float) -> None:
-        record = self._records.get(session_key)
-        if record is None:
-            record = self._placeholder(session_key)
-            self._records[session_key] = record
+        record = self._record_for(session_key)
         record.last_interaction_at = max(record.last_interaction_at, ts)
         record.unanswered_proactive = 0
         record.paused = False
 
     def note_delivery(self, session_key: str, ts: float) -> None:
-        record = self._records.get(session_key)
-        if record is None:
-            record = self._placeholder(session_key)
-            self._records[session_key] = record
+        record = self._record_for(session_key)
         record.last_proactive_at = max(record.last_proactive_at, ts)
         record.last_interaction_at = max(record.last_interaction_at, ts)
         record.unanswered_proactive += 1
@@ -161,14 +172,14 @@ class ProactiveEngine:
         if record.unanswered_proactive >= threshold:
             record.paused = True
 
-    def mark_attempt(self, session_key: str, ts: float) -> bool:
-        """同步检查+占位；失败也保留 attempt 时间戳，防抖优先。"""
-        record = self._records.get(session_key)
-        if record is None:
-            record = self._placeholder(session_key)
-            self._records[session_key] = record
+    def mark_attempt(self, session_key: str, ts: float, *, bypass_gap: bool = False) -> bool:
+        """同步检查+占位；失败也保留 attempt 时间戳，防抖优先。
+
+        ``bypass_gap``：插件 / 投喂明确要发的消息跳过最小间隔（仍然记账）。
+        """
+        record = self._record_for(session_key)
         gap = self._config.min_gap_seconds
-        if gap > 0 and ts - record.last_proactive_attempt_at < gap:
+        if not bypass_gap and gap > 0 and ts - record.last_proactive_attempt_at < gap:
             return False
         record.last_proactive_attempt_at = max(record.last_proactive_attempt_at, ts)
         return True
@@ -256,16 +267,21 @@ class ProactiveEngine:
         recent = [msg["content"] for msg in history[-6:]]
         query = "\n".join(recent) or session.user_id
         hits: list[MemoryHit] = []
+        limit = min(self._agent._config.memory.top_k, 10)
+        in_group = session.chat_type == "group"
         if self._memory is not None:
             try:
                 hits = await self._memory.search_global(
                     query,
-                    top_k=min(self._agent._config.memory.top_k, 10),
+                    top_k=limit * 5 if in_group else limit,
                     max_rows=self._agent._config.memory.max_recall_rows,
                     window_days=self._agent._config.memory.recall_window_days,
                 )
             except Exception:  # noqa: BLE001 — 召回失败不阻塞主动生成
                 logger.warning("主动召回失败: reason=recall_error")
+        if in_group:
+            # 群里的主动消息同样所有人可见：私聊记忆一律不进
+            hits = same_group_hits(hits, session.chat_id)[:limit]
         state = self._relation.get(session.user_id)
         lines = DecisionEngine.format_memory_context(hits, session.user_id)
         system = (
@@ -333,8 +349,18 @@ class ProactiveEngine:
                 if not self.can_attempt(key, now):
                     # 上一次尝试还在最小间隔内：投递失败后的重试不该每轮都重新生成一遍
                     continue
+                interaction_at = record.last_interaction_at
                 content = await self._compose(session)
                 if not content:
+                    continue
+                # 生成期间用户可能已经回过话、或到了免打扰时间：再确认一次，不能紧跟着抢话
+                fresh = self._records.get(key)
+                if (
+                    fresh is None
+                    or fresh.paused
+                    or fresh.last_interaction_at > interaction_at
+                    or not self._gates_pass(session, time.time())
+                ):
                     continue
                 await self._agent.deliver_proactive(
                     session.platform, session.user_id, content,

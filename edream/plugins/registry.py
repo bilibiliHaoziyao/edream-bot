@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 from dataclasses import dataclass, replace
 from typing import Any
 
 from edream.plugins.manifest import PluginError
+
+logger = logging.getLogger("edream.plugins")
 
 HOOK_EVENTS = ("message", "reply", "start", "stop", "llm_request")
 
@@ -17,6 +21,25 @@ HOOK_EVENTS = ("message", "reply", "start", "stop", "llm_request")
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # 主程序内置工具名：插件抢注会让模型看到两个同名工具，内置逻辑还会吞掉插件的调用
 RESERVED_TOOL_NAMES = frozenset({"send_message"})
+
+
+class FallThrough:
+    """指令处理器声明「这条消息不归我管」（AstrBot 指令的过滤器不匹配）。
+
+    管理器看到它就把消息按普通消息继续交给钩子与 LLM，而不是当成「已处理、无回复」
+    悄悄吞掉——返回 None 的语义是「处理过了，不需要回复」，两者必须分得开。
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<fall-through>"
+
+    def __bool__(self) -> bool:
+        return False
+
+
+FALL_THROUGH = FallThrough()
 
 
 @dataclass(frozen=True)
@@ -95,32 +118,56 @@ class PluginRegistry:
         key = name.strip().lower()
         if not key or any(ch.isspace() for ch in key):
             raise PluginError(f"指令名 {name!r} 不合法（不能为空或含空白）")
+        wanted: list[str] = []
+        for raw in aliases:
+            if not isinstance(raw, str):
+                raise PluginError(f"指令 /{key} 的别名必须是字符串（收到 {raw!r}）")
+            alias = raw.strip().lower()
+            # 去重，且别名不能等于主名（那只是同一条指令的另一种写法）
+            if alias and alias != key and alias not in wanted:
+                wanted.append(alias)
+        holder = self._commands.get(key)
+        if holder is not None:
+            if holder.plugin not in self._yielding or plugin in self._yielding:
+                raise PluginError(f"指令 /{key} 已被插件 {holder.plugin} 占用")
+            if holder.name == key:
+                self._drop_command(holder)  # 主名撞主名：持有方整条让位
+            else:
+                del self._commands[key]  # 我们占的只是它的别名：它让出别名，指令本身保留
+        # 别名只是锦上添花：撞到别人的主指令、或撞到不让位的别名时只放弃这个别名。
+        # 不能因为一个别名让整条指令注册失败——系统指令的 /help、/帮助 会跟着一起消失。
+        kept: list[str] = []
+        for alias in wanted:
+            claim = self._commands.get(alias)
+            if claim is None:
+                kept.append(alias)
+            elif (
+                claim.name != alias
+                and claim.plugin in self._yielding
+                and plugin not in self._yielding
+            ):
+                del self._commands[alias]  # 只撞了让位方的别名：让它把这个别名让出来
+                kept.append(alias)
+            else:
+                # 别名压不过主指令（claim.name == alias）：哪怕对方可让位也不顶掉整条指令
+                logger.warning(
+                    "插件 %s 的指令 /%s 放弃别名 /%s：已被插件 %s 占用",
+                    plugin,
+                    key,
+                    alias,
+                    claim.plugin,
+                )
         entry = CommandEntry(
             plugin=plugin,
             name=key,
-            aliases=tuple(a.strip().lower() for a in aliases if a.strip()),
+            aliases=tuple(kept),
             description=description,
             usage=usage or f"/{key}",
             handler=handler,
             admin_only=admin_only,
         )
-        # 先整体校验再写入：别名冲突时不能留下「主指令已登记、别名没登记」的半截状态
-        conflicts = [claim for claim in (key, *entry.aliases) if claim in self._commands]
-        for claim in conflicts:
-            holder = self._commands[claim]
-            if holder.plugin not in self._yielding or plugin in self._yielding:
-                label = "指令" if claim == key else "指令别名"
-                raise PluginError(f"{label} /{claim} 已被插件 {holder.plugin} 占用")
-        for claim in conflicts:
-            holder = self._commands.get(claim)
-            if holder is None:
-                continue  # 已被前一条冲突整体摘除
-            if claim == holder.name:
-                self._drop_command(holder)  # 主名被占：整条指令让位
-            else:
-                del self._commands[claim]  # 只撞了别名：让出这个别名，指令本身保留
         self._commands[key] = entry
-        for alias in entry.aliases:
+        for alias in kept:
             self._commands[alias] = entry
         return entry
 
@@ -166,10 +213,15 @@ class PluginRegistry:
     def add_schedule(
         self, plugin: str, interval: float, handler: Any, *, name: str = ""
     ) -> ScheduleEntry:
-        if interval <= 0:
-            raise PluginError("定时任务间隔必须大于 0 秒")
+        try:
+            seconds = float(interval)
+        except (TypeError, ValueError) as exc:
+            raise PluginError(f"定时任务间隔不合法：{interval!r}") from exc
+        # NaN / Inf 不能当间隔：比较运算对 NaN 恒为 False，漏过去就是永不执行或死循环
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise PluginError("定时任务间隔必须是大于 0 的有限秒数")
         entry = ScheduleEntry(
-            plugin=plugin, name=name or f"{plugin}-schedule", interval=float(interval), handler=handler
+            plugin=plugin, name=name or f"{plugin}-schedule", interval=seconds, handler=handler
         )
         self._schedules.append(entry)
         return entry
@@ -252,8 +304,12 @@ class PluginRegistry:
 
     def commands(self) -> list[CommandEntry]:
         """已注册指令（去重、按名字排序）；被让位摘掉的别名不再计入。"""
+        # 按对象身份去重：handler 可能不可哈希（dataclass 的 __hash__ 要哈希全部字段），
+        # 用 set() 会直接 TypeError，把指令帮助整条打挂
         live: dict[int, CommandEntry] = {}
-        for entry in set(self._commands.values()):
+        for entry in self._commands.values():
+            if id(entry) in live:
+                continue
             aliases = tuple(
                 alias for alias in entry.aliases if self._commands.get(alias) is entry
             )
@@ -265,7 +321,7 @@ class PluginRegistry:
 
     def count_for(self, plugin: str) -> dict[str, int]:
         return {
-            "commands": len({e for e in self._commands.values() if e.plugin == plugin}),
+            "commands": len({id(e) for e in self._commands.values() if e.plugin == plugin}),
             "tools": len([t for t in self._tools.values() if t.plugin == plugin]),
             "hooks": sum(
                 len([h for h in entries if h.plugin == plugin]) for entries in self._hooks.values()

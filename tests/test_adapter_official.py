@@ -12,6 +12,7 @@ import json
 import time
 
 import httpx
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from edream.adapters.official import (
@@ -321,3 +322,41 @@ def test_outbound_payload_builders():
     assert group_payload == {"content": "你好", "msg_type": 0, "msg_seq": 2, "msg_id": "m1"}
     c2c_payload = build_c2c_message_payload("在吗", msg_id=None)
     assert c2c_payload == {"content": "在吗", "msg_type": 0, "msg_seq": 1}
+
+
+async def test_manual_token_is_used_without_refresh():
+    """手动填的 Access Token 原样使用：不能一上来就拿 app_id + secret 把它覆盖掉。"""
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "bots.qq.com":
+            return httpx.Response(500)  # 手动 token 模式下不该来刷新
+        assert request.headers["Authorization"] == "QQBot manual-token"
+        return httpx.Response(200, json={"ret": 0})
+
+    client = QQOfficialClient(
+        QQOfficialConfig(token="manual-token"),
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.sgroup.qq.com"
+        ),
+    )
+    assert await client.get_access_token() == "manual-token"
+    assert await client.send_c2c_message("U1", "你好") == {"ret": 0}
+    assert "bots.qq.com" not in hosts
+    await client.close()
+
+
+async def test_expired_manual_token_without_credentials_gives_clear_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401)
+
+    client = QQOfficialClient(
+        QQOfficialConfig(token="manual-token"),
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.sgroup.qq.com"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Access Token 已失效"):
+        await client.send_c2c_message("U1", "你好")
+    await client.close()

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any
 
@@ -20,6 +21,46 @@ from edream.llm.base import ChatResult, LLMProvider, Message, ToolCall
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 # 服务方错误说明进异常消息前截断到这个长度
 _ERROR_MESSAGE_CHARS = 300
+# 「不接受这个参数」类 400 的措辞：只点名参数还不够（「max_tokens 太大」也点名）
+_REJECT_MARKERS = (
+    "unsupported",
+    "not supported",
+    "unrecognized",
+    "unknown",
+    "unexpected",
+    "not allowed",
+    "does not support",
+    "only",
+    "must be omitted",
+    "must not",
+    "is fixed",
+    "omit",
+    "不支持",
+    "不接受",
+    "固定",
+    "只能",
+)
+
+
+def parameter_rejected(message: str, name: str) -> bool:
+    """服务方是否明确表示「不接受 ``name`` 这个参数」。"""
+    text = message.lower()
+    if not re.search(rf"(?<![a-z_]){re.escape(name)}(?![a-z_])", text):
+        return False
+    return any(marker in text for marker in _REJECT_MARKERS)
+
+
+def _content_text(value: Any) -> str:
+    """message.content → 纯文本；部分服务返回内容分段数组。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(
+            part["text"]
+            for part in value
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
 
 
 class ProviderHTTPError(RuntimeError):
@@ -79,29 +120,36 @@ class OpenAICompatProvider(LLMProvider):
         self._max_tokens_field = "max_tokens"  # "max_tokens" / "max_completion_tokens" / ""
         self._send_temperature = True
 
-    def _payload(self, messages: list[Message], **kwargs: Any) -> dict[str, Any]:
+    def _payload(
+        self,
+        messages: list[Message],
+        *,
+        _field: str | None = None,
+        _send_temp: bool | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        field = self._max_tokens_field if _field is None else _field
+        send_temp = self._send_temperature if _send_temp is None else _send_temp
         payload: dict[str, Any] = {"model": self.config.model, "messages": messages}
-        if self._send_temperature:
+        if send_temp:
             payload["temperature"] = kwargs.get("temperature", self.config.temperature)
-        if self._max_tokens_field:
-            payload[self._max_tokens_field] = kwargs.get("max_tokens", self.config.max_tokens)
+        if field:
+            payload[field] = kwargs.get("max_tokens", self.config.max_tokens)
         return payload
 
-    def _downgrade(self, message: str) -> bool:
-        """按服务方的 400 说明调整参数；返回是否真的改了。"""
-        text = message.lower()
-        changed = False
-        if "max_tokens" in text or "max_completion_tokens" in text:
-            if self._max_tokens_field == "max_tokens":
-                self._max_tokens_field = "max_completion_tokens"
-                changed = True
-            elif self._max_tokens_field == "max_completion_tokens":
-                self._max_tokens_field = ""
-                changed = True
-        if "temperature" in text and self._send_temperature:
-            self._send_temperature = False
-            changed = True
-        return changed
+    @staticmethod
+    def _next_compat(field: str, send_temp: bool, message: str) -> tuple[str, bool]:
+        """按服务方的 400 说明算出下一档参数；没被点名就原样返回。"""
+        new_field, new_temp = field, send_temp
+        if field == "max_tokens" and parameter_rejected(message, "max_tokens"):
+            new_field = "max_completion_tokens"
+        elif field == "max_completion_tokens" and parameter_rejected(
+            message, "max_completion_tokens"
+        ):
+            new_field = ""
+        if send_temp and parameter_rejected(message, "temperature"):
+            new_temp = False
+        return new_field, new_temp
 
     @staticmethod
     def _first_message(data: dict[str, Any]) -> dict[str, Any]:
@@ -140,22 +188,34 @@ class OpenAICompatProvider(LLMProvider):
     async def _request(
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
-        """发一次请求；被 400 点名参数时降级重试（最多三次）。"""
+        """发一次请求；被 400 点名参数时降级重试（最多三次）。
+
+        降级先只作用在本次请求上，**成功后才记住**：失败的那几次不能改写长期状态，
+        否则一句无关的 400（「max_tokens 太大」）会让之后所有请求永久不带输出上限。
+        """
+        field, send_temp = self._max_tokens_field, self._send_temperature
         for _ in range(3):
-            payload = self._payload(messages, **kwargs)
+            payload = self._payload(messages, _field=field, _send_temp=send_temp, **kwargs)
             if tools:
                 payload["tools"] = list(tools)
                 payload["tool_choice"] = "auto"
             try:
-                return await self._post_json(payload)
+                data = await self._post_json(payload)
             except ProviderHTTPError as exc:
-                if exc.status != 400 or not self._downgrade(exc.detail):
+                if exc.status != 400:
                     raise
+                new_field, new_temp = self._next_compat(field, send_temp, exc.detail)
+                if (new_field, new_temp) == (field, send_temp):
+                    raise  # 没被点名：原样把服务方的错误抛出去，不做无谓的重试
+                field, send_temp = new_field, new_temp
+                continue
+            self._max_tokens_field, self._send_temperature = field, send_temp
+            return data
         raise RuntimeError("模型服务拒绝了请求（参数不兼容）")
 
     async def chat(self, messages: list[Message], **kwargs: Any) -> str:
         data = await self._request(messages, **kwargs)
-        return self._first_message(data).get("content") or ""
+        return _content_text(self._first_message(data).get("content"))
 
     async def chat_with_tools(
         self, messages: list[Message], tools: list[dict[str, Any]], **kwargs: Any
@@ -177,7 +237,7 @@ class OpenAICompatProvider(LLMProvider):
                     arguments=_parse_arguments(function.get("arguments")),
                 )
             )
-        return ChatResult(content=message.get("content") or "", tool_calls=tuple(calls))
+        return ChatResult(content=_content_text(message.get("content")), tool_calls=tuple(calls))
 
     async def close(self) -> None:
         await self._client.aclose()

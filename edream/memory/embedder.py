@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 from abc import ABC, abstractmethod
 
@@ -11,6 +12,9 @@ import httpx
 import numpy as np
 
 from edream.config import LLMConfig, MemoryConfig
+
+# embeddings 响应体上限（单条文本的向量远小于此）
+MAX_EMBEDDING_BYTES = 4 * 1024 * 1024
 
 
 class Embedder(ABC):
@@ -98,15 +102,27 @@ class OpenAIEmbedder(Embedder):
         return self._client
 
     async def embed(self, text: str) -> np.ndarray:
-        resp = await self._get_client().post(
-            "/embeddings",
-            json={"model": self._model, "input": text},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        vectors = data.get("data") or []
+        # 流式读取并限长：异常端点不能靠一个超大响应把内存打满
+        async with self._get_client().stream(
+            "POST", "/embeddings", json={"model": self._model, "input": text}
+        ) as resp:
+            resp.raise_for_status()
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > MAX_EMBEDDING_BYTES:
+                    raise RuntimeError(
+                        f"embeddings 响应超过 {MAX_EMBEDDING_BYTES // 1024 // 1024}MB 上限，已中止"
+                    )
+                chunks.append(chunk)
+        try:
+            data = json.loads(b"".join(chunks).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("embeddings 响应不是合法 JSON") from exc
+        vectors = data.get("data") or [] if isinstance(data, dict) else []
         if not vectors:
-            raise RuntimeError(f"embeddings 响应缺少 data: {data}")
+            raise RuntimeError("embeddings 响应缺少 data")
         vec = np.asarray(vectors[0]["embedding"], dtype=np.float32)
         norm = float(np.linalg.norm(vec))
         if norm > 0:

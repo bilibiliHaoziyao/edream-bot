@@ -44,7 +44,7 @@ from edream.plugins.manifest import (
     parse_manifest,
     read_manifest_from_bytes,
 )
-from edream.plugins.registry import CommandEntry, PluginRegistry
+from edream.plugins.registry import FALL_THROUGH, CommandEntry, PluginRegistry
 from edream.plugins.version import compare_versions, is_newer
 
 logger = logging.getLogger("edream.plugins")
@@ -58,6 +58,8 @@ _REDIRECT_STATUS = (301, 302, 303, 307, 308)
 STATE_FILENAME = "state.json"
 DATA_DIRNAME = ".data"
 BACKUP_DIRNAME = ".backup"
+# reply 钩子执行期间在事件对象上打的标记：防止钩子里再投递时重入钩子链
+_REPLY_HOOK_FLAG = "_edream_in_reply_hook"
 
 
 def default_plugins_dir(config_path: str | Path | None) -> Path:
@@ -224,7 +226,10 @@ class PluginManager:
         manifest = parse_manifest(manifest_data, source=Path("builtin"), builtin=True)
         if yield_commands:
             self._registry.set_yielding(manifest.name)
-        self._builtins[manifest.name] = PluginRecord(manifest=manifest, setup=setup)
+        # 内置插件的禁用状态同样从 state.json 读：否则面板里禁用后一重启就又活了
+        self._builtins[manifest.name] = PluginRecord(
+            manifest=manifest, setup=setup, enabled=manifest.name not in self._disabled
+        )
 
     # ---------- 发现与加载 ----------
 
@@ -441,6 +446,10 @@ class PluginManager:
             logger.exception("插件 %s 加载失败", name)
             return
         self._start_schedules_for(name)
+        if self._started:
+            # 运行期才加载（安装 / 启用 / 重载）的插件要补触发 start 钩子：
+            # 否则 AstrBot 的 on_plugin_loaded 永远等不到
+            await self._run_start_hooks(name)
 
     async def _close_instance(self, record: PluginRecord) -> None:
         if record.manifest.kind == "astrbot":
@@ -502,14 +511,8 @@ class PluginManager:
         if self._started:
             return
         self._started = True
-        for entry in self._registry.hooks("start"):
-            ctx = self._ctxs.get(entry.plugin)
-            if ctx is None:
-                continue
-            try:
-                await run_with_timeout(entry.handler(ctx), timeout=self._timeout)
-            except Exception:  # noqa: BLE001
-                logger.exception("插件 %s 的 start 钩子异常", entry.plugin)
+        for plugin in dict.fromkeys(entry.plugin for entry in self._registry.hooks("start")):
+            await self._run_start_hooks(plugin)
         for entry in self._registry.schedules():
             self._spawn_schedule(entry)
         logger.info(
@@ -519,6 +522,23 @@ class PluginManager:
             len(self._registry.tools()),
             len(self._registry.schedules()),
         )
+
+    async def _run_start_hooks(self, plugin: str) -> None:
+        ctx = self._ctxs.get(plugin)
+        if ctx is None:
+            return
+        for entry in self._registry.hooks("start"):
+            if entry.plugin != plugin:
+                continue
+            try:
+                await run_with_timeout(entry.handler(ctx), timeout=self._timeout)
+            except Exception:  # noqa: BLE001
+                logger.exception("插件 %s 的 start 钩子异常", plugin)
+
+    def track_task(self, plugin: str, task: "asyncio.Task[Any]") -> None:
+        """登记插件自己起的后台任务（AstrBot 的 ``context.register_task``）：
+        卸载 / 禁用 / 停止时随插件一起取消，否则任务会一直跑在已经关掉的插件上。"""
+        self._tasks.setdefault(plugin, []).append(task)
 
     def _spawn_schedule(self, entry: Any) -> None:
         self._tasks.setdefault(entry.plugin, []).append(
@@ -606,7 +626,8 @@ class PluginManager:
             text = strip_wake_word(text, getattr(wake, "words", ()) or ())
         return self._registry.match_command(text, allow_bare=decision.addressed)
 
-    async def run_command(self, entry: CommandEntry, event: Any, args: str) -> str | None:
+    async def run_command(self, entry: CommandEntry, event: Any, args: str) -> Any:
+        """执行指令；返回回复文本、None（处理过但不回复）或 FALL_THROUGH（这条不归它管）。"""
         ctx = self._ctx(entry.plugin)
         if ctx is None:
             return f"（插件 {entry.plugin} 已停用）"
@@ -622,6 +643,8 @@ class PluginManager:
         except Exception as exc:  # noqa: BLE001
             logger.exception("插件 %s 的指令 /%s 异常", entry.plugin, entry.name)
             return f"（插件 {entry.plugin} 的 /{entry.name} 执行失败：{exc}）"
+        if result is FALL_THROUGH:
+            return FALL_THROUGH
         return str(result) if result else None
 
     async def filter_inbound(self, events: list[Any]) -> list[Any]:
@@ -632,9 +655,12 @@ class PluginManager:
             if matched is not None:
                 entry, args = matched
                 reply = await self.run_command(entry, event, args)
-                if reply:
-                    await self._host.agent.deliver_reply(event, reply)
-                continue
+                if reply is not FALL_THROUGH:
+                    if reply:
+                        await self._host.agent.deliver_reply(event, reply)
+                    continue
+                # 处理器明确表示这条不归它管（AstrBot 指令的平台 / 权限过滤器不匹配）：
+                # 按普通消息继续，否则消息既不进 LLM 也没有任何提示，等于被静默吞掉
             result = await self._run_message_hooks(event)
             if result is not None and (result.stop or result.reply):
                 if result.reply:
@@ -666,19 +692,34 @@ class PluginManager:
         return final
 
     async def apply_reply_hooks(self, event: Any, reply: str) -> str:
-        for entry in self._registry.hooks("reply"):
-            ctx = self._ctx(entry.plugin)
-            if ctx is None:
-                continue
+        # 钩子里再触发一次投递（AstrBot 的 on_decorating_result 里 event.send() 很常见）
+        # 会重入钩子链：钩子 → 投递 → 钩子 → … 无限任务，一条都发不出去。
+        # 同一事件重入时直接放行原文。事件是 frozen dataclass，走 __dict__ 读写私有标记。
+        try:
+            if event.__dict__.get(_REPLY_HOOK_FLAG):
+                return reply
+            event.__dict__[_REPLY_HOOK_FLAG] = True
+        except AttributeError:  # 没有 __dict__ 的事件对象：退化成不防重入
+            pass
+        try:
+            for entry in self._registry.hooks("reply"):
+                ctx = self._ctx(entry.plugin)
+                if ctx is None:
+                    continue
+                try:
+                    result = await run_with_timeout(
+                        entry.handler(ctx, event, reply), timeout=self._timeout
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.exception("插件 %s 的 reply 钩子异常", entry.plugin)
+                    continue
+                if isinstance(result, str) and result.strip():
+                    reply = result
+        finally:
             try:
-                result = await run_with_timeout(
-                    entry.handler(ctx, event, reply), timeout=self._timeout
-                )
-            except Exception:  # noqa: BLE001
-                logger.exception("插件 %s 的 reply 钩子异常", entry.plugin)
-                continue
-            if isinstance(result, str) and result.strip():
-                reply = result
+                event.__dict__[_REPLY_HOOK_FLAG] = False
+            except AttributeError:
+                pass
         return reply
 
     # ---------- 安装 / 卸载 ----------

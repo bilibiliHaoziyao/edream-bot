@@ -401,3 +401,37 @@ def test_rate_limits_and_ai_label_cannot_be_configured_away():
     assert adapter._limiter._min_interval == 5.0
     assert adapter._limiter._max_per_minute == 2
     assert adapter._ai_label == "（AI 自动回复）"
+
+
+async def test_send_limiter_is_atomic_under_concurrency():
+    """并发调用也必须排队：检查 → 等待 → 记账不能被别的调用插进来。"""
+    now = [0.0]
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    limiter = SendLimiter(5.0, 2, clock=lambda: now[0], sleep=sleep)
+    await asyncio.gather(limiter.wait("a"), limiter.wait("a"), limiter.wait("a"))
+
+    assert slept == [5.0, 55.0]  # 第二笔等会话间隔，第三笔等第一条满 60 秒
+    assert limiter._recent == [0.0, 5.0, 60.0]
+
+
+async def test_send_stops_on_risk_control():
+    """发送路径撞上风控同样要立刻停：通道摘掉，不能等下一条消息再打一次接口。"""
+    from edream.adapters.bilibili import BilibiliDMAdapter, BilibiliDMError
+
+    agent = make_agent()
+    client = FakeClient(send_error=BilibiliDMError(-352, "风控"))
+    adapter = BilibiliDMAdapter(agent, "bili", cookie=COOKIE, read_only=False, client=client)
+
+    await adapter.start()
+    with pytest.raises(BilibiliDMError):
+        await adapter.send(ReplyTarget("private", "2222"), "你好")
+
+    assert adapter.running is False
+    assert adapter.detail.startswith("触发风控")
+    assert "bili" not in agent._reply_handlers
+    await adapter.stop()

@@ -17,6 +17,27 @@ class DocumentError(Exception):
 
 _INSTALL_HINT = 'pip install "edream[agent]"'
 
+# 读取上限：模型一次吃不下几十万字，max_rows / max_pages 又是模型自己传的，
+# 不设上限就能用一份大文档把内存和事件循环线程一起拖死
+MAX_READ_CHARS = 200_000
+MAX_XLSX_ROWS = 5000
+MAX_PDF_PAGES = 200
+
+
+def _clip(text: str) -> str:
+    if len(text) > MAX_READ_CHARS:
+        return text[:MAX_READ_CHARS] + f"\n…（内容超过 {MAX_READ_CHARS} 字，已截断）"
+    return text
+
+
+def _limit(value: Any, default: int, cap: int) -> int:
+    """把模型传来的行数 / 页数收进 [1, cap]；传了非数字就退回默认值。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(number, cap))
+
 
 def _require(module: str, package: str) -> Any:
     try:
@@ -87,7 +108,7 @@ def read_docx(data: bytes) -> str:
     for table in document.tables:
         for row in table.rows:
             lines.append(" | ".join(cell.text.strip() for cell in row.cells))
-    return "\n".join(lines)
+    return _clip("\n".join(lines))
 
 
 # ---------- xlsx ----------
@@ -118,6 +139,7 @@ def read_xlsx(data: bytes, sheet: str = "", max_rows: int = 200) -> str:
         workbook = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except Exception as exc:  # noqa: BLE001 — openpyxl 的异常类型不统一
         raise DocumentError(f"xlsx 解析失败: {exc}") from exc
+    limit = _limit(max_rows, 200, MAX_XLSX_ROWS)
     try:
         if sheet:
             if sheet not in workbook.sheetnames:
@@ -128,11 +150,17 @@ def read_xlsx(data: bytes, sheet: str = "", max_rows: int = 200) -> str:
         else:
             worksheet = workbook[workbook.sheetnames[0]]
         lines: list[str] = []
+        chars = 0
         for index, row in enumerate(worksheet.iter_rows(values_only=True)):
-            if index >= max_rows:
-                lines.append(f"…（只显示前 {max_rows} 行）")
+            if index >= limit:
+                lines.append(f"…（只显示前 {limit} 行）")
                 break
-            lines.append(" | ".join("" if item is None else str(item) for item in row))
+            line = " | ".join("" if item is None else str(item) for item in row)
+            lines.append(line)
+            chars += len(line)
+            if chars > MAX_READ_CHARS:
+                lines.append(f"…（内容超过 {MAX_READ_CHARS} 字，已截断）")
+                break
         return "\n".join(lines)
     finally:
         workbook.close()
@@ -180,14 +208,23 @@ def create_pdf(title: str, paragraphs: Any) -> bytes:
 
 def read_pdf(data: bytes, max_pages: int = 20) -> str:
     pypdf = _require("pypdf", "pypdf")
+    limit = _limit(max_pages, 20, MAX_PDF_PAGES)
     try:
         reader = pypdf.PdfReader(io.BytesIO(data))
-        pages = reader.pages[:max_pages]
-        texts = [page.extract_text() or "" for page in pages]
+        total = len(reader.pages)
+        texts: list[str] = []
+        chars = 0
+        for page in reader.pages[:limit]:
+            text = (page.extract_text() or "").strip()
+            if not text:
+                continue
+            texts.append(text)
+            chars += len(text)
+            if chars > MAX_READ_CHARS:
+                break  # 已经够多了，再抽下去只是白烧 CPU
     except Exception as exc:  # noqa: BLE001 — pypdf 的异常类型不统一
         raise DocumentError(f"pdf 解析失败: {exc}") from exc
-    body = "\n\n".join(text.strip() for text in texts if text.strip())
-    total = len(reader.pages)
-    if total > max_pages:
-        body += f"\n…（共 {total} 页，只读取前 {max_pages} 页）"
-    return body
+    body = "\n\n".join(texts)
+    if total > limit:
+        body += f"\n…（共 {total} 页，只读取前 {limit} 页）"
+    return _clip(body)

@@ -58,15 +58,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def apply_overrides(config: AppConfig, args: argparse.Namespace) -> None:
+    """命令行覆盖写进「当前服务」。
+
+    已有服务列表时 ``llm.provider / base_url / api_key / model`` 只是当前服务的镜像，
+    只改这四个字段不会生效，所以直接改当前服务再同步回去。
+    """
+    current = config.llm.active_provider()
     if args.provider:
-        config.llm.provider = args.provider
+        current.type = args.provider
     if args.model:
-        config.llm.model = args.model
+        current.model = args.model
     if args.base_url:
-        config.llm.base_url = args.base_url
+        current.base_url = args.base_url
     api_key = args.api_key or os.environ.get(API_KEY_ENV, "")
     if api_key:
-        config.llm.api_key = api_key
+        current.api_key = api_key
+    config.llm.sync_legacy()
     config.validate()
 
 

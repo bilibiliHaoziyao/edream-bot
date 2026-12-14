@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import secrets
 import shutil
 import tomllib
 from dataclasses import asdict, dataclass, field, replace
@@ -289,7 +290,8 @@ def _write_toml(path: Path, data: dict[str, Any]) -> None:
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    # 临时文件名带随机后缀：同进程里并发保存（界面连点）不会互相覆盖对方的临时文件
+    temp = target.with_name(f"{target.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp")
     try:
         temp.write_text(dump_config_toml(data), encoding="utf-8")
         tomllib.loads(temp.read_text(encoding="utf-8"))

@@ -265,3 +265,11 @@ def test_spec_fields_and_callback():
     assert config["webhook_port"] == 8081
     assert DOUYIN_SPEC.callback(config)["url"] == "http://127.0.0.1:8081/douyin/webhook"
     assert DOUYIN_SPEC.secret_fields() == ("client_secret", "access_token", "refresh_token")
+
+
+def test_verify_signature_rejects_non_ascii_header_without_error():
+    """非 ASCII 的签名头只能判为不通过，不能抛异常把公开回调打成 500。"""
+    from edream.adapters.douyin import verify_signature
+
+    assert verify_signature(SECRET, "{}", "签名") is False
+    assert verify_signature(SECRET, "{}", "") is False

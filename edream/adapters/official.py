@@ -170,6 +170,8 @@ class QQOfficialClient:
         self._config = config
         self._client = client or httpx.AsyncClient(timeout=30.0)
         self._token = config.token
+        # 手动填的 token 没有过期时间可算：原样使用，直到接口返回 401/403 才尝试刷新
+        self._manual_token = bool(config.token)
         self._token_expires_at: float = 0.0
 
     def _auth_headers(self) -> dict[str, str]:
@@ -177,8 +179,13 @@ class QQOfficialClient:
 
     async def get_access_token(self, force_refresh: bool = False) -> str:
         """取 access_token；过期或强制时用 app_id + secret 刷新。"""
-        if self._token and not force_refresh and time.time() < self._token_expires_at:
+        if self._token and not force_refresh and (self._manual_token or time.time() < self._token_expires_at):
             return self._token
+        if not (self._config.app_id and self._config.secret):
+            raise RuntimeError(
+                "Access Token 已失效：请更新手动填写的 Access Token，"
+                "或补全 App ID + App Secret 让它自动刷新"
+            )
         resp = await self._client.post(
             TOKEN_URL,
             json={"appId": self._config.app_id, "clientSecret": self._config.secret},
@@ -190,6 +197,7 @@ class QQOfficialClient:
             raise RuntimeError(f"获取 access_token 失败: {data}")
         expires_in = float(data.get("expires_in") or 0)
         self._token = token
+        self._manual_token = False
         # 提前 60s 过期，避免临界点失效
         self._token_expires_at = time.time() + max(expires_in - 60.0, 60.0)
         return token
@@ -254,8 +262,12 @@ class QQOfficialAdapter(QQAdapter):
         return f"Webhook {self._config.webhook_host}:{self._config.webhook_port}{self._config.webhook_path}"
 
     def _mark_down(self) -> None:
-        """端口没监听上：不能继续显示「已连接」。"""
+        """端口没监听上：不能继续显示「已连接」，也不能留着出站通道。"""
         self._running = False
+        self.unregister()
+        self._report_failure(
+            f"Webhook 端口 {self._config.webhook_host}:{self._config.webhook_port} 未能监听（可能被占用）"
+        )
 
     def build_app(self) -> FastAPI:
         """构造 Webhook 接收器（独立方法便于测试）。"""

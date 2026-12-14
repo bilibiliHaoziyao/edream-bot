@@ -82,3 +82,24 @@ async def test_search_top_k_ordering(tmp_path):
     assert len(hits) == 2
     scores = [h.score for h in hits]
     assert scores == sorted(scores, reverse=True)
+
+
+async def test_embedder_dimension_change_stops_writes_and_search(tmp_path):
+    """换嵌入器后维度对不上：停写、停查，不能把两种维度的向量混进库里。"""
+    import pytest
+
+    from edream.memory.store import MemoryDimensionError
+
+    path = tmp_path / "memory.db"
+    store = LongTermMemory(path, embedder=HashingEmbedder(dim=256))
+    await store.add("旧嵌入器写的记忆", user_id="alice")
+    store.close()
+
+    switched = LongTermMemory(path, embedder=HashingEmbedder(dim=64))
+    with pytest.raises(MemoryDimensionError):
+        await switched.add("新嵌入器写的记忆", user_id="alice")
+
+    assert switched.count() == 1  # 没有写进去
+    assert await switched.search("记忆", user_id="alice") == []
+    assert await switched.search_global("记忆") == []
+    switched.close()

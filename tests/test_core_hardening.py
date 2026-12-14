@@ -126,7 +126,7 @@ async def test_sanitizer_drop_returns_silence_without_raw_text(tmp_path):
     profiles = UserProfileStore(tmp_path / "mem.db")
     agent = AgentCore(config=config, llm=MockProvider(), profiles=profiles)
 
-    async def fake_recall(events):
+    async def fake_recall(events, key):
         return [
             MemoryHit(
                 text="小明(10001)说他养了猫",

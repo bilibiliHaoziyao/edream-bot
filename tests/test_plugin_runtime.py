@@ -345,7 +345,7 @@ async def test_start_stop_runs_lifecycle_hooks(tmp_path):
     write_plugin(
         manager.plugins_dir,
         "lifecycle",
-        ["hooks"],
+        ["hooks", "storage"],
         "import pathlib\n"
         "def setup(ctx):\n"
         "    async def on_start(_c):\n"

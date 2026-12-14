@@ -95,6 +95,34 @@ async def test_search_strips_em_tags_and_parses():
     await client.aclose()
 
 
+async def test_search_result_uses_description_field():
+    """搜索接口的简介字段是 description（热门列表才是 desc）；null 不能变成字面量 'None'。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "result": [
+                        {
+                            "bvid": "BV1search01",
+                            "title": "搜索结果",
+                            "author": "星空君",
+                            "description": "搜索接口的简介",
+                        },
+                        {"bvid": "BV1search02", "title": "没有简介", "author": "星空君", "desc": None},
+                    ]
+                },
+            },
+        )
+
+    client = make_client(handler)
+    videos = await client.search("天文")
+    assert [v.desc for v in videos] == ["搜索接口的简介", ""]
+    await client.aclose()
+
+
 async def test_bad_code_raises_api_error():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"code": -412, "message": "请求被拦截"})

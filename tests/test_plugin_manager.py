@@ -185,6 +185,46 @@ async def test_builtin_cannot_be_uninstalled(tmp_path):
         await manager.uninstall("core_demo")
 
 
+async def test_builtin_disable_survives_restart(tmp_path):
+    """内置插件被禁用后必须记住：否则面板里关掉、一重启又自己活了。"""
+    manager = make_manager(tmp_path)
+    manager.register_builtin(
+        {"name": "core_demo", "permissions": ["commands"]}, lambda ctx: None
+    )
+    await manager.load_all()
+    assert manager.list_plugins()[0]["loaded"] is True
+
+    await manager.disable("core_demo")
+    assert manager.list_plugins()[0]["loaded"] is False
+
+    restarted = make_manager(tmp_path)  # 同一个插件目录，state.json 还在
+    restarted.register_builtin(
+        {"name": "core_demo", "permissions": ["commands"]}, lambda ctx: None
+    )
+    await restarted.load_all()
+    described = restarted.list_plugins()[0]
+    assert described["enabled"] is False
+    assert described["loaded"] is False
+
+
+async def test_data_dir_requires_storage_permission(tmp_path):
+    manager = make_manager(tmp_path)
+    target = manager.plugins_dir / "stash"
+    target.mkdir(parents=True)
+    (target / "plugin.toml").write_text(
+        PLUGIN_TOML.format(name="stash", desc="存东西", perm="hooks"), encoding="utf-8"
+    )
+    (target / "__init__.py").write_text(
+        "def setup(ctx):\n    (ctx.data_dir / 'x').write_text('1', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    await manager.load_all()
+    described = manager.list_plugins()[0]
+    assert described["loaded"] is False
+    assert "storage" in described["error"]
+    assert not (manager.plugins_dir / ".data" / "stash").exists()
+
+
 async def test_reload_picks_up_new_command(tmp_path):
     manager = make_manager(tmp_path)
     target = write_plugin(manager.plugins_dir, "alpha", cmd="hi")
@@ -456,16 +496,105 @@ def test_tool_name_must_match_openai_constraints():
     assert registry.add_tool("p", "ok_name-1", handler, description="d").name == "ok_name-1"
 
 
-def test_command_alias_conflict_leaves_nothing_registered():
+def test_command_alias_conflict_drops_only_the_alias():
+    """别名撞上别人的主指令：只放弃这个别名，指令本身照常注册（不能整条注册失败）。"""
     registry = PluginRegistry()
 
     async def handler(_ctx, event, args):
         return "x"
 
-    registry.add_command("first", "hi", handler)
-    with pytest.raises(PluginError, match="别名"):
-        registry.add_command("second", "yo", handler, aliases=["hi"])
-    assert registry.match_command("/yo") is None
+    first = registry.add_command("first", "hi", handler)
+    second = registry.add_command("second", "yo", handler, aliases=["hi", "y", "YO", ""])
+    assert second.aliases == ("y",)  # 去重、去空、撞名的 hi 被放弃
+    assert registry.match_command("/yo")[0] is second
+    assert registry.match_command("/y")[0] is second
+    assert registry.match_command("/hi")[0] is first
+    assert [entry.name for entry in registry.commands()] == ["hi", "yo"]
+
+    # 主名撞上不让位的持有方：整条拒绝，且不留半截状态
+    with pytest.raises(PluginError, match="指令 /hi"):
+        registry.add_command("third", "hi", handler)
+    assert registry.match_command("/hi")[0] is first
+    assert registry.match_command("/third") is None
+
+
+def test_alias_never_displaces_a_primary_command():
+    """别名压不过主指令：哪怕持有方可让位，也只是放弃自己的别名。"""
+    registry = PluginRegistry()
+    registry.set_yielding("system")
+
+    async def handler(_ctx, event, args):
+        return "x"
+
+    system = registry.add_command("system", "help", handler, aliases=["h", "帮助"])
+    mine = registry.add_command("mine", "hello", handler, aliases=["help", "h"])
+    # help 是系统指令的主名（别名压不过主名）；h 只是它的别名，系统让出来
+    assert mine.aliases == ("h",)
+    assert registry.match_command("/help")[0] is system
+    assert registry.match_command("/帮助")[0] is system
+    assert registry.match_command("/h")[0] is mine
+
+
+def test_primary_name_takes_a_yielding_alias_without_dropping_the_command():
+    """用户插件的主名撞上系统指令的别名：系统只让出别名，/help 本身保留。"""
+    registry = PluginRegistry()
+    registry.set_yielding("system")
+
+    async def handler(_ctx, event, args):
+        return "x"
+
+    system = registry.add_command("system", "help", handler, aliases=["h", "帮助"])
+    mine = registry.add_command("mine", "h", handler)
+    assert registry.match_command("/h")[0] is mine
+    assert registry.match_command("/help")[0] is system
+    assert registry.match_command("/帮助")[0] is system
+    # 按名字排序：h（mine，无别名）在前，help（system，只剩「帮助」）在后
+    assert [entry.aliases for entry in registry.commands()] == [(), ("帮助",)]
+
+
+def test_primary_name_displaces_a_yielding_command():
+    registry = PluginRegistry()
+    registry.set_yielding("system")
+
+    async def handler(_ctx, event, args):
+        return "x"
+
+    registry.add_command("system", "status", handler, aliases=["状态"])
+    mine = registry.add_command("mine", "status", handler)
+    assert registry.match_command("/status")[0] is mine
+    assert registry.match_command("/状态") is None  # 系统那条整条让位
+
+
+class _UnhashableHandler:
+    """不可哈希的 handler：dataclass 的 __hash__ 要哈希全部字段，set() 去重会直接 TypeError。"""
+
+    __hash__ = None  # type: ignore[assignment]
+
+    async def __call__(self, *_args):
+        return "x"
+
+
+def test_commands_and_counts_survive_unhashable_handler():
+    registry = PluginRegistry()
+    registry.add_command("p", "hi", _UnhashableHandler(), aliases=["h"])
+    assert [entry.name for entry in registry.commands()] == ["hi"]
+    assert registry.commands()[0].aliases == ("h",)
+    assert registry.count_for("p") == {"commands": 1, "tools": 0, "hooks": 0, "schedules": 0}
+
+
+def test_schedule_interval_must_be_finite_and_positive():
+    registry = PluginRegistry()
+
+    async def handler(_ctx):
+        return None
+
+    for bad in (0, -1, float("nan"), float("inf"), -float("inf"), "abc", None):
+        with pytest.raises(PluginError):
+            registry.add_schedule("p", bad, handler)
+    assert registry.schedules() == []
+    assert registry.add_schedule("p", 1.5, handler).interval == 1.5
+    assert registry.add_schedule("p", "30", handler, name="n").interval == 30.0
+    assert [entry.name for entry in registry.schedules()] == ["p-schedule", "n"]
 
 
 def test_match_command_splits_on_any_whitespace():
@@ -532,6 +661,12 @@ async def test_install_reports_auto_enabled(tmp_path):
 
 # ---------- 生命周期 ----------
 
+LIFE_TOML = """name = "life"
+version = "1.0.0"
+description = "生命周期"
+permissions = ["hooks", "storage"]
+"""
+
 LIFECYCLE_PY = '''import pathlib
 
 
@@ -559,9 +694,7 @@ async def test_stop_then_load_all_does_not_double_close(tmp_path):
     manager = make_manager(tmp_path)
     target = manager.plugins_dir / "life"
     target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(
-        PLUGIN_TOML.format(name="life", desc="生命周期", perm="hooks"), encoding="utf-8"
-    )
+    (target / "plugin.toml").write_text(LIFE_TOML, encoding="utf-8")
     (target / "__init__.py").write_text(LIFECYCLE_PY, encoding="utf-8")
 
     await manager.load_all()
@@ -578,9 +711,7 @@ async def test_reloading_releases_previous_instance(tmp_path):
     manager = make_manager(tmp_path)
     target = manager.plugins_dir / "life"
     target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(
-        PLUGIN_TOML.format(name="life", desc="生命周期", perm="hooks"), encoding="utf-8"
-    )
+    (target / "plugin.toml").write_text(LIFE_TOML, encoding="utf-8")
     (target / "__init__.py").write_text(LIFECYCLE_PY, encoding="utf-8")
 
     await manager.load_all()

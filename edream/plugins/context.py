@@ -116,7 +116,8 @@ class PluginContext:
 
     @property
     def data_dir(self) -> Path:
-        """插件私有数据目录（首次访问时创建）。"""
+        """插件私有数据目录（首次访问时创建）；需 ``storage`` 权限。"""
+        self.require("storage")
         base = self._host.plugins_dir or Path.cwd() / "plugins"
         target = Path(base) / ".data" / self._manifest.name
         target.mkdir(parents=True, exist_ok=True)
@@ -243,4 +244,4 @@ class PluginContext:
     async def send(self, platform: str, user_id: str, text: str) -> bool:
         """主动给用户发消息（走 AgentCore 的投递通道）。"""
         self.require("messages")
-        return await self._host.agent.deliver_proactive(platform, user_id, text)
+        return await self._host.agent.deliver_proactive(platform, user_id, text, bypass_gap=True)

@@ -172,3 +172,57 @@ async def test_profile_interaction_incremented(tmp_path):
     agent.submit(MessageEvent(platform="qq", user_id="u1", content="你好"))
     await agent.run_once()
     assert profiles.get("u1")["interactions"] == 1
+
+
+async def test_repeated_group_failure_drops_messages_after_three_rounds():
+    """确定性异常每轮重试都是白烧 LLM、队列满时还会顶掉别人：连续三轮失败后丢弃。"""
+    agent = make_agent()
+    calls = {"n": 0}
+
+    async def boom(key, events, scored_users=None):
+        calls["n"] += 1
+        raise RuntimeError("坏画像")
+
+    agent._run_group = boom  # type: ignore[method-assign]
+    agent.submit(MessageEvent(platform="qq", user_id="u1", content="你好"))
+
+    for _ in range(3):
+        await agent.run_once()
+    assert calls["n"] == 3
+    assert agent.queue.snapshot() == []
+
+    await agent.run_once()
+    assert calls["n"] == 3
+
+
+async def test_reply_target_released_on_silence():
+    """决策沉默时也要清掉出站目标：官方平台的 msg_id 不能一直滞留到目标表上限。"""
+
+    class Silent:
+        name = "silent"
+
+        async def chat(self, messages, **kwargs):
+            return ""
+
+    class FakeAdapter:
+        def __init__(self) -> None:
+            self.discarded: list[str] = []
+
+        async def _handle_reply(self, event, reply):
+            return None
+
+        def discard_targets(self, ids):
+            self.discarded.extend(ids)
+
+    agent = AgentCore(
+        config=AppConfig(memory=MemoryConfig(enabled=False)), llm=Silent()  # type: ignore[arg-type]
+    )
+    adapter = FakeAdapter()
+    agent.register_reply_handler("qq", adapter._handle_reply)
+    event = MessageEvent(platform="qq", user_id="u1", content="你好")
+    agent.submit(event)
+
+    decision = await agent.run_once()
+
+    assert decision is not None and decision.action == "silence"
+    assert adapter.discarded == [event.event_id]

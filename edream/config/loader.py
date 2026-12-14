@@ -596,6 +596,7 @@ def _legacy_adapter_instances(raw: dict[str, Any], build: Any) -> list[dict[str,
         section = dict(raw_section)  # 不改调用方传进来的配置
         enabled = bool(section.pop("enabled", False))
         typed = build(klass, section, f"adapters.{legacy_type}")
+        typed.validate()  # 旧段也过一遍取值校验（端口范围、路径、主机名），非法值不能迁进运行时
         if not enabled and dataclasses.asdict(typed) == dataclasses.asdict(klass()):
             continue
         instances.append(
@@ -657,6 +658,11 @@ class AppConfig:
             return [build(klass, item, f"{label}[{index}]") for index, item in enumerate(raw_items)]
 
         cfg = cls()
+        if strict:
+            # 未知段不能静默丢掉：否则面板整份保存一次，它们就被悄悄抹掉了
+            unknown = set(data) - {spec.name for spec in dataclasses.fields(cls)}
+            if unknown:
+                raise TypeError(f"配置含未知段: {sorted(unknown)}")
         if "llm" in data:
             raw = data["llm"]
             if not isinstance(raw, dict):
@@ -709,11 +715,15 @@ class AppConfig:
             raw_servers = raw.get("servers") or []
             if not isinstance(raw_servers, (list, tuple)):
                 raise ValueError("mcp.servers 必须是数组")
-            servers = [
-                build(MCPServerConfig, item, f"mcp.servers[{index}]")
-                for index, item in enumerate(raw_servers)
-                if isinstance(item, dict)
-            ]
+            servers = []
+            for index, item in enumerate(raw_servers):
+                if not isinstance(item, dict):
+                    if strict:
+                        raise ValueError(
+                            f"mcp.servers[{index}] 必须是表（dict），实际 {type(item).__name__}"
+                        )
+                    continue
+                servers.append(build(MCPServerConfig, item, f"mcp.servers[{index}]"))
             cfg.mcp = build(
                 MCPConfig, {k: v for k, v in raw.items() if k != "servers"}, "mcp"
             )
@@ -753,6 +763,10 @@ class AppConfig:
             raw = data["plugins"]
             if not isinstance(raw, dict):
                 raise ValueError(f"plugins 必须是表（dict），实际 {type(raw).__name__}")
+            if strict:
+                unknown = set(raw) - {"astrbot"}
+                if unknown:
+                    raise TypeError(f"plugins 含未知配置段: {sorted(unknown)}")
             cfg.plugins = PluginsConfig(
                 astrbot=build(
                     AstrBotCompatConfig, raw.get("astrbot", {}), "plugins.astrbot"

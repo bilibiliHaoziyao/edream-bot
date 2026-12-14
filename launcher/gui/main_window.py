@@ -122,6 +122,24 @@ class _ReadyWorker(QThread):
         self.ready.emit(False, reason)
 
 
+class _StopWorker(QThread):
+    """在后台停服务：优雅停机最多等 16 秒，放在 GUI 线程里窗口会直接假死。"""
+
+    done = Signal(str)  # 失败原因；成功为空串
+
+    def __init__(self, service: ServiceProcess, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._service = service
+
+    def run(self) -> None:
+        try:
+            self._service.stop()
+        except Exception as exc:  # noqa: BLE001 — 失败原因原样回给状态栏
+            self.done.emit(str(exc) or type(exc).__name__)
+            return
+        self.done.emit("")
+
+
 class _LogBridge(QObject):
     """把日志线程回调转成 Qt 信号，由 QueuedConnection 投递到 GUI 线程。"""
 
@@ -183,6 +201,7 @@ class MainWindow(QMainWindow):
         self._panel_url: str | None = None
         self._panel_reason = "stopped"
         self._ready_worker: _ReadyWorker | None = None
+        self._stop_worker: _StopWorker | None = None
         self._tray: QSystemTrayIcon | None = None
         self._tray_tip_shown = False
         # 无系统托盘环境（远程桌面/服务会话）下 _build_tray 会提前返回，
@@ -936,14 +955,25 @@ class MainWindow(QMainWindow):
         self._stop_intentional = True
         self._set_status("正在停止服务…")
         self._refresh_state()
-        try:
-            self._service.stop()
+        worker = _StopWorker(self._service, self)
+        worker.done.connect(self._on_service_stopped)
+        worker.finished.connect(self._on_stop_worker_finished)
+        self._stop_worker = worker
+        worker.start()
+
+    def _on_service_stopped(self, error: str) -> None:
+        if error:
+            self._set_status(f"停止服务失败：{error}", error=True)
+        else:
             self._set_status("服务已停止")
-        except Exception as exc:
-            self._set_status(f"停止服务失败：{exc}", error=True)
-        finally:
-            self._busy = False
-            self._refresh_state()
+
+    def _on_stop_worker_finished(self) -> None:
+        worker = self._stop_worker
+        self._stop_worker = None
+        self._busy = False
+        if worker is not None:
+            worker.deleteLater()
+        self._refresh_state()
 
     def _open_panel(self) -> None:
         if self._busy:
@@ -1328,7 +1358,11 @@ class MainWindow(QMainWindow):
 
         线程还在跑就 ``app.quit()`` 会让 QThread 被析构，进程直接 abort。
         """
-        pending = [worker for worker in (self._ready_worker, self._core_worker) if worker is not None]
+        pending = [
+            worker
+            for worker in (self._ready_worker, self._core_worker, self._stop_worker)
+            if worker is not None
+        ]
         for worker in pending:
             worker.requestInterruption()
         deadline = time.monotonic() + WORKER_SHUTDOWN_TIMEOUT

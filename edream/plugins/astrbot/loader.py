@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import logging
 import re
 import sys
 import types
@@ -26,6 +27,9 @@ from edream.core.admin import is_admin
 from edream.plugins.astrbot import shim
 from edream.plugins.context import HookResult
 from edream.plugins.manifest import PluginError
+from edream.plugins.registry import FALL_THROUGH
+
+logger = logging.getLogger("edream.plugins.astrbot")
 
 METADATA_FILENAMES = ("metadata.yaml", "metadata.yml")
 
@@ -107,11 +111,12 @@ def _scalar(value: str) -> Any:
 def parse_metadata_yaml(text: str) -> dict[str, Any]:
     """解析 metadata.yaml（最小 YAML 子集）。
 
-    支持：``key: value``、引号、行内列表、块列表（``- item``）、一层嵌套映射、
-    ``#`` 注释。遇到不支持的写法直接抛 PluginError，不猜。
+    支持：``key: value``、引号、行内列表、块列表（``- item``，缩进或与键同列）、
+    一层嵌套映射、``#`` 注释。遇到不支持的写法直接抛 PluginError，不猜。
     """
     root: dict[str, Any] = {}
-    stack: list[tuple[int, Any]] = [(-1, root)]
+    # (缩进, 容器, 是否与所属键同列)：同列的块列表结束时，下一个同缩进的键要回到父层
+    stack: list[tuple[int, Any, bool]] = [(-1, root, False)]
     pending: tuple[int, dict[str, Any], str] | None = None
     for raw in text.splitlines():
         line = _strip_comment(raw).rstrip()
@@ -119,19 +124,28 @@ def parse_metadata_yaml(text: str) -> dict[str, Any]:
             continue
         indent = len(line) - len(line.lstrip())
         content = line.strip()
+        is_item = content.startswith("- ") or content == "-"
         if pending is not None:
             pending_indent, parent, key = pending
-            if indent > pending_indent:
-                child: Any = [] if content.startswith("- ") else {}
+            if indent > pending_indent or (indent == pending_indent and is_item):
+                child: Any = [] if is_item else {}
                 parent[key] = child
-                stack.append((indent, child))
+                stack.append((indent, child, indent == pending_indent))
             else:
                 parent[key] = None
             pending = None
         while len(stack) > 1 and indent < stack[-1][0]:
             stack.pop()
+        if (
+            len(stack) > 1
+            and indent == stack[-1][0]
+            and stack[-1][2]
+            and isinstance(stack[-1][1], list)
+            and not is_item
+        ):
+            stack.pop()
         container = stack[-1][1]
-        if content.startswith("- "):
+        if is_item:
             if not isinstance(container, list):
                 raise PluginError(f"metadata.yaml 的列表项没有对应的键：{content!r}")
             container.append(_scalar(content[2:]))
@@ -187,15 +201,32 @@ def _import_entry(source: Path, module_name: str) -> Any:
 
 
 def _find_star_class(module: Any, module_name: str) -> type:
-    for obj in vars(module).values():
-        if (
-            inspect.isclass(obj)
+    candidates = list(
+        dict.fromkeys(
+            obj
+            for obj in vars(module).values()
+            if inspect.isclass(obj)
             and obj is not shim.Star
             and issubclass(obj, shim.Star)
             and getattr(obj, "__module__", "").startswith(module_name)
-        ):
-            return obj
-    raise PluginError("入口模块里没有找到继承自 Star 的插件类")
+        )
+    )
+    if not candidates:
+        raise PluginError("入口模块里没有找到继承自 Star 的插件类")
+    # 插件自己的基类（``from .base import BaseStar``）也是 Star 子类：只留最派生的那个，
+    # 否则实例是空基类、0 个处理器，却会被标成「已加载」
+    leaves = [
+        cls
+        for cls in candidates
+        if not any(other is not cls and issubclass(other, cls) for other in candidates)
+    ]
+    if len(leaves) > 1:
+        logger.warning(
+            "入口模块里有 %d 个互不继承的 Star 子类（%s），只实例化第一个",
+            len(leaves),
+            "、".join(cls.__name__ for cls in leaves),
+        )
+    return leaves[0]
 
 
 def _is_admin(host: Any, raw: Any) -> bool:
@@ -204,11 +235,12 @@ def _is_admin(host: Any, raw: Any) -> bool:
 
 
 def _needs_bot_admin(specs: list[dict[str, Any]]) -> bool:
-    """处理器是否标了 PermissionType.ADMIN（仅限机器人管理员）。
+    """处理器是否只给机器人管理员用（注册表里标成 admin_only）。
 
-    判定与消息到达时的 ``_permission_ok`` 保持一致：带 MEMBER 位就是「人人可执行」，
-    只标 ADMIN 才算敏感；群管理员（GROUP_ADMIN / SHARED_GROUP_ADMIN）拿不到平台信息，
-    按「放行」处理，不能在注册表里标成仅管理员。
+    与消息到达时的 ``_permission_ok`` 保持一致：带 MEMBER 位就是「人人可执行」；
+    只标 ADMIN / GROUP_ADMIN / SHARED_GROUP_ADMIN 都算敏感——群管理员信息拿不到，
+    运行时保守地按全局管理员判定，注册表也必须标成仅管理员，否则普通用户执行时
+    谓词不匹配，消息会被静默吞掉。
     """
     permission = shim.PermissionType
     for spec in specs:
@@ -217,7 +249,9 @@ def _needs_bot_admin(specs: list[dict[str, Any]]) -> bool:
         try:
             if spec["permission"] & permission.MEMBER:
                 return False
-            if spec["permission"] & permission.ADMIN:
+            if spec["permission"] & (
+                permission.ADMIN | permission.GROUP_ADMIN | permission.SHARED_GROUP_ADMIN
+            ):
                 return True
         except TypeError:
             # 不是 Flag 值：谓词本来就处理不了，交给消息到达时的错误兜底，别让插件加载失败
@@ -258,10 +292,20 @@ async def _collect_texts(
     request = event.llm_request
     if request is not None and request.prompt.strip():
         # event.request_llm(...)：用给定 prompt 调一次主模型，结果并入回复
-        messages = [{"role": "user", "content": request.prompt}]
-        persona = getattr(getattr(host, "agent", None), "persona_prompt", "")
-        if persona:
-            messages.insert(0, {"role": "system", "content": persona})
+        system = request.system_prompt.strip() or str(
+            getattr(getattr(host, "agent", None), "persona_prompt", "") or ""
+        )
+        messages: list[dict[str, Any]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        for item in request.contexts:  # 插件自己带进来的历史上下文
+            if isinstance(item, dict) and item.get("role") and item.get("content") is not None:
+                messages.append({"role": str(item["role"]), "content": str(item["content"])})
+        messages.append({"role": "user", "content": request.prompt})
+        if request.image_urls or request.func_tool is not None:
+            logger.warning(
+                "AstrBot 插件的 request_llm 带了图片 / 工具，忆梦的这次简单调用不支持，已忽略"
+            )
         try:
             reply = await run_with_timeout(
                 host.agent._llm.chat(messages), timeout=timeout
@@ -422,12 +466,24 @@ def _member_params(member: Any) -> set[str]:
 
 
 def _make_command(
-    name: str, member: Any, specs: list[dict[str, Any]], host: Any, timeout: float
+    name: str,
+    member: Any,
+    specs: list[dict[str, Any]],
+    host: Any,
+    timeout: float,
+    sub_command: str = "",
 ) -> Any:
-    async def handler(_ctx: Any, raw_event: Any, args: str) -> str | None:
+    async def handler(_ctx: Any, raw_event: Any, args: str) -> Any:
         event = shim.AstrMessageEvent(raw_event, host, admin=_is_admin(host, raw_event))
         if not _predicates_ok(specs, event):
-            return None
+            # 过滤器不匹配：AstrBot 里这条消息会继续交给别的处理器 / LLM，
+            # 不能当成「已处理、无回复」吞掉
+            return FALL_THROUGH
+        if sub_command:
+            tokens = args.split(None, 1)
+            if not tokens or tokens[0].lower() != sub_command.lower():
+                return FALL_THROUGH
+            args = tokens[1] if len(tokens) > 1 else ""
         try:
             params = _command_params(member, args)
         except ValueError as exc:
@@ -544,29 +600,10 @@ def _classify(specs: list[dict[str, Any]]) -> str | None:
     return None
 
 
-async def load_astrbot_plugin(
-    manifest: Any,
-    host: Any,
-    registry: Any,
-    *,
-    manager: Any = None,
-    timeout: float = 15.0,
-) -> LoadedAstrBotPlugin:
-    """加载一个 AstrBot 插件并把它的处理器登记进忆梦注册表。"""
-    source = manifest.source
-    if source is None or not Path(source).is_dir():
-        raise PluginError("AstrBot 插件需要目录包（含 metadata.yaml 与 main.py）")
-    source = Path(source)
-    shim.install()
-    module_name = f"edream_plugin_{manifest.name.encode().hex()}"
-    module = _import_entry(source, module_name)
-    star_cls = _find_star_class(module, module_name)
-    context = shim.Context(host, registry, manifest.name, manager=manager)
-    try:
-        instance = star_cls(context, {})
-    except TypeError:
-        instance = star_cls(context)
-
+def _register_handlers(
+    instance: Any, manifest: Any, host: Any, registry: Any, timeout: float
+) -> tuple[list[str], int]:
+    """把实例上的处理器按装饰器登记进注册表；返回（未转译项, 已登记数）。"""
     unsupported: list[str] = []
     registered = 0
     for attr in dir(instance):
@@ -590,17 +627,26 @@ async def load_astrbot_plugin(
             unsupported.append(f"{attr}（{name}）")
             continue
         if kind == "command":
-            spec = next(item for item in specs if item["type"] == "command")
-            registry.add_command(
-                manifest.name,
-                str(spec["name"]),
-                _make_command(str(spec["name"]), member, specs, host, timeout),
-                description=(inspect.getdoc(member) or "").strip().splitlines()[0:1][0]
-                if inspect.getdoc(member)
-                else "",
-                aliases=tuple(spec.get("alias") or ()),
-                admin_only=_needs_bot_admin(specs),
-            )
+            doc = (inspect.getdoc(member) or "").strip()
+            description = doc.splitlines()[0] if doc else ""
+            # 一个方法可以叠多个 @filter.command：每个指令名都要登记，不能只留第一个
+            for spec in (item for item in specs if item["type"] == "command"):
+                name = str(spec["name"])
+                registry.add_command(
+                    manifest.name,
+                    name,
+                    _make_command(
+                        name,
+                        member,
+                        specs,
+                        host,
+                        timeout,
+                        str(spec.get("sub_command") or ""),
+                    ),
+                    description=description,
+                    aliases=tuple(spec.get("alias") or ()),
+                    admin_only=_needs_bot_admin(specs),
+                )
         elif kind == "tool":
             spec = next(item for item in specs if item["type"] == "llm_tool")
             description, schema = _tool_schema(member)
@@ -626,16 +672,48 @@ async def load_astrbot_plugin(
         else:
             registry.add_hook(manifest.name, kind, _make_lifecycle_hook(member))
         registered += 1
+    return unsupported, registered
 
-    initialize = getattr(instance, "initialize", None)
-    if callable(initialize):
-        result = initialize()
-        if inspect.isawaitable(result):
-            await run_with_timeout(result, timeout=timeout)
 
-    import logging
+async def load_astrbot_plugin(
+    manifest: Any,
+    host: Any,
+    registry: Any,
+    *,
+    manager: Any = None,
+    timeout: float = 15.0,
+) -> LoadedAstrBotPlugin:
+    """加载一个 AstrBot 插件并把它的处理器登记进忆梦注册表。"""
+    source = manifest.source
+    if source is None or not Path(source).is_dir():
+        raise PluginError("AstrBot 插件需要目录包（含 metadata.yaml 与 main.py）")
+    source = Path(source)
+    shim.install()
+    module_name = f"edream_plugin_{manifest.name.encode().hex()}"
+    try:
+        module = _import_entry(source, module_name)
+        star_cls = _find_star_class(module, module_name)
+        context = shim.Context(host, registry, manifest.name, manager=manager)
+        try:
+            instance = star_cls(context, {})
+        except TypeError:
+            instance = star_cls(context)
+        unsupported, registered = _register_handlers(
+            instance, manifest, host, registry, timeout
+        )
+        initialize = getattr(instance, "initialize", None)
+        if callable(initialize):
+            if inspect.iscoroutinefunction(initialize):
+                await run_with_timeout(initialize(), timeout=timeout)
+            else:
+                # 同步 initialize 直接跑会卡住事件循环：运行期重载时心跳和所有适配器一起停摆
+                await run_with_timeout(asyncio.to_thread(initialize), timeout=timeout)
+    except BaseException:
+        # 加载到一半失败（或被取消）：模块必须清掉，否则改完代码再重载仍然跑旧代码
+        _drop_modules(module_name)
+        raise
 
-    logging.getLogger("edream.plugins").info(
+    logger.info(
         "AstrBot 插件已加载: %s（处理器 %d 个，未转译 %d 个）",
         manifest.name,
         registered,
