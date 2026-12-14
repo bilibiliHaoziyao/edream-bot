@@ -1,0 +1,270 @@
+"""内置系统指令插件：指令帮助、运行状态、管理员名单与运行维护。
+
+注册时标成「指令名可让位」（PluginManager.register_builtin(..., yield_commands=True)）：
+help / status 这类常见指令名如果被用户插件占了，系统这边让出那一条，
+保证升级不会让现有插件加载失败——不论谁先加载。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, Callable, Iterable
+
+from edream import __version__
+from edream.core.admin import admin_ids, is_admin
+from edream.core.conversation import session_key_of
+from edream.plugins.manifest import PluginError
+from edream.plugins.registry import CommandEntry
+
+MANIFEST: dict[str, Any] = {
+    "name": "system",
+    "version": "0.4.5",
+    "description": "系统指令：指令帮助、运行状态、管理员名单与运行维护",
+    "author": "MuHan Studio",
+    "api_version": 1,
+    "permissions": ["commands"],
+}
+
+# 帮助里最多列出的指令条数：超出只提示数量，避免一条消息刷爆屏幕
+_MAX_HELP_LINES = 40
+_PLATFORM_LABELS = {
+    "qq_onebot": "OneBot 接入，填 QQ 号",
+    "qq_official": "QQ 官方机器人，填 openid",
+    "console": "控制台",
+}
+
+
+def _command_line(entry: CommandEntry) -> str:
+    """一行指令说明：``🔒 /admin list | add <用户id> — 管理管理员名单``。"""
+    lock = "🔒 " if entry.admin_only else ""
+    usage = entry.usage.strip()
+    if usage and usage != f"/{entry.name}":
+        head = f"{lock}{usage}"
+    else:
+        head = f"{lock}/{entry.name}"
+    if entry.aliases:
+        head += f"（别名 {' / '.join(entry.aliases)}）"
+    return f"  {head} — {entry.description or '（无说明）'}"
+
+
+def _log_reload_result(task: "asyncio.Task[Any]") -> None:
+    """后台重载（指令超时后）跑完时把异常取走并记一行，不留「never retrieved」。"""
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logging.getLogger("edream.plugins.system").warning("后台重载失败: %s", error)
+
+
+def render_help(entries: Iterable[CommandEntry], persona_name: str) -> str:
+    """把全部已注册指令按插件分组渲染成帮助文本（system 自己的指令排在最后）。"""
+    grouped: dict[str, list[CommandEntry]] = {}
+    for entry in entries:
+        grouped.setdefault(entry.plugin, []).append(entry)
+    lines = [
+        f"{persona_name} · 指令帮助",
+        "发送「/指令 参数」即可；点名之后（@ 他 / 唤醒词）可以省略斜杠。",
+        "带 🔒 的指令仅管理员可用。",
+    ]
+    shown = 0
+    hidden = 0
+    for plugin in sorted(grouped, key=lambda name: (name == "system", name)):
+        rows = []
+        for entry in sorted(grouped[plugin], key=lambda item: item.name):
+            if shown >= _MAX_HELP_LINES:
+                hidden += 1
+                continue
+            rows.append(_command_line(entry))
+            shown += 1
+        if rows:
+            lines.append(f"【{plugin}】")
+            lines.extend(rows)
+    if hidden:
+        lines.append(f"……另有 {hidden} 条指令未列出（可在插件页查看各插件）")
+    return "\n".join(lines)
+
+
+def setup(ctx: Any) -> Any:
+    """注册系统指令；与用户插件撞名的指令只告警跳过，不影响其余指令。"""
+
+    def command(
+        name: str,
+        handler: Callable[..., Any],
+        *,
+        description: str,
+        usage: str,
+        aliases: tuple[str, ...] = (),
+        admin_only: bool = False,
+    ) -> None:
+        try:
+            ctx.register_command(
+                name,
+                handler,
+                description=description,
+                usage=usage,
+                aliases=aliases,
+                admin_only=admin_only,
+            )
+        except PluginError as exc:
+            ctx.logger.warning("系统指令 /%s 未注册：%s", name, exc)
+
+    # ---------- 公开指令 ----------
+
+    async def _help(_c: Any, _event: Any, _args: str) -> str:
+        return render_help(ctx.commands(), ctx.config.persona.name)
+
+    async def _status(_c: Any, event: Any, _args: str) -> str:
+        config = ctx.config
+        manager = ctx.manager
+        loaded = (
+            len([item for item in manager.list_plugins() if item["loaded"]])
+            if manager is not None
+            else 0
+        )
+        platform = str(getattr(event, "platform", "") or "")
+        user_id = str(getattr(event, "user_id", "") or "")
+        id_hint = _PLATFORM_LABELS.get(platform, platform)
+        wake = "开启（未唤醒的消息只进上下文）" if config.wake.enabled else "关闭（每条消息都判断）"
+        return "\n".join(
+            [
+                f"{config.persona.name} v{__version__}",
+                f"模型：{config.llm.model}（{config.llm.provider}）",
+                f"插件：已加载 {loaded} 个，指令 {len(ctx.commands())} 条",
+                f"唤醒门控：{wake}",
+                f"你的用户 id：{user_id or '（未知）'}（{id_hint}）",
+                f"管理员：{'是' if is_admin(config, event) else '否'}",
+            ]
+        )
+
+    # ---------- 管理员指令 ----------
+
+    def _save(result: Any) -> bool:
+        """把补丁结果同步进运行时并落盘；返回是否写进配置文件。"""
+        from edream.webui_api import resolve_config_path, save_config_file
+
+        if result.reloaded:
+            ctx.agent.sync_runtime_config(result.reloaded)
+        return save_config_file(result.saved_config, resolve_config_path(ctx.config_path))
+
+    async def _admin(_c: Any, _event: Any, args: str) -> str:
+        parts = args.split()
+        action = parts[0].lower() if parts else "list"
+        users = list(ctx.config.admin.users)
+        if action == "list":
+            listed = "、".join(users) if users else "（未设置）"
+            extra = sorted(admin_ids(ctx.config) - set(users))
+            tail = f"\nAstrBot 管理员：{'、'.join(extra)}" if extra else ""
+            return f"管理员名单：{listed}{tail}"
+        if action not in ("add", "remove"):
+            return "用法：/admin list | add <用户id> | remove <用户id>"
+        if len(parts) < 2:
+            return f"用法：/admin {action} <用户id>"
+        target = parts[1].strip()
+        if action == "add":
+            if target in users:
+                return f"{target} 已经是管理员"
+            users.append(target)
+        elif target not in users:
+            return f"{target} 不在管理员名单里"
+        else:
+            users.remove(target)
+        try:
+            saved = _save(ctx.config.apply_runtime_patch({"admin": {"users": users}}))
+        except (ValueError, TypeError) as exc:
+            return f"（管理员名单更新失败：{exc}）"
+        verb = "已添加" if action == "add" else "已移除"
+        note = "" if saved else "（配置文件落盘失败，重启后失效）"
+        return f"{verb}管理员 {target}{note}"
+
+    async def _reload(_c: Any, _event: Any, args: str) -> str:
+        manager = ctx.manager
+        if manager is None:
+            return "（插件系统未接入）"
+        name = args.strip()
+        # 指令有执行超时：重载一旦被取消会停在「卸了一半」的中间态，这里用 shield
+        # 让它在后台跑完（用户看到的是超时提示，插件系统本身保持一致）
+        task = asyncio.ensure_future(manager.reload(name) if name else manager.load_all())
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(_log_reload_result)
+            raise
+        except PluginError as exc:
+            return f"（重载失败：{exc}）"
+        items = manager.list_plugins()
+        loaded = [item["name"] for item in items if item["loaded"]]
+        failed = [f"{item['name']}：{item['error']}" for item in items if item["error"]]
+        scope = f"插件 {name}" if name else "全部插件"
+        lines = [f"已重载{scope}：成功 {len(loaded)} 个"]
+        lines.extend(f"  失败 {item}" for item in failed)
+        return "\n".join(lines)
+
+    async def _preset(_c: Any, _event: Any, args: str) -> str:
+        from edream.config.presets import PRESETS, apply_preset
+
+        mode = args.strip().lower()
+        options = " | ".join(PRESETS)
+        if not mode:
+            current = ctx.config.preset.mode
+            label = PRESETS[current].label if current in PRESETS else current
+            return f"当前预设：{label}（{current}）\n切换：/preset {options}"
+        if mode not in PRESETS:
+            return f"未知预设 {mode}；可选：/preset {options}"
+        try:
+            result, changed = apply_preset(ctx.config, mode)
+        except (ValueError, TypeError) as exc:
+            return f"（预设切换失败：{exc}）"
+        saved = _save(result)
+        note = "" if saved else "（配置文件落盘失败，重启后失效）"
+        restart = "；部分设置需重启后生效" if result.restart_required else ""
+        return f"已切换到 {PRESETS[mode].label}（改动 {len(changed)} 项{restart}）{note}"
+
+    async def _reset(_c: Any, event: Any, _args: str) -> str:
+        ctx.agent.reset_conversation(session_key_of(event, ctx.config.conversation))
+        return "（当前会话的短期上下文已清空，长期记忆保留）"
+
+    command(
+        "help",
+        _help,
+        description="列出全部指令与用法",
+        usage="/help",
+        aliases=("h", "帮助"),
+    )
+    command(
+        "status",
+        _status,
+        description="查看运行状态与自己的用户 id",
+        usage="/status",
+        aliases=("状态",),
+    )
+    command(
+        "admin",
+        _admin,
+        description="管理管理员名单（用户 id）",
+        usage="/admin list | add <用户id> | remove <用户id>",
+        aliases=("管理员",),
+        admin_only=True,
+    )
+    command(
+        "reload",
+        _reload,
+        description="重载全部插件，或重载指定插件",
+        usage="/reload [插件名]",
+        admin_only=True,
+    )
+    command(
+        "preset",
+        _preset,
+        description="查看或切换预设（激进 / 均衡 / 经济）",
+        usage="/preset [aggressive | balanced | economy]",
+        admin_only=True,
+    )
+    command(
+        "reset",
+        _reset,
+        description="清空当前会话的短期上下文",
+        usage="/reset",
+        admin_only=True,
+    )
+    return None

@@ -382,6 +382,50 @@ class PresetConfig:
 
 
 @dataclass
+class WakeConfig:
+    """唤醒门控：哪些消息能让忆梦开口。
+
+    enabled:
+        开启后只有「被唤醒」的消息才进模型决策，其余消息只进短期上下文（让忆梦
+        被唤醒时看得见前情）；关闭后每条消息都交给模型判断（旧行为）。
+    words:
+        额外唤醒词：消息句首命中即唤醒（大小写不敏感）。默认空，只认 @ 与 / 指令。
+    private_always:
+        私聊一律唤醒（默认开启）；群里才需要点名。
+    """
+
+    enabled: bool = True
+    words: list[str] = field(default_factory=list)
+    private_always: bool = True
+
+    def validate(self) -> None:
+        for word in self.words:
+            if not isinstance(word, str) or not word.strip():
+                raise ValueError("wake.words 不能包含空唤醒词")
+            if len(word.strip()) > 64:
+                raise ValueError("wake.words 的单个唤醒词不能超过 64 个字符")
+
+
+@dataclass
+class AdminConfig:
+    """管理员名单：能执行敏感指令的用户 id。
+
+    OneBot 接入填 QQ 号；QQ 官方机器人填 openid。控制台（面板对话 / CLI）始终算管理员。
+    """
+
+    users: list[str] = field(default_factory=list)
+
+    def validate(self) -> None:
+        for user_id in self.users:
+            if not isinstance(user_id, str) or not user_id.strip():
+                raise ValueError("admin.users 不能包含空用户 id")
+            if any(ch.isspace() for ch in user_id):
+                raise ValueError(f"admin.users 的用户 id 不能含空白: {user_id!r}")
+            if len(user_id) > 128:
+                raise ValueError("admin.users 的单个用户 id 不能超过 128 个字符")
+
+
+@dataclass
 class AstrBotCompatConfig:
     """AstrBot 插件转译层配置。
 
@@ -438,6 +482,8 @@ class AppConfig:
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     preset: PresetConfig = field(default_factory=PresetConfig)
+    wake: WakeConfig = field(default_factory=WakeConfig)
+    admin: AdminConfig = field(default_factory=AdminConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -529,6 +575,10 @@ class AppConfig:
             cfg.proactive = build(ProactiveConfig, data["proactive"], "proactive")
         if "preset" in data:
             cfg.preset = build(PresetConfig, data["preset"], "preset")
+        if "wake" in data:
+            cfg.wake = build(WakeConfig, data["wake"], "wake")
+        if "admin" in data:
+            cfg.admin = build(AdminConfig, data["admin"], "admin")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -585,6 +635,8 @@ class AppConfig:
         self.proactive.validate()
         self.plugins.validate()
         self.preset.validate()
+        self.wake.validate()
+        self.admin.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

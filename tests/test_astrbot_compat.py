@@ -12,7 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from edream.config import AppConfig, AstrBotCompatConfig, MemoryConfig, PluginsConfig
+from edream.config import (
+    AdminConfig,
+    AppConfig,
+    AstrBotCompatConfig,
+    MemoryConfig,
+    PluginsConfig,
+)
 from edream.core import AgentCore, MessageEvent
 from edream.llm import MockProvider
 from edream.plugins import PluginHost, PluginManager
@@ -98,6 +104,16 @@ class AdminPlugin(Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def ban(self, event):
         yield event.plain_result("已封禁")
+
+    @filter.command("kick")
+    @filter.permission_type(filter.PermissionType.ADMIN | filter.PermissionType.MEMBER)
+    async def kick(self, event):
+        yield event.plain_result("已踢出")
+
+    @filter.command("mute")
+    @filter.permission_type("admin")
+    async def mute(self, event):
+        yield event.plain_result("已禁言")
 '''
 
 
@@ -332,17 +348,41 @@ async def test_admin_only_command(tmp_path):
     await manager.load_all()
     agent.attach_plugin_manager(manager)
 
-    # 普通 QQ 用户：不是管理员，指令不执行
+    # 普通 QQ 用户：不是管理员，指令不执行，只收到一条「仅管理员可用」的提示
     await agent.run_for_event(MessageEvent(platform="qq", user_id="u2", content="/ban"))
-    assert agent.replies == []
+    assert agent.replies == ["（/ban 仅管理员可用）"]
     # 控制台始终算管理员
     await agent.run_for_event(MessageEvent(platform="console", user_id="me", content="/ban"))
-    assert agent.replies == ["已封禁"]
+    assert agent.replies[-1] == "已封禁"
 
-    # 配置里列出的管理员也放行
+    # AstrBot 名单里的管理员放行
     agent._config.plugins = PluginsConfig(astrbot=AstrBotCompatConfig(admins=["u2"]))
     await agent.run_for_event(MessageEvent(platform="qq", user_id="u2", content="/ban"))
     assert agent.replies[-1] == "已封禁"
+
+    # 全局 [admin] 名单里的管理员同样放行
+    agent._config.plugins = PluginsConfig(astrbot=AstrBotCompatConfig(admins=[]))
+    agent._config.admin = AdminConfig(users=["u2"])
+    await agent.run_for_event(MessageEvent(platform="qq", user_id="u2", content="/ban"))
+    assert agent.replies[-1] == "已封禁"
+
+
+async def test_permission_flags_that_are_not_admin_only(tmp_path):
+    """ADMIN|MEMBER 按「人人可执行」处理；非 Flag 的权限值不能让插件加载失败。"""
+    agent = make_agent(tmp_path)
+    manager = make_manager(tmp_path, agent)
+    write_astrbot_plugin(manager.plugins_dir, name="admin", main=ADMIN_MAIN_PY)
+    await manager.load_all()
+    agent.attach_plugin_manager(manager)
+
+    admin_only = {entry.name: entry.admin_only for entry in manager.registry.commands()}
+    assert admin_only == {"ban": True, "kick": False, "mute": False}
+
+    await agent.run_for_event(MessageEvent(platform="qq", user_id="u2", content="/kick"))
+    assert agent.replies[-1] == "已踢出"
+    # 权限值是字符串：谓词处理不了，执行时给出错误文本，而不是整包加载失败
+    await agent.run_for_event(MessageEvent(platform="qq", user_id="u2", content="/mute"))
+    assert "执行失败" in agent.replies[-1]
 
 
 # ---------- 共存与桩模块 ----------

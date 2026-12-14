@@ -3,6 +3,7 @@ from edream.config.hot_reload import RuntimeApplyResult
 from edream.config.loader import (
     DEFAULT_CONFIG_FILENAME,
     AdaptersConfig,
+    AdminConfig,
     AgentConfig,
     AppConfig,
     AstrBotCompatConfig,
@@ -19,6 +20,7 @@ from edream.config.loader import (
     QQOfficialConfig,
     QQOneBotConfig,
     ReplyConfig,
+    WakeConfig,
     WebUIConfig,
 )
 from edream.config.m3 import (
@@ -31,6 +33,7 @@ from edream.config.m3 import (
 __all__ = [
     "DEFAULT_CONFIG_FILENAME",
     "AdaptersConfig",
+    "AdminConfig",
     "AgentConfig",
     "AppConfig",
     "AstrBotCompatConfig",
@@ -52,6 +55,7 @@ __all__ = [
     "RelationConfig",
     "ReplyConfig",
     "RuntimeApplyResult",
+    "WakeConfig",
     "WebUIConfig",
     "dump_config_toml",
 ]

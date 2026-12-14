@@ -303,6 +303,7 @@ const ROUTES = {
   config:    { title: '配置',   render: renderConfig },
   presets:   { title: '预设',   render: renderPresets },
   plugins:   { title: '插件',   render: renderPlugins },
+  admins:    { title: '管理员', render: renderAdmins },
   logs:      { title: '日志',   render: renderLogs },
 };
 
@@ -1607,7 +1608,76 @@ async function renderPresets(view) {
   });
 }
 
-/* ---------------- 视图 6：日志 ---------------- */
+/* ---------------- 视图 6：管理员 ---------------- */
+
+/* 文本框内容 -> 用户 id 列表：按行 / 逗号 / 空格切分，去空去重 */
+function parseAdminIds(text) {
+  const seen = new Set();
+  return String(text || '')
+    .split(/[\s,，、;；]+/)
+    .map((item) => item.trim())
+    .filter((item) => item && !seen.has(item) && seen.add(item));
+}
+
+async function renderAdmins(view) {
+  const data = await getJSON('/api/admins');
+  const users = Array.isArray(data.users) ? data.users : [];
+  const commands = Array.isArray(data.commands) ? data.commands : [];
+
+  view.innerHTML = `
+    <section class="ba-panel panel">
+      <header class="panel-head">${icon('i-user', 'panel-icon')}<h3>管理员</h3></header>
+      <div class="panel-body">
+        <p class="ba-help admin-help">管理员可以执行带 🔒 的敏感指令：${commands.map((name) => `<code>/${esc(name)}</code>`).join(' ')}。面板「对话」页与命令行始终是管理员，不用在这里填写。</p>
+        <p class="ba-help">用户 id 怎么找：OneBot 接入填 <strong>QQ 号</strong>，QQ 官方机器人填 <strong>openid</strong>。让对方给忆梦发一句 <code>/status</code>，回复里会带上他自己的用户 id。</p>
+        <label class="field-label" for="admins-input">
+          <span class="label-text">管理员用户 id</span>
+          <code class="field-key">admin.users</code>
+          <span class="label-hint">每行一个；留空表示没有平台管理员</span>
+        </label>
+        <textarea class="ba-input" id="admins-input" spellcheck="false" autocomplete="off" placeholder="例如：&#10;10001&#10;10002">${esc(users.join('\n'))}</textarea>
+        <div class="plugin-foot admin-foot">
+          <button class="ba-button" id="admins-save-btn">${icon('i-save')}保存</button>
+          <button class="ba-button ba-button--secondary" id="admins-reload-btn">${icon('i-refresh')}重新载入</button>
+          <span class="topbar-hint" id="admins-count"></span>
+        </div>
+      </div>
+    </section>`;
+
+  const input = $('#admins-input');
+  const saveBtn = $('#admins-save-btn');
+  const reloadBtn = $('#admins-reload-btn');
+  const refreshCount = () => {
+    const total = parseAdminIds(input.value).length;
+    $('#admins-count').textContent = total ? `当前 ${total} 个管理员` : '当前没有平台管理员';
+  };
+  refreshCount();
+  input.addEventListener('input', refreshCount);
+
+  reloadBtn.addEventListener('click', () => route());
+
+  saveBtn.addEventListener('click', async () => {
+    if (saveBtn.disabled) return;
+    const next = parseAdminIds(input.value);
+    saveBtn.disabled = true;
+    try {
+      const resp = await sendJSON('PUT', '/api/admins', { users: next });
+      if (resp.saved === false) {
+        toast('管理员名单已生效，但配置文件落盘失败，重启后会丢失', 'error');
+      } else {
+        toast(next.length ? `已保存，共 ${next.length} 个管理员` : '已清空管理员名单');
+      }
+      input.value = (Array.isArray(resp.users) ? resp.users : next).join('\n');
+      refreshCount();
+    } catch (e) {
+      toast(`保存失败：${e.message}`, 'error');
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+}
+
+/* ---------------- 视图 7：日志 ---------------- */
 
 const LOG_LEVEL_CLASS = {
   error: 'badge-danger', critical: 'badge-danger',

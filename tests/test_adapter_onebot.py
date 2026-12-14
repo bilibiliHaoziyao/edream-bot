@@ -8,8 +8,8 @@ from edream.adapters.onebot import (
     OneBotAdapter,
     build_send_group_msg,
     build_send_private_msg,
-    message_to_text,
     parse_onebot_event,
+    parse_onebot_message,
 )
 from edream.config import AppConfig, MemoryConfig, QQOneBotConfig
 from edream.llm import MockProvider
@@ -30,16 +30,36 @@ def _make_adapter(config: QQOneBotConfig | None = None, connect_factory=None) ->
     )
 
 
-def test_message_to_text_variants():
-    assert message_to_text("纯文本") == "纯文本"
+def test_parse_message_variants():
+    assert parse_onebot_message("纯文本") == ("纯文本", False)
     segments = [
         {"type": "text", "data": {"text": "你好"}},
         {"type": "image", "data": {"file": "a.jpg"}},
         {"type": "text", "data": {"text": "世界"}},
     ]
-    assert message_to_text(segments) == "你好世界"
-    assert message_to_text(None) == ""
-    assert message_to_text(12345) == ""
+    assert parse_onebot_message(segments) == ("你好世界", False)
+    assert parse_onebot_message(None) == ("", False)
+    assert parse_onebot_message(12345) == ("", False)
+
+
+def test_parse_message_detects_at_self():
+    # 消息段形态：@ 自己才算点名，@ 别人 / @ 全体不算
+    def segments(qq: str) -> list[dict]:
+        return [
+            {"type": "at", "data": {"qq": qq}},
+            {"type": "text", "data": {"text": "在吗"}},
+        ]
+
+    assert parse_onebot_message(segments("10001"), "10001") == ("在吗", True)
+    assert parse_onebot_message(segments("10002"), "10001") == ("在吗", False)
+    assert parse_onebot_message(segments("all"), "10001") == ("在吗", False)
+    # CQ 串形态：@ 段从正文里去掉，其余 CQ 码原样保留
+    assert parse_onebot_message("[CQ:at,qq=10001] 在吗", "10001")[0].strip() == "在吗"
+    assert parse_onebot_message("[CQ:at,qq=10001] 在吗", "10001")[1] is True
+    assert parse_onebot_message("[CQ:at,qq=10002] 在吗", "10001")[1] is False
+    assert parse_onebot_message("[CQ:face,id=14]你好", "10001") == ("[CQ:face,id=14]你好", False)
+    # 拿不到 self_id 时保守认为有 @ 就是在叫机器人
+    assert parse_onebot_message(segments("10002"))[1] is True
 
 
 def test_parse_private_message():
@@ -49,6 +69,7 @@ def test_parse_private_message():
     assert parsed.chat_type == "private"
     assert parsed.chat_id == parsed.sender_id == "10001"
     assert parsed.content == "早上好"
+    assert parsed.is_at is False
 
 
 def test_parse_group_message_with_segments():
@@ -63,6 +84,22 @@ def test_parse_group_message_with_segments():
     assert parsed is not None
     assert parsed.chat_id == "555"
     assert parsed.content == "群聊消息"
+    assert parsed.is_at is False
+
+
+def test_parse_group_message_at_self():
+    data = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 555,
+        "user_id": 10002,
+        "self_id": 10001,
+        "message": [{"type": "at", "data": {"qq": "10001"}}, {"type": "text", "data": {"text": "在吗"}}],
+    }
+    parsed = parse_onebot_event(data)
+    assert parsed is not None
+    assert parsed.content == "在吗"
+    assert parsed.is_at is True
 
 
 def test_parse_rejects_non_message_events():

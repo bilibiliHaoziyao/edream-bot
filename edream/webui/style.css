@@ -623,3 +623,14 @@ textarea.ba-input.json {
 .preset-table { width: 100%; }
 .preset-table td:first-child { white-space: nowrap; }
 .preset-table td:nth-child(2), .preset-table td:nth-child(3) { word-break: break-all; }
+
+/* 管理员页：名单输入框占满宽度，操作行与说明留出间距 */
+.admin-foot { margin-top: .9rem; }
+.admin-help { overflow-wrap: anywhere; }
+#admins-input { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+/* 底部导航共 7 项：窄屏放开单项最小宽度，否则整条导航会在 360px 以下的屏幕溢出 */
+@media (max-width: 600px) {
+  .ba-bottom-nav { gap: 0; padding-left: 6px; padding-right: 6px; }
+  .ba-bottom-nav__item { min-width: 0; padding-left: .1rem; padding-right: .1rem; }
+}

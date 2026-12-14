@@ -53,11 +53,13 @@ def setup(ctx):
 
 | ctx 成员 | 说明 |
 |---|---|
-| `ctx.register_command(name, handler, *, description, usage, aliases)` | 需 `commands` 权限 |
+| `ctx.register_command(name, handler, *, description, usage, aliases, admin_only)` | 需 `commands` 权限；`admin_only=True`（0.4.5）表示仅管理员可执行 |
 | `ctx.register_tool(name, handler, *, description, parameters)` | 需 `tools` 权限；`parameters` 是 JSON Schema |
 | `ctx.on(event, handler)` | 需 `hooks` 权限 |
 | `ctx.schedule(interval_seconds, handler, *, name)` | 需 `schedule` 权限 |
 | `await ctx.send(platform, user_id, text)` | 主动发消息，需 `messages` 权限 |
+| `ctx.commands()` | 0.4.5：全部已注册指令的只读快照（`CommandEntry` 列表，含别名与 `admin_only`） |
+| `ctx.manager` / `ctx.config_path` | 0.4.5：插件管理器 / 配置文件路径（写配置、触发重载时用） |
 | `ctx.data_dir` | 插件私有数据目录（自动创建） |
 | `ctx.logger` | 独立 logger（`edream.plugins.<name>`） |
 | `ctx.config` / `ctx.agent` / `ctx.profiles` | 宿主对象，逃生舱 |
@@ -75,7 +77,7 @@ def setup(ctx):
 | `start` / `stop` 钩子 | `async def h(ctx)` | 无 |
 | 定时任务 | `async def h(ctx)` | 无 |
 
-`event` 是 `MessageEvent`：`platform` / `user_id` / `content` / `group_id` / `sender_name` / `chat_type` / `timestamp` / `event_id`。
+`event` 是 `MessageEvent`：`platform` / `user_id` / `content` / `group_id` / `sender_name` / `chat_type` / `timestamp` / `event_id` / `is_at`（0.4.5，这条消息是否 @ 了机器人自己）。
 
 `llm_request` 钩子在决策引擎调用 LLM 之前触发，`request` 是 `edream.core.decision.LLMRequest`（字段与 AstrBot 的 `ProviderRequest` 对齐：`system_prompt` / `prompt` / `contexts` / `session_id` / `image_urls` / `func_tool` / `event`），改完按新值重新组装消息。
 
@@ -219,7 +221,7 @@ plugins/
 | `@filter.command("x", alias={...})` | 指令（`/x 参数`）；处理器签名里的额外参数按类型注解从参数串解析 |
 | `@filter.llm_tool("name")` | 模型工具；参数 schema 从函数注释的 `Args:` 段解析（`名字(类型): 说明`） |
 | `@filter.event_message_type(...)` / `@filter.regex(...)` | `message` 钩子（带类型 / 正则过滤）；`event.stop_event()` 终止事件 |
-| `@filter.permission_type(ADMIN)` | 管理员判定：`plugins.astrbot.admins` 里的用户 id，控制台始终算管理员 |
+| `@filter.permission_type(ADMIN)` | 管理员判定：`[admin] users` 与 `[plugins.astrbot] admins` 里的用户 id，控制台始终算管理员；非管理员执行时回一条「仅管理员可用」（0.4.5 起不再是静默不回应） |
 | `@filter.platform_adapter_type(...)` | 平台过滤（`qq_official` / `qq_onebot` / `console`） |
 | `@filter.on_llm_request()` | `llm_request` 钩子，可改写 `req.system_prompt` / `req.prompt` / `req.contexts` |
 | `@filter.on_decorating_result()` | `reply` 钩子（改写最终出站文本） |
@@ -236,3 +238,37 @@ plugins/
 - `context.get_db()` / `register_web_api()` / `get_platform()` / 自定义 Provider / 文转图 / 流式发送：调用时抛 `NotImplementedError`，错误信息写明缺的是哪个 API。
 - 插件自己的 `_conf_schema.json` 配置项没有接入，`Star` 的 `config` 传入空字典。
 - AstrBot 插件不支持在线更新（`repo` 是仓库主页而不是发布清单），重新安装即可。
+
+## 9. 唤醒、指令与管理员（0.4.5）
+
+### 9.1 指令什么时候会被执行
+
+0.4.5 起忆梦默认开启唤醒门控：只有被唤醒的消息（@ 他、句首 `/`、句首唤醒词、私聊）才会走到插件层，未唤醒的消息只进短期上下文。
+
+- **指令自带唤醒**：`/指令 参数` 的句首 `/` 本身就是唤醒触发，所以指令照常执行。
+- **点名后可以省略斜杠**：消息 @ 了机器人或以唤醒词开头时，`@忆梦 help` 与 `/help` 等价；没点名时 `help` 只是普通聊天，不会被当成指令。
+- **钩子只看得到被唤醒的消息**：`message` 钩子（含 AstrBot 的 `event_message_type` / `regex` 处理器）不再收到未唤醒的群消息——否则钩子一回复就等于没被叫到也开口。要让每条消息都过钩子，把 `[wake] enabled` 设为 `false`。
+- **指令回复照常写进会话历史**，忆梦后续能接上；先清空会话的指令（如 `/reset`）清空后只留下它自己这一来一回。
+- 指令没被唤醒机制拦截：只要 `[wake] enabled = false`，就是 0.4.4 之前的「每条消息都判断」。
+
+### 9.2 管理员
+
+`register_command(..., admin_only=True)` 的指令只对管理员执行，其余用户会收到一条「仅管理员可用」的提示。管理员 = `[admin] users` 与 `[plugins.astrbot] admins` 里的用户 id，外加面板「对话」页与命令行（平台标识为 `console`）。
+
+```python
+ctx.register_command(
+    "clear",
+    clear_command,
+    description="清空自己的缓存",
+    usage="/clear",
+    admin_only=True,          # 非管理员执行时由主程序直接拒绝，不会进 handler
+)
+```
+
+### 9.3 内置系统指令插件
+
+`system` 是随主程序发布的内置插件（不出现在插件目录里、不可卸载），提供 `/help` `/status` `/admin` `/reload` `/preset` `/reset`。`/help` 汇总**全部插件**的指令，所以你的指令只要在启动时注册成功，就会自动出现在帮助里；带 `admin_only` 的指令会标 🔒。
+
+- 系统指令的指令名**可让位**：你的插件无论全量加载、重载还是启用，都能拿到 `help` / `status` 等名字——撞到主名时系统那条整条摘除，只撞到别名时仅让出别名，不会让你的插件加载失败；系统自己后加载撞名则跳过那一条。
+- 想知道当前注册了哪些指令，可在 handler 里调 `ctx.commands()`。
+- 需要重载插件或写配置时用 `ctx.manager`（`reload` / `load_all` / `list_plugins`）与 `ctx.config_path`（配合 `edream.webui_api.save_config_file`）。

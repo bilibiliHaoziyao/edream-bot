@@ -6,6 +6,39 @@
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-14
+
+### Added（唤醒词、指令与管理员）
+
+- **唤醒门控**（`edream/core/wake.py`）：默认只有被唤醒的消息才进模型决策——@ 他、句首 `/`、句首唤醒词、私聊（`private_always`），以及主动回复引擎自己发起的搭话。没被唤醒的消息只进短期上下文（被叫到时看得见前情），不调模型、不写长期记忆、不动关系分。
+  - `MessageEvent.is_at` / `ParsedInbound.is_at`：官方 Bot 的群消息事件本身就是 @ 事件；OneBot 解析消息段与 CQ 串，只认 @ 到机器人自己（@ 别人、@ 全体不算），拿不到 `self_id` 时保守按「有 @ 就是在叫机器人」处理。
+  - 配置 `[wake]`：`enabled`（关闭即回到「每条消息都判断」的旧行为）、`words`（额外唤醒词，句首命中、大小写不敏感）、`private_always`。
+- **内置系统指令插件**（`edream/plugins/system.py`，随主程序发布、不可卸载）：
+  - `/help`（别名 `h` / `帮助`）：按插件分组列出全部已注册指令与用法，敏感指令带 🔒——其他插件（含 AstrBot 插件）注册的指令自动出现在帮助里。
+  - `/status`（别名 `状态`）：版本、模型、插件与指令数量、唤醒门控状态、**自己的用户 id**、是否是管理员。
+  - `/admin list | add <用户id> | remove <用户id>`、`/reload [插件名]`、`/preset [模式]`、`/reset`：仅管理员可用，名单变更与预设切换写入配置并落盘。
+- **指令能力扩展**：`register_command(..., admin_only=True)` 标成敏感指令，非管理员执行时得到「仅管理员可用」的提示；被点名之后（@ 他 / 唤醒词）可以省略斜杠，`@忆梦 help` 与 `/help` 等价；`ctx.commands()` 给出全部已注册指令的只读快照。
+- **管理员**（`edream/core/admin.py`）：配置 `[admin] users`（OneBot 填 QQ 号，官方机器人填 openid），与 `[plugins.astrbot] admins` 取并集；面板「对话」页与命令行始终是管理员。
+- **管理面板「管理员」页**：`GET / PUT /api/admins`（去空白、去重、校验后热更并落盘）；页面写明各平台该填什么 id，并提示用 `/status` 查自己的 id。
+
+### Changed
+
+- 心跳、面板对话与兼容模式（`conversation.enabled = false`）三条入站路径都过唤醒门控；未唤醒事件的出站目标立即释放，不在适配器里堆积。
+- **破坏性变更：插件的 `message` 钩子（含 AstrBot 的 `event_message_type` / `regex` 处理器）只看得到被唤醒的消息**。未唤醒的群消息直接进短期上下文，不再经过插件层——否则钩子一回复就等于没被叫到也开口。需要「每条消息都过钩子」时把 `[wake] enabled` 设为 `false`。
+- AstrBot 转译层的管理员判定改用同一套名单；标了 `PermissionType.ADMIN` 的指令在注册表里也标成仅管理员（`ADMIN | MEMBER` 按人人可执行处理，群管理员类过滤仍按「放行」，因为拿不到平台群管理员信息）。
+- 系统指令的指令名**可让位**（`register_builtin(..., yield_commands=True)`）：用户插件无论全量加载、重载还是启用，都能拿到 `help` / `status` 这类常见指令名；撞到主名时系统那条整条摘除，只撞到别名时仅让出别名。系统自己后加载撞名则跳过那一条。升级不会让现有插件加载失败。
+- `/reload` 超出指令执行超时（15 秒）时改为在后台跑完，用户看到超时提示但插件系统不会停在「卸了一半」的状态。
+- WebUI 底部导航新增「管理员」入口（7 项），窄屏放开单项最小宽度，360px / 320px 下不溢出。
+
+### 已知限制
+
+- 群内隔离会话（`conversation.default_group_isolated = true`）下，未唤醒的消息只进发言者自己的会话窗口；共享群会话才会成为所有人的前情。
+- 点名后省略斜杠依赖「第一个词就是指令名」：`@忆梦 status 怎么样` 会执行 `/status` 而不是当成闲聊。
+- 唤醒词只匹配句首（可带前导标点），出现在句中不算。
+- 句首 `/` 即唤醒、不看是否匹配到指令：群里发给别的机器人的斜杠指令也会让忆梦醒一次。
+- OneBot 事件缺 `self_id`（实现不规范）时无法判断 @ 的是不是机器人，暂按「有 @ 即唤醒」处理并告警一次。
+- `/reset` 之后会话里会留下「`/reset` → 已清空」这一来一回。
+
 ## [0.4.4] - 2026-12-14
 
 ### Added（预设：按词元预算选功能）
@@ -250,7 +283,8 @@
 - **CLI** `edream chat` / `edream version`。
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
-[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.2...v0.4.4
 [0.4.2]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.0...v0.4.1

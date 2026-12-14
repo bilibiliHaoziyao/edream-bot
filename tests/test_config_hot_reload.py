@@ -190,6 +190,7 @@ async def test_get_response_keys_unchanged(tmp_path):
             "llm", "core", "reply", "persona", "memory", "emotion",
             "adapters", "feed", "agent", "mcp", "webui",
             "conversation", "relation", "proactive", "plugins", "preset",
+            "wake", "admin",
         }
         assert "saved" not in body
 

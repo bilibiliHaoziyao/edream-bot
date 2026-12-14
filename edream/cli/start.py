@@ -28,6 +28,7 @@ from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
 from edream.plugins import PluginHost, PluginManager, default_plugins_dir
 from edream.plugins import builtin as builtin_plugins
+from edream.plugins import system as system_plugins
 from edream.plugins.feed_video import BilibiliClient, FeedDedupStore, FeedVideoPlugin
 from edream.webui_api import create_webui_app
 
@@ -111,9 +112,12 @@ async def run_start(args: argparse.Namespace) -> int:
         config=config,
         profiles=profiles,
         plugins_dir=default_plugins_dir(args.config),
+        config_path=args.config,
     )
     manager = PluginManager(host, host.plugins_dir)
     manager.register_builtin(builtin_plugins.MANIFEST, builtin_plugins.setup)
+    # 系统指令的指令名可让位：用户插件同名时优先，用户插件不会因此加载失败
+    manager.register_builtin(system_plugins.MANIFEST, system_plugins.setup, yield_commands=True)
     await manager.load_all()
 
     # 工具来源：插件工具 + Agent 内置工具（默认关闭）+ MCP 工具（默认关闭）

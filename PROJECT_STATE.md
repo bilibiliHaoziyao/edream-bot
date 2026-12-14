@@ -4,7 +4,19 @@
 
 ## 当前阶段
 
-**0.4.4 已实现并本地验证（666/666），待推送 main 与打 tag v0.4.4**。0.4.4 内容：预设（激进 / 均衡 / 经济三种模式，共管 23 个词元相关字段）、WebUI「预设」页、配置页预设标注、`edream preset` CLI。0.4.3 跳过（用户指定版本号）。下一步：之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+**0.4.5 已实现并本地验证（698/698），待推送 main 与打 tag v0.4.5**。0.4.5 内容：唤醒门控（默认 @ 他 / 句首 `/` / 唤醒词 / 私聊才进模型决策，其余只进短期上下文）、内置系统指令插件 `system`（`/help` `/status` `/admin` `/reload` `/preset` `/reset`，敏感指令需管理员）、`[admin] users` 管理员名单与面板「管理员」页。0.4.3 跳过（用户指定版本号）。下一步：之后 M6（游戏陪玩 Beta、微信 / 抖音 / B站 adapter、插件市场）
+
+## 已完成补充（0.4.5 唤醒词、指令与管理员，2026-12-14）
+
+- 用户诉求：新增唤醒词与指令与管理员功能——默认 @ 他或句前 `/` 或触发主动会唤醒他；以内置插件形式新增系统指令，唤醒词 + help 输出指令帮助，部分敏感指令需管理员权限，其他插件也可新增指令；管理面板支持设置管理员（用户 id，如 QQ 号）
+- **唤醒门控**：`edream/core/wake.py`（`evaluate` / `leading_wake_word` / `strip_wake_word`）；`AgentCore._absorb_asleep` 在心跳、面板对话、兼容模式三条入站路径上过滤，未唤醒消息只 `conversation_store.append` 并释放出站目标；`MessageEvent.is_at` + OneBot（消息段 / CQ 串，只认 @ 自己）/ 官方（群消息即 @ 事件）解析；配置 `[wake] enabled / words / private_always`
+- **指令**：`CommandEntry.admin_only` + `register_command(admin_only=)` + `match_command(allow_bare=)`（点名后可省略斜杠）；管理器 `match_command(event)` 按唤醒方式匹配并在执行前拦管理员；`ctx.commands()` / `ctx.manager` / `ctx.config_path` / `PluginHost.config_path`
+- **管理员**：`edream/core/admin.py`（`[admin] users` ∪ `[plugins.astrbot] admins`，console 恒为管理员）；AstrBot 转译层改用同一套名单，`PermissionType.ADMIN` 指令标 `admin_only`
+- **系统指令插件**：`edream/plugins/system.py`，`register_builtin(..., yield_commands=True)`：注册表按插件标记「指令名可让位」，用户插件同名时优先（与加载顺序无关，全量加载 / 重载 / 启用一致）
+- **面板**：`GET / PUT /api/admins`；「管理员」页（说明 + 文本框 + 去重保存）；底部导航新增第 7 项与 `nav-admins` 图标，窄屏放开最小宽度
+- **独立审查后采纳的修正**：让位逻辑原先只覆盖全量加载 → 改为与加载顺序无关；`/reload` 超时改为后台跑完（不留半加载状态）；AstrBot 权限位在加载期安全求值（`ADMIN|MEMBER` 按放行）；OneBot 缺 `self_id` 告警一次；重写一个恒真的假绿测试
+- 验证：698/698 全绿（新增 `tests/test_wake.py` 12 / `tests/test_system_plugin.py` 14 / `tests/test_webui_admins.py` 3 / AstrBot 权限位 1）；`node --check`；无头浏览器验收管理员页（渲染、去重保存、刷新回显、配置分组、1440 / 360 / 320 三种宽度导航不溢出、`/help` 与 `/status`）；OneBot 群聊端到端实跑
+- 待办：推送 main + 打 tag v0.4.5
 
 ## 已完成补充（0.4.4 预设，2026-12-14）
 

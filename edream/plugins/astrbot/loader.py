@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from edream.async_utils import run_with_timeout
+from edream.core.admin import is_admin
 from edream.plugins.astrbot import shim
 from edream.plugins.context import HookResult
 from edream.plugins.manifest import PluginError
@@ -198,12 +199,30 @@ def _find_star_class(module: Any, module_name: str) -> type:
 
 
 def _is_admin(host: Any, raw: Any) -> bool:
-    if str(getattr(raw, "platform", "")) == "console":
-        return True
-    plugins_cfg = getattr(getattr(host, "config", None), "plugins", None)
-    astrbot_cfg = getattr(plugins_cfg, "astrbot", None)
-    admins = set(getattr(astrbot_cfg, "admins", []) or [])
-    return str(getattr(raw, "user_id", "")) in admins
+    """AstrBot 的「管理员」与忆梦全局管理员同一套名单（控制台始终算管理员）。"""
+    return is_admin(getattr(host, "config", None), raw)
+
+
+def _needs_bot_admin(specs: list[dict[str, Any]]) -> bool:
+    """处理器是否标了 PermissionType.ADMIN（仅限机器人管理员）。
+
+    判定与消息到达时的 ``_permission_ok`` 保持一致：带 MEMBER 位就是「人人可执行」，
+    只标 ADMIN 才算敏感；群管理员（GROUP_ADMIN / SHARED_GROUP_ADMIN）拿不到平台信息，
+    按「放行」处理，不能在注册表里标成仅管理员。
+    """
+    permission = shim.PermissionType
+    for spec in specs:
+        if spec["type"] != "permission":
+            continue
+        try:
+            if spec["permission"] & permission.MEMBER:
+                return False
+            if spec["permission"] & permission.ADMIN:
+                return True
+        except TypeError:
+            # 不是 Flag 值：谓词本来就处理不了，交给消息到达时的错误兜底，别让插件加载失败
+            return False
+    return False
 
 
 # ---------------------------------------------------------------- 调用与结果
@@ -580,6 +599,7 @@ async def load_astrbot_plugin(
                 if inspect.getdoc(member)
                 else "",
                 aliases=tuple(spec.get("alias") or ()),
+                admin_only=_needs_bot_admin(specs),
             )
         elif kind == "tool":
             spec = next(item for item in specs if item["type"] == "llm_tool")

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from edream.plugins.manifest import PluginError, PluginManifest
-from edream.plugins.registry import PluginRegistry
+from edream.plugins.registry import CommandEntry, PluginRegistry
 
 
 def require_async(handler: Any, what: str) -> None:
@@ -51,15 +51,21 @@ class PluginHost:
     config: Any
     profiles: Any | None = None
     plugins_dir: Path | None = None
+    config_path: str | Path | None = None  # 配置文件落盘位置（None 表示按默认探测）
 
 
 class PluginContext:
     def __init__(
-        self, manifest: PluginManifest, registry: PluginRegistry, host: PluginHost
+        self,
+        manifest: PluginManifest,
+        registry: PluginRegistry,
+        host: PluginHost,
+        manager: Any | None = None,
     ) -> None:
         self._manifest = manifest
         self._registry = registry
         self._host = host
+        self._manager = manager
         self._logger = logging.getLogger(f"edream.plugins.{manifest.name}")
 
     # ---------- 只读信息 ----------
@@ -91,6 +97,23 @@ class PluginContext:
         return self._host.profiles
 
     @property
+    def manager(self) -> Any | None:
+        """插件管理器（重载 / 启停插件用）；宿主没接入时为 None。"""
+        return self._manager
+
+    @property
+    def config_path(self) -> str | Path | None:
+        """配置文件路径（写配置时用）；None 表示按默认位置探测。"""
+        return self._host.config_path
+
+    def commands(self) -> list[CommandEntry]:
+        """当前已注册的全部指令（按指令名排序，含别名与是否仅管理员）。
+
+        只读快照：给「指令帮助」这类需要汇总全部插件指令的场景用。
+        """
+        return self._registry.commands()
+
+    @property
     def data_dir(self) -> Path:
         """插件私有数据目录（首次访问时创建）。"""
         base = self._host.plugins_dir or Path.cwd() / "plugins"
@@ -117,12 +140,23 @@ class PluginContext:
         description: str = "",
         usage: str = "",
         aliases: tuple[str, ...] | list[str] = (),
+        admin_only: bool = False,
     ) -> None:
-        """注册 /指令。handler(ctx, event, args: str) -> str | None，None 表示不回复。"""
+        """注册 /指令。handler(ctx, event, args: str) -> str | None，None 表示不回复。
+
+        admin_only=True 时只有管理员（``[admin] users`` 里的用户 id，以及面板对话 / CLI）
+        能执行，其余用户会收到一条「仅管理员可用」的提示。
+        """
         self.require("commands")
         require_async(handler, f"指令 /{name} 的 handler")
         self._registry.add_command(
-            self.name, name, handler, description=description, usage=usage, aliases=aliases
+            self.name,
+            name,
+            handler,
+            description=description,
+            usage=usage,
+            aliases=aliases,
+            admin_only=admin_only,
         )
 
     def register_tool(

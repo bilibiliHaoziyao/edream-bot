@@ -7,6 +7,8 @@
     { "key": "relation", "label": "关系", "desc": "好感 / 信任打分与档位门槛" },
     { "key": "proactive", "label": "主动回复", "desc": "主动关怀的间隔、免打扰与各档位节奏" },
     { "key": "conversation", "label": "会话隔离", "desc": "私聊 / 群聊的上下文分片与逐群配置" },
+    { "key": "wake", "label": "唤醒", "desc": "哪些消息能让忆梦开口" },
+    { "key": "admin", "label": "管理员", "desc": "可以执行敏感指令的用户 id" },
     { "key": "core", "label": "核心运行", "desc": "心跳、注意力队列与工具输出处理" },
     { "key": "reply", "label": "回复出站", "desc": "分段回复与发送节奏" },
     { "key": "feed", "label": "视频投喂", "desc": "B 站视频推荐的关键词、频率与 Cookie" },
@@ -192,6 +194,28 @@
       "type": "group_map",
       "restart": false,
       "hint": "群号来自配置文件；没有配置任何群时此处为空"
+    },
+
+    "wake.enabled": {
+      "label": "启用唤醒门控",
+      "type": "bool",
+      "hint": "开启后只有被唤醒的消息（@ 他 / 句首 / 指令 / 唤醒词）才交给模型判断，其余消息只进上下文；关闭后每条消息都交给模型"
+    },
+    "wake.words": {
+      "label": "额外唤醒词",
+      "type": "strlist",
+      "hint": "消息句首出现即唤醒（大小写不敏感）；默认只认 @ 与 / 指令"
+    },
+    "wake.private_always": {
+      "label": "私聊一律唤醒",
+      "type": "bool",
+      "hint": "关闭后私聊也需要 @ 或 / 指令才会回应"
+    },
+
+    "admin.users": {
+      "label": "管理员用户 id",
+      "type": "strlist",
+      "hint": "OneBot 接入填 QQ 号，QQ 官方机器人填 openid；面板对话与命令行始终是管理员。发送 /status 可查看自己的用户 id"
     },
 
     "core.heartbeat_interval": { "label": "心跳间隔", "type": "float", "min": 0, "restart": true, "hint": "单位：秒，Agent 主循环的轮询节奏" },

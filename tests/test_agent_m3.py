@@ -62,9 +62,10 @@ async def test_shared_group_sends_once_with_earliest_anchor():
         groups={"555": GroupConversationConfig(isolated=False, context_window=10)}
     )
     agent, adapter = _make_agent(config)
-    e1 = adapter.ingest(ParsedInbound("group", "555", "u1", "第一条", msg_id="m1"))
-    e2 = adapter.ingest(ParsedInbound("group", "555", "u2", "第二条", msg_id="m2"))
-    e3 = adapter.ingest(ParsedInbound("group", "555", "u3", "第三条", msg_id="m3"))
+    # 群里三条消息都点名了忆梦（唤醒门控默认只让被 @ 的消息进决策）
+    e1 = adapter.ingest(ParsedInbound("group", "555", "u1", "第一条", msg_id="m1", is_at=True))
+    e2 = adapter.ingest(ParsedInbound("group", "555", "u2", "第二条", msg_id="m2", is_at=True))
+    e3 = adapter.ingest(ParsedInbound("group", "555", "u3", "第三条", msg_id="m3", is_at=True))
     # 锚点由 (timestamp, event_id) 决定，与队列顺序无关
     object.__setattr__(e1, "timestamp", 30.0)
     object.__setattr__(e2, "timestamp", 10.0)
@@ -87,8 +88,8 @@ async def test_isolated_group_does_not_dedup_across_keys():
         groups={"456": GroupConversationConfig(isolated=True, context_window=10)}
     )
     agent, adapter = _make_agent(config)
-    adapter.ingest(ParsedInbound("group", "456", "u1", "甲发言", msg_id="m1"))
-    adapter.ingest(ParsedInbound("group", "456", "u2", "乙发言", msg_id="m2"))
+    adapter.ingest(ParsedInbound("group", "456", "u1", "甲发言", msg_id="m1", is_at=True))
+    adapter.ingest(ParsedInbound("group", "456", "u2", "乙发言", msg_id="m2", is_at=True))
 
     await agent.run_once()
     assert len(adapter.sent) == 2

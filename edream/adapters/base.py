@@ -38,6 +38,7 @@ class ParsedInbound:
     content: str
     msg_id: str = ""
     sender_name: str = ""
+    is_at: bool = False  # 这条消息是否 @ 了机器人自己
 
 
 class QQAdapter(ABC):
@@ -72,6 +73,7 @@ class QQAdapter(ABC):
             group_id=parsed.chat_id if parsed.chat_type == "group" else "",
             sender_name=parsed.sender_name,
             chat_type=parsed.chat_type,
+            is_at=parsed.is_at,
         )
         if len(self._targets) >= _MAX_PENDING_TARGETS:
             # 淘汰最早一批记录（dict 保持插入序）

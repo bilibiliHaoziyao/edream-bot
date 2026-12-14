@@ -9,6 +9,7 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any
@@ -26,20 +27,67 @@ _API_TIMEOUT = 10.0
 # 重连退避：失败后间隔逐次放大，连接成功后归位
 _RECONNECT_BACKOFF = 1.5
 _RECONNECT_MAX_SECONDS = 60.0
+# 字符串形态里的 @ 提及：``[CQ:at,qq=123]``
+_AT_CQ_RE = re.compile(r"\[CQ:at,([^\]]*)\]")
+# 缺 self_id 的告警只打一次，避免每条消息刷一行
+_warned_missing_self_id = False
 
 
-def message_to_text(message: Any) -> str:
-    """OneBot message 字段归一：字符串原样；消息段数组只取 text 段。"""
+def _cq_at_target(params: str) -> str:
+    """从 CQ 码参数串（``qq=123,name=xx``）里取出被 @ 的目标。"""
+    for item in params.split(","):
+        key, _, value = item.partition("=")
+        if key.strip() == "qq":
+            return value.strip()
+    return ""
+
+
+def _mentions_self(targets: list[str], self_id: str) -> bool:
+    """是否 @ 了机器人自己。
+
+    事件带 self_id 时只认「@ 的目标 == 自己」（@ 别人、@ 全体都不算）；
+    拿不到 self_id 时保守认为只要出现 @ 就是在叫机器人，避免群里彻底叫不动
+    （OneBot v11 规定事件必带 self_id，缺失只可能是实现不规范）。
+    """
+    if not targets:
+        return False
+    if not self_id:
+        global _warned_missing_self_id
+        if not _warned_missing_self_id:
+            _warned_missing_self_id = True
+            logger.warning(
+                "OneBot 事件缺少 self_id，无法判断 @ 的是不是机器人，暂按「有 @ 即唤醒」处理"
+            )
+        return True
+    return self_id in targets
+
+
+def parse_onebot_message(message: Any, self_id: str = "") -> tuple[str, bool]:
+    """OneBot message 字段归一：返回（纯文本, 是否 @ 了机器人自己）。
+
+    字符串形态去掉 ``[CQ:at,...]``（其余 CQ 码原样保留）；消息段数组只取 text 段，
+    at 段只用来判断是否在叫机器人。
+    """
+    targets: list[str] = []
     if isinstance(message, str):
-        return message
+        def collect(match: re.Match[str]) -> str:
+            targets.append(_cq_at_target(match.group(1)))
+            return " "
+
+        text = _AT_CQ_RE.sub(collect, message)
+        return text, _mentions_self(targets, self_id)
     if isinstance(message, list):
         parts = []
         for segment in message:
-            if isinstance(segment, dict) and segment.get("type") == "text":
-                data = segment.get("data") or {}
+            if not isinstance(segment, dict):
+                continue
+            data = segment.get("data") or {}
+            if segment.get("type") == "text":
                 parts.append(str(data.get("text", "")))
-        return "".join(parts)
-    return ""
+            elif segment.get("type") == "at":
+                targets.append(str(data.get("qq", "")))
+        return "".join(parts), _mentions_self(targets, self_id)
+    return "", False
 
 
 def parse_onebot_event(data: dict) -> ParsedInbound | None:
@@ -49,7 +97,9 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
     sender_id = data.get("user_id")
     if sender_id is None:
         return None
-    text = clamp_inbound(message_to_text(data.get("message", "")).strip())
+    self_id = str(data.get("self_id") or "")
+    body, is_at = parse_onebot_message(data.get("message", ""), self_id)
+    text = clamp_inbound(body.strip())
     if not text:
         return None
     sender = str(sender_id)
@@ -59,13 +109,13 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
     sender_name = str(sender_info.get("card") or sender_info.get("nickname") or "")
     message_type = data.get("message_type")
     if message_type == "private":
-        return ParsedInbound("private", sender, sender, text, sender_name=sender_name)
+        return ParsedInbound("private", sender, sender, text, sender_name=sender_name, is_at=is_at)
     if message_type == "group":
         group_id = data.get("group_id")
         if group_id is None:
             return None
         return ParsedInbound(
-            "group", str(group_id), sender, text, sender_name=sender_name
+            "group", str(group_id), sender, text, sender_name=sender_name, is_at=is_at
         )
     return None
 

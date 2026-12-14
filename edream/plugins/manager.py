@@ -31,6 +31,8 @@ import httpx
 
 from edream.async_utils import run_with_timeout
 from edream.config import DEFAULT_CONFIG_FILENAME
+from edream.core.admin import is_admin
+from edream.core.wake import evaluate, strip_wake_word
 from edream.plugins.context import HookResult, PluginContext, PluginHost
 from edream.plugins.manifest import (
     ASTRBOT_METADATA_FILENAMES,
@@ -211,8 +213,17 @@ class PluginManager:
 
     # ---------- 内置插件 ----------
 
-    def register_builtin(self, manifest_data: dict[str, Any], setup: Any) -> None:
+    def register_builtin(
+        self, manifest_data: dict[str, Any], setup: Any, *, yield_commands: bool = False
+    ) -> None:
+        """登记内置插件；yield_commands=True 时它的指令名可以被其它插件抢占。
+
+        系统指令这类「可能和用户插件撞名」的内置插件用它：用户插件无论先加载还是
+        后加载、重载、启用，都能拿到 help / status 这类常见指令名，升级不会弄坏现有插件。
+        """
         manifest = parse_manifest(manifest_data, source=Path("builtin"), builtin=True)
+        if yield_commands:
+            self._registry.set_yielding(manifest.name)
         self._builtins[manifest.name] = PluginRecord(manifest=manifest, setup=setup)
 
     # ---------- 发现与加载 ----------
@@ -255,7 +266,7 @@ class PluginManager:
         return found
 
     async def load_all(self) -> None:
-        """重新扫描并按启用状态加载全部插件（含内置）。"""
+        """重新扫描并按启用状态加载全部插件（内置在前）。"""
         await self.unload_all()
         self.scan()
         for record in [*self._builtins.values(), *self._records.values()]:
@@ -378,7 +389,9 @@ class PluginManager:
                 from edream.plugins.astrbot import load_astrbot_plugin
 
                 # 注册表按「有 ctx」判断插件是否在跑，钩子与指令执行都要用到它
-                self._ctxs[name] = PluginContext(record.manifest, self._registry, self._host)
+                self._ctxs[name] = PluginContext(
+                    record.manifest, self._registry, self._host, manager=self
+                )
                 loaded = await load_astrbot_plugin(
                     record.manifest,
                     self._host,
@@ -401,7 +414,7 @@ class PluginManager:
                     setup = getattr(module, "setup", None)
                 if setup is None:
                     raise PluginError("插件缺少 setup(ctx) 入口函数")
-                ctx = PluginContext(record.manifest, self._registry, self._host)
+                ctx = PluginContext(record.manifest, self._registry, self._host, manager=self)
                 self._ctxs[name] = ctx
                 result = setup(ctx)
                 if inspect.isawaitable(result):
@@ -576,10 +589,22 @@ class PluginManager:
             return f"工具 {entry.name} 执行失败: {exc}"
         return "" if result is None else str(result)
 
+    def match_command(self, event: Any) -> tuple[CommandEntry, str] | None:
+        """按唤醒方式匹配指令：点名（@ / 唤醒词）之后可以省略 ``/``，唤醒词本身先剥掉。"""
+        wake = getattr(getattr(self._host, "config", None), "wake", None)
+        decision = evaluate(event, wake)
+        text = event.content
+        if decision.reason == "word":
+            text = strip_wake_word(text, getattr(wake, "words", ()) or ())
+        return self._registry.match_command(text, allow_bare=decision.addressed)
+
     async def run_command(self, entry: CommandEntry, event: Any, args: str) -> str | None:
         ctx = self._ctx(entry.plugin)
         if ctx is None:
             return f"（插件 {entry.plugin} 已停用）"
+        if entry.admin_only and not is_admin(self._host.config, event):
+            logger.info("非管理员尝试执行敏感指令: plugin=%s command=%s", entry.plugin, entry.name)
+            return f"（/{entry.name} 仅管理员可用）"
         try:
             result = await run_with_timeout(
                 entry.handler(ctx, event, args), timeout=self._timeout
@@ -595,7 +620,7 @@ class PluginManager:
         """跑指令与 on_message 钩子；直接回复的当场投递，返回仍需 LLM 处理的事件。"""
         remaining: list[Any] = []
         for event in events:
-            matched = self._registry.match_command(event.content)
+            matched = self.match_command(event)
             if matched is not None:
                 entry, args = matched
                 reply = await self.run_command(entry, event, args)

@@ -28,6 +28,7 @@ from edream.core.relation import (
 )
 from edream.core.segments import send_segments
 from edream.core.tool_router import ToolRouter
+from edream.core.wake import evaluate
 from edream.emotion.engine import EmotionEngine, LLMEmotionFallback
 from edream.llm import LLMProvider, Message
 from edream.memory.embedder import HashingEmbedder, OpenAIEmbedder
@@ -287,6 +288,9 @@ class AgentCore(AgentDeliveryMixin):
         batch = self.queue.drain(limit=self._config.core.decision_batch_size)
         if not batch:
             return None
+        batch = self._absorb_asleep(batch)
+        if not batch:
+            return Decision(action="silence", reason="没有消息唤醒忆梦")
         if self._plugins is not None:
             batch = await self._plugins.filter_inbound(batch)
             if not batch:
@@ -322,6 +326,8 @@ class AgentCore(AgentDeliveryMixin):
             )
             self.proactive.note_inbound(key, event.timestamp)
         events = [event]
+        if not self._absorb_asleep(events):
+            return Decision(action="silence", reason="这条消息没有唤醒忆梦")
         if self._plugins is not None:
             remaining = await self._plugins.filter_inbound(events)
             if not remaining:
@@ -329,38 +335,47 @@ class AgentCore(AgentDeliveryMixin):
             events = list(remaining)
         return await self._run_group(key, events, set())
 
+    def _absorb_asleep(self, events: list[MessageEvent]) -> list[MessageEvent]:
+        """唤醒门控：没叫到忆梦的消息只进短期上下文，返回被唤醒的消息（保持原顺序）。
+
+        未唤醒的消息不触发模型决策、不写长期记忆、不动关系分，只作为前情留在会话窗口里。
+        """
+        woken: list[MessageEvent] = []
+        for event in events:
+            if evaluate(event, self._config.wake).woken:
+                woken.append(event)
+                continue
+            # 入队时（AgentCore.submit）已校验过会话键，这里不会失败
+            self.conversation_store.append(
+                self._key_for(event), {"role": "user", "content": event.describe()}
+            )
+            self._release_target(event)
+        return woken
+
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""
         history = self.conversation_store.get_history(LEGACY_KEY)
         batch_size = self._config.core.decision_batch_size
-        if self._plugins is None:
-            pending = self.queue.snapshot()
-            if not pending:
-                return None
-            memory_context = await self._recall_legacy(pending)
-            decision, events = await self.decision_engine.decide(
-                queue=self.queue,
-                history=history,
-                batch_size=batch_size,
-                memory_context=memory_context or None,
-            )
-        else:
-            pending = self.queue.drain(limit=batch_size)
-            if not pending:
-                return None
-            remaining = await self._plugins.filter_inbound(pending)
+        pending = self.queue.drain(limit=batch_size)
+        if not pending:
+            return None
+        remaining = self._absorb_asleep(pending)
+        if not remaining:
+            return None
+        if self._plugins is not None:
+            remaining = await self._plugins.filter_inbound(remaining)
             if not remaining:
                 return Decision(action="silence", reason="消息已由插件处理")
-            memory_context = await self._recall_legacy(remaining)
-            staged = AttentionQueue(maxsize=max(1, len(remaining)))
-            for event in remaining:
-                staged.submit(event)
-            decision, events = await self.decision_engine.decide(
-                queue=staged,
-                history=history,
-                batch_size=batch_size,
-                memory_context=memory_context or None,
-            )
+        memory_context = await self._recall_legacy(remaining)
+        staged = AttentionQueue(maxsize=max(1, len(remaining)))
+        for event in remaining:
+            staged.submit(event)
+        decision, events = await self.decision_engine.decide(
+            queue=staged,
+            history=history,
+            batch_size=batch_size,
+            memory_context=memory_context or None,
+        )
         if decision.action == "reply" and decision.reply and events:
             for event in events:
                 delivered = await self._dispatch_segments(event, decision.messages())

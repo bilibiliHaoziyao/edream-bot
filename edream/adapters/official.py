@@ -143,8 +143,9 @@ def parse_inbound(payload: dict) -> ParsedInbound | None:
         content = clamp_inbound(strip_mention(str(data.get("content", ""))))
         if chat_id and sender_id:
             # 本期不做成员昵称 API，群消息用 openid 占位
+            # 群消息事件本身就是「@ 了机器人」才会上报，直接标记为被点名
             return ParsedInbound(
-                "group", chat_id, sender_id, content, msg_id=msg_id, sender_name=""
+                "group", chat_id, sender_id, content, msg_id=msg_id, sender_name="", is_at=True
             )
         return None
     if event_type == "C2C_MESSAGE_CREATE":

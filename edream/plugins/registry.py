@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from edream.plugins.manifest import PluginError
@@ -27,6 +27,7 @@ class CommandEntry:
     description: str
     usage: str
     handler: Any
+    admin_only: bool = False  # 仅管理员可执行（由管理器在执行前拦截）
 
 
 @dataclass(frozen=True)
@@ -61,8 +62,24 @@ class PluginRegistry:
         self._tools: dict[str, ToolEntry] = {}
         self._hooks: dict[str, list[HookEntry]] = {event: [] for event in HOOK_EVENTS}
         self._schedules: list[ScheduleEntry] = []
+        self._yielding: set[str] = set()
 
     # ---------- 登记 ----------
+
+    def set_yielding(self, plugin: str, value: bool = True) -> None:
+        """标记「指令名可让位」的插件（内置系统指令用）。
+
+        它的指令被其它插件同名抢占时自动摘除，不论谁先加载：用户插件后加载、
+        重载或启用时都能拿到 help / status 这类常见指令名，升级不会弄坏现有插件。
+        """
+        if value:
+            self._yielding.add(plugin)
+        else:
+            self._yielding.discard(plugin)
+
+    def _drop_command(self, entry: CommandEntry) -> None:
+        for key in [key for key, item in self._commands.items() if item is entry]:
+            del self._commands[key]
 
     def add_command(
         self,
@@ -73,12 +90,11 @@ class PluginRegistry:
         description: str = "",
         usage: str = "",
         aliases: tuple[str, ...] | list[str] = (),
+        admin_only: bool = False,
     ) -> CommandEntry:
         key = name.strip().lower()
         if not key or any(ch.isspace() for ch in key):
             raise PluginError(f"指令名 {name!r} 不合法（不能为空或含空白）")
-        if key in self._commands:
-            raise PluginError(f"指令 /{key} 已被插件 {self._commands[key].plugin} 占用")
         entry = CommandEntry(
             plugin=plugin,
             name=key,
@@ -86,12 +102,23 @@ class PluginRegistry:
             description=description,
             usage=usage or f"/{key}",
             handler=handler,
+            admin_only=admin_only,
         )
         # 先整体校验再写入：别名冲突时不能留下「主指令已登记、别名没登记」的半截状态
-        conflicts = [alias for alias in entry.aliases if alias in self._commands]
-        if conflicts:
-            alias = conflicts[0]
-            raise PluginError(f"指令别名 /{alias} 已被插件 {self._commands[alias].plugin} 占用")
+        conflicts = [claim for claim in (key, *entry.aliases) if claim in self._commands]
+        for claim in conflicts:
+            holder = self._commands[claim]
+            if holder.plugin not in self._yielding or plugin in self._yielding:
+                label = "指令" if claim == key else "指令别名"
+                raise PluginError(f"{label} /{claim} 已被插件 {holder.plugin} 占用")
+        for claim in conflicts:
+            holder = self._commands.get(claim)
+            if holder is None:
+                continue  # 已被前一条冲突整体摘除
+            if claim == holder.name:
+                self._drop_command(holder)  # 主名被占：整条指令让位
+            else:
+                del self._commands[claim]  # 只撞了别名：让出这个别名，指令本身保留
         self._commands[key] = entry
         for alias in entry.aliases:
             self._commands[alias] = entry
@@ -177,12 +204,19 @@ class PluginRegistry:
 
     # ---------- 查询 ----------
 
-    def match_command(self, text: str) -> tuple[CommandEntry, str] | None:
-        """匹配 /指令 参数；返回（登记项, 参数字符串）或 None。"""
+    def match_command(self, text: str, *, allow_bare: bool = False) -> tuple[CommandEntry, str] | None:
+        """匹配 ``/指令 参数``；返回（登记项, 参数字符串）或 None。
+
+        allow_bare=True 时允许不带 ``/`` 的裸指令名（只用于被点名之后的消息：
+        「@忆梦 help」与「/help」等价）。
+        """
         stripped = text.strip()
-        if not stripped.startswith("/"):
+        if stripped.startswith("/"):
+            body = stripped[1:]
+        elif allow_bare:
+            body = stripped
+        else:
             return None
-        body = stripped[1:]
         if not body:
             return None
         # 按任意空白切分：/feed\t参数 也要能匹配上
@@ -217,7 +251,14 @@ class PluginRegistry:
         return list(self._schedules)
 
     def commands(self) -> list[CommandEntry]:
-        return sorted(set(self._commands.values()), key=lambda item: item.name)
+        """已注册指令（去重、按名字排序）；被让位摘掉的别名不再计入。"""
+        live: dict[int, CommandEntry] = {}
+        for entry in set(self._commands.values()):
+            aliases = tuple(
+                alias for alias in entry.aliases if self._commands.get(alias) is entry
+            )
+            live[id(entry)] = replace(entry, aliases=aliases)
+        return sorted(live.values(), key=lambda item: item.name)
 
     def tools(self) -> list[ToolEntry]:
         return list(self._tools.values())

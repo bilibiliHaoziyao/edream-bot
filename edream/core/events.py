@@ -39,6 +39,7 @@ class MessageEvent:
     group_id: str = ""
     sender_name: str = ""
     chat_type: str = ""  # "private" | "group"；空表示未知（M0-M2 构造点）
+    is_at: bool = False  # 这条消息是否 @ 了机器人自己（唤醒门控用）
 
     def describe(self) -> str:
         """身份标注只进内部 prompt；无身份字段时保持 M0-M2 的原格式。

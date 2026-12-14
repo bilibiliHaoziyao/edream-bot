@@ -47,4 +47,10 @@
   <path d="M25 32a7 7 0 0 1 14 0v9H25z" fill="url(#bnBlue)" opacity=".8"/>
   <path d="M27 54a5 5 0 0 0 10 0" fill="none" stroke="#467a99" stroke-width="3" stroke-linecap="round"/>
 </symbol>
+<symbol id="nav-admins" viewBox="0 0 64 64">
+  <path d="M32 7 53 14v17c0 12.5-8.6 20.6-21 26C19.6 51.6 11 43.5 11 31V14z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M32 12.5 48 18v13c0 9.8-6.6 16.4-16 21z" fill="url(#bnBlue)" opacity=".85"/>
+  <circle cx="32" cy="26" r="6.5" fill="#ffffff" stroke="#467a99" stroke-width="1.8"/>
+  <path d="M20.5 43c1.6-6.2 6.2-9 11.5-9s9.9 2.8 11.5 9" fill="none" stroke="#467a99" stroke-width="2.4" stroke-linecap="round"/>
+</symbol>
 </svg>

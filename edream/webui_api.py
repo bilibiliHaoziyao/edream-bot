@@ -256,6 +256,22 @@ class PresetIn(BaseModel):
     mode: str
 
 
+class AdminsIn(BaseModel):
+    """管理员名单入参：每项一个用户 id（OneBot 填 QQ 号，官方机器人填 openid）。"""
+
+    users: list[str] = Field(default_factory=list)
+
+
+def _normalize_admin_ids(users: list[str]) -> list[str]:
+    """去空白、去空项、去重（保持原顺序）；其余合法性由配置校验负责。"""
+    cleaned: list[str] = []
+    for item in users:
+        text = str(item).strip()
+        if text and text not in cleaned:
+            cleaned.append(text)
+    return cleaned
+
+
 class PluginUploadIn(BaseModel):
     """插件安装入参：二选一（上传 base64 / 直链 URL），confirm 表示已看过权限声明。
 
@@ -500,6 +516,26 @@ def create_webui_app(
             "reloaded": result.reloaded,
             "restart_required": result.restart_required,
         }
+
+    @app.get("/api/admins", dependencies=[Depends(auth)])
+    async def admins_get() -> dict[str, Any]:
+        """当前管理员名单；控制台（面板对话 / CLI）始终是管理员，不用配置。"""
+        return {
+            "users": list(config.admin.users),
+            "console_is_admin": True,
+            "commands": ["admin", "reload", "preset", "reset"],
+        }
+
+    @app.put("/api/admins", dependencies=[Depends(auth)])
+    async def admins_put(body: AdminsIn) -> dict[str, Any]:
+        """整体替换管理员名单：校验 -> 热更 -> 落盘。"""
+        users = _normalize_admin_ids(body.users)
+        try:
+            result = config.apply_runtime_patch({"admin": {"users": users}})
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise HTTPException(status_code=400, detail=f"管理员名单校验失败: {exc}")
+        saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        return {"users": list(config.admin.users), "saved": saved}
 
     @app.get("/api/logs", dependencies=[Depends(auth)])
     async def logs(tail: int = Query(200, ge=1, le=_LOG_BUFFER_SIZE)) -> list[dict[str, Any]]:
