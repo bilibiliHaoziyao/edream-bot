@@ -12,7 +12,9 @@
 
 - 用户诉求：启动器图标（桌面 / 托盘 / 任务栏等）全部换为图 2（蓝紫气泡 + 三省略号 + 右上紫粉圆点），修复旧安装图标仍是旧「藏青底三根青色信号条」的不一致，发 1.0.0.9
 - 改动：`launcher/assets/app.ico` 由 Pillow 从图 2 重生成 7 尺寸（16/24/32/48/64/128/256，53145 字节）；新增 `launcher/assets/app.png`（512×512 RGBA）；`main_window.py` 新增 `_icon_resource_path()` + `app_icon()`（兼容源码模式与 PyInstaller `_MEIPASS`），`_make_tray_icon()` 改为返回 `app_icon()`，`_run_gui_impl` 里 `app.setWindowIcon(app_icon())`；`launcher.spec` 把 `app.png` 加入 `ba_datas`（`app.ico` 仍不进 datas）；版本号升 `1.0.0.9`（`launcher/__init__.py`、`edream-launcher.iss`、`README.md`、`CHANGELOG.md`、本文件）
-- 测试：新增 `test_launcher_icons_are_unified` 契约测试
+- 测试：新增 `test_launcher_icons_are_unified` 契约测试；`tests/test_launcher_gui_api.py` 46 项 + `test_launcher_paths.py` 11 项全绿（本机缺 PySide6 / httpx 等依赖，全量套件无法在本机收集，由 CI 跑全量）
+- 推送与发布：main（249ade3）已推送；tag `launcher-v1.0.0.9` 指向 249ade3；CI 与 Launcher Build 全绿；Release（id 488852768）含 `edream-launcher-setup-1.0.0.9.exe`（156,626,736 字节，MZ + Inno Setup 签名正常）与 `edream-launcher-1.0.0.9-win64.zip`（184,848,970 字节，2879 条无损坏，含 `_internal/launcher/assets/app.png` 且 SHA-256 与仓库文件一致、`edream-launcher.exe` 正常）；仓库最新 Release 是 launcher-v1.0.0.9；失败工作流残留 0
+- **待用户真机验证**：安装 1.0.0.9 后桌面 / 开始菜单 / 托盘 / 任务栏 / 窗口标题栏图标是否全部为新图标（若 Windows 图标缓存未刷新，重装或重启资源管理器即可）
 
 ## 已完成补充（启动器 1.0.0.8 修复启动永久卡死，2026-12-19）
 
