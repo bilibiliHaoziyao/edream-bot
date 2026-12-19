@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -37,6 +37,8 @@ _START_WINDOW_HEIGHT = 360
 
 class StartupWindow(QWidget):
     """启动流程窗口：步骤 + 日志 + 失败原因。"""
+
+    retry_requested = Signal()  # 用户点「重试」
 
     def __init__(self) -> None:
         super().__init__()
@@ -73,6 +75,7 @@ class StartupWindow(QWidget):
         buttons.addStretch(1)
         self._retry_button = QPushButton("重试", self)
         self._retry_button.hide()
+        self._retry_button.clicked.connect(self.retry_requested.emit)
         self._close_button = QPushButton("退出", self)
         self._close_button.clicked.connect(self._quit)
         buttons.addWidget(self._retry_button)
@@ -100,6 +103,13 @@ class StartupWindow(QWidget):
         if path is not None:
             self.log(f"崩溃日志已写入：{path}")
         self._retry_button.show()
+
+    def begin_retry(self) -> None:
+        """进入重试：清掉失败态，回到「正在启动…」。"""
+        self._error.hide()
+        self._error.clear()
+        self._retry_button.hide()
+        self._step.setText("正在启动…")
 
     def _quit(self) -> None:
         app = QApplication.instance()

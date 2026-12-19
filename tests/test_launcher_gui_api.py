@@ -273,16 +273,41 @@ def test_run_gui_names_are_defined():
 
 
 def test_run_gui_main_path_is_inside_try():
-    """从 excepthook 设置到主窗口 show 的整段代码必须在 try/except 里。
+    """run_gui 必须先进入事件循环，再把构造主窗口排进事件循环（splash 模式）。
 
-    用户报告的两次「无窗口无托盘」都发生在 try 保护范围之外的语句上——
-    这类错误必须落到启动窗口，而不是让进程无声退出。
+    1.0.0.3 的「未响应」教训：构造链路全部跑在 app.exec() 之前，事件循环没泵
+    消息，任何一步耗时（WebEngine 初始化、杀软扫描）Windows 就标未响应。
     """
     src = _src("main_window.py")
-    body = src.split("def run_gui()", 1)[1]
-    try_part = body.split("try:", 1)[1].split("    except BaseException", 1)[0]
-    assert "sys.excepthook = _excepthook" in try_part
-    assert "window = MainWindow(startup=startup)" in try_part
+    body = src.split("def run_gui()", 1)[1].split("\ndef ", 1)[0]
+    # 1) exec 必须在函数体里执行（不再「构造完才 exec」）
+    assert "app.exec()" in body
+    # 2) 各阶段经 QTimer.singleShot 排进事件循环
+    assert body.count("QTimer.singleShot(0,") >= 2
+    # 3) excepthook 与主窗口构造在 step_build 的 try 内
+    build = body.split("def step_build()", 1)[1].split("def step_show", 1)[0]
+    assert "MainWindow(startup=startup)" in build
+    assert "except BaseException" in build
+    # 4) 单实例检查也是事件循环内的一个阶段
+    assert "def step_single_instance()" in body
+
+
+def test_webengine_view_is_lazy():
+    """QWebEngineView 必须懒加载：面板页构造只放占位，首次要显示网页才实例化。
+
+    Chromium 首次初始化（GPU 探测 / 字体扫描）在部分机器上十几秒，是启动
+    「未响应」的主要元凶——不能发生在主窗口构造路径里。
+    """
+    src = _src("main_window.py")
+    build_panel = src.split("def _build_panel_page(", 1)[1].split("def _ensure_web_view", 1)[0]
+    assert "QWebEngineView(" not in build_panel, "面板页构造路径里不能直接创建 QWebEngineView"
+    assert "self._web_view: QWebEngineView | None = None" in src
+    assert "def _ensure_web_view(self)" in src
+    # 所有使用处都经 _ensure_web_view()
+    for needle in ("_ensure_web_view().load(", "setCurrentWidget(self._ensure_web_view())"):
+        assert needle in src
+    # 构造路径里只剩占位与 None 初始化
+    assert "_web_placeholder" in build_panel
 
 
 def test_crashlog_module_is_gui_free():

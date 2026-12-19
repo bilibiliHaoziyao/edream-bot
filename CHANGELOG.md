@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [launcher-v1.0.0.4] - 2026-12-19
+
+启动器独立版本（核心 0.5.0 不需要更新）。**修复启动阶段窗口「未响应」**（1.0.0.3 已撤包）。用户截图确认：启动窗口能显示、日志停在第一行，标题栏「未响应」。
+
+### Fixed（启动阶段未响应）
+
+- **根因**：主窗口构造与全部准备步骤都跑在 `app.exec()` 之前——事件循环没泵消息，只要任何一步耗时（QtWebEngine 初始化、杀软扫描 exe 目录、读配置），Windows 就把窗口标成「未响应」。这是 splash 模式缺失的设计缺陷，不是某个单点 bug。
+- **run_gui 改为事件循环驱动**：启动窗口先显示、**立即进入事件循环**；之后「单实例锁 → 构造主窗口 → 显示」各阶段经 `QTimer.singleShot(0, …)` 排进事件循环依次执行，阶段之间消息得以处理，窗口不再未响应。构造失败落在启动窗口（原因 + 重试），重试按钮接回同一链路。
+- **QtWebEngine 懒加载**：`QWebEngineView` 首次实例化会初始化整个 Chromium（GPU 探测、字体扫描，部分机器十几秒），是启动未响应的主要耗时源。现在面板页构造只放占位，**首次真正要显示网页时**（点「打开管理面板」且服务就绪）才创建——启动路径不再碰 Chromium。
+- 防回归契约测试：run_gui 必须先 exec 再分步构造（singleShot 阶段链）；面板页构造路径禁止直接实例化 QWebEngineView。
+
+### 撤包说明
+
+- **launcher-v1.0.0.3 已撤**（Release 连资产一并删除、tag 已删）：它修好了「无窗口」但仍有「未响应」问题。
+- 1.0.0.2 / 1.0.0.1 同样不可用（分别有启动 NameError 与旧打包问题）。**请只使用 launcher-v1.0.0.4。**
+
 ## [launcher-v1.0.0.3] - 2026-12-19
 
 启动器独立版本（核心 0.5.0 不需要更新）。**修复 1.0.0.2 的启动崩溃：exe 一进 GUI 入口就 NameError 静默退出**——正是用户报告的「无窗口无托盘」的根因之一，撤包重发。
@@ -509,6 +525,7 @@
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
 [Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.5.0...HEAD
+[launcher-v1.0.0.4]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.4
 [launcher-v1.0.0.3]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.3
 [launcher-v1.0.0.2]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.2
 [launcher-v1.0.0.1]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.1

@@ -4,16 +4,26 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.3 已发布（tag `launcher-v1.0.0.3`，全量 pytest 971 项绿）；1.0.0.2 已撤包（资产全删、标预发布并注明缺陷与指向 1.0.0.3）**；核心 0.5.0 不需要更新。1.0.0.2 发布后用户反馈 exe 仍无法启动（NameError: name 'sys' is not defined）——1.0.0.2 新增的 `run_gui` 改动里有三处未定义名（`sys` 未导入、`PINNED_CORE_VERSION` 被别名导入后函数体用旧名、成功路径未导入 `crashlog`），全部在启动窗口显示前后、try 之外，进程静默退出。修复：补齐导入、excepthook 设置移进 try、新增 AST 名字核对契约测试 + `run_gui` 本体离屏全链路冒烟（返回 0）。启动流程窗口 / 崩溃日志 / 忆梦图标 / 安装器中文化与默认快捷方式沿用 1.0.0.2。0.5.0：启动器与核心独立编号 + 平台掉线邮件提醒。0.7.0 通行证接入等慕寒智能联调答复
+**启动器 1.0.0.4 已实现并本地验证（修复启动未响应；1.0.0.3 已按要求撤包——Release 连资产删除、tag 删除），待推送 main 与打 tag `launcher-v1.0.0.4`**；核心 0.5.0 不需要更新。
 
-## 已完成补充（启动器 1.0.0.3 撤包修复，2026-12-19）
+## 已完成补充（启动器 1.0.0.4 修复未响应，2026-12-19）
+
+- 用户诉求：用户截图报告 1.0.0.3 启动窗口显示但卡在第一行日志、标题栏「未响应」；撤包修复；直接删 release
+- 根因（截图证实设计缺陷）：run_gui 主体（单实例锁 → 构造主窗口含 QtWebEngine 初始化 → show）全部跑在 app.exec() 之前，事件循环没泵消息，任何一步耗时 Windows 就标「未响应」——不是单点 bug，是 splash 模式缺失
+- 修复一（run_gui 事件循环化）：启动窗口先显示、立即 app.exec()；「单实例锁 → 构造 → 显示」经 QTimer.singleShot(0, …) 排进事件循环依次执行，阶段间消息可处理；失败落启动窗（原因 + 重试），重试按钮接回同一链路；失败退出码 1
+- 修复二（QtWebEngine 懒加载）：QWebEngineView 首次实例化初始化整个 Chromium（GPU/字体扫描，可达十几秒）是未响应主耗 sources；面板页构造只放占位，首次真正显示网页（_ensure_web_view）才创建——启动路径不再碰 Chromium
+- 防回归：契约测试锁定「先 exec 再分步构造（singleShot 链）」与「面板页构造禁止直接实例化 QWebEngineView」；run_gui 本体离屏冒烟返回 0
+- 验证：全量 pytest 972 项绿（基线 971）；py_compile；node --check
+- 待办：删除 launcher-v1.0.0.3 的 Release 与远端 tag；推 main；打 launcher-v1.0.0.4；核对 Release 两资产
+
+## 已完成补充（启动器 1.0.0.3 撤包修复，2026-12-19）——已发布后再次撤包（见上）
 
 - 用户诉求：报告 1.0.0.2 exe 启动即 NameError: name 'sys' is not defined；撤包修复重新推送
 - 根因：1.0.0.2 在 `run_gui` 新增 `sys.excepthook` / `PINNED_CORE_VERSION` / `crashlog` 引用，但三处都未正确导入/改名；冒烟只构造了 `MainWindow(startup=...)`，没真实调用 `run_gui()` 本体，三个盲区全漏
 - 修复：顶部 `import sys`；`PINNED_CORE_VERSION` 用原名导入（删别名）；成功路径局部导入 `crashlog`；excepthook 设置移进 try、恢复钩子赋值包兜底
 - 防回归：契约测试新增 ① 模块必须导入 sys ② AST 核对 run_gui 体内全局名全部已定义 ③ excepthook 设置与主窗口构造必须在 try 内；离屏真实调用 `run_gui()` 返回 0
 - 验证：全量 pytest 971 项绿（基线 968）；`node --check` 通过
-- 推送与发布：main（2fc860f + 3db9f95 发布记录）已推送；tag `launcher-v1.0.0.3` 指向 2fc860f；CI 与 Launcher Build 全绿；Release 含 `edream-launcher-setup-1.0.0.3.exe`（156 MB，MZ/Inno 签名正常）与 `edream-launcher-1.0.0.3-win64.zip`（185 MB，2879 条无损坏、含 exe/_internal/app.ico）。**撤包**：1.0.0.2 两个资产已删除、Release 标为预发布并在正文注明缺陷与指向 1.0.0.3；仓库最新 Release 是 launcher-v1.0.0.3；失败记录残留 0
+- 推送与发布：main（2fc860f + 3db9f95 发布记录）已推送；tag `launcher-v1.0.0.3` 指向 2fc860f；CI 与 Launcher Build 全绿；Release 含 setup exe 与便携 zip。**后续（1.0.0.4）：用户截图报告未响应，1.0.0.3 Release 连资产与 tag 已删除**
 - 教训：GUI 冒烟此前只构造了 `MainWindow(startup=...)`，没真实调用 `run_gui()` 本体——三个未定义名全漏。现在离屏真实调用 `run_gui()`（返回 0）+ AST 名字核对契约测试已补上
 
 ## 已完成补充（启动器 1.0.0.2，2026-12-19）

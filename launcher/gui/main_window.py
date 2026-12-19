@@ -501,12 +501,13 @@ class MainWindow(QMainWindow):
 
         self._panel_stack = QStackedWidget(page)
         self._panel_stack.setObjectName("panelStack")
-        self._web_view = QWebEngineView(self._panel_stack)
-        self._web_view.setObjectName("panelWebView")
-        self._web_view.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
-        self._web_view.loadFinished.connect(self._on_panel_load_finished)
+        # QtWebEngine 懒加载：QWebEngineView 首次实例化会初始化整个 Chromium
+        # （GPU 探测、字体扫描，部分机器上十几秒），是启动「未响应」的主要元凶。
+        # 这里先放占位页，首次真正要显示网页时（_ensure_web_view）才创建。
+        self._web_view: QWebEngineView | None = None
+        self._web_placeholder = QLabel("管理面板尚未加载", self._panel_stack)
+        self._web_placeholder.setObjectName("overlayDetail")
+        self._web_placeholder.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
         overlay = QWidget(self._panel_stack)
         overlay.setObjectName("panelOverlay")
@@ -533,9 +534,26 @@ class MainWindow(QMainWindow):
         overlay_layout.addWidget(overlay_back, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self._panel_overlay = overlay
-        self._panel_stack.addWidget(self._web_view)
+        self._panel_stack.addWidget(self._web_placeholder)
         self._panel_stack.addWidget(self._panel_overlay)
         self._panel_stack.setCurrentWidget(self._panel_overlay)
+
+    def _ensure_web_view(self) -> QWebEngineView:
+        """首次真正需要显示网页时才创建 QWebEngineView（懒加载）。
+
+        创建必然发生在这里（事件循环运行中）：Chromium 初始化再慢，界面也只是
+        这一页在等，启动路径与其它页面不受影响。
+        """
+        if self._web_view is None:
+            self._web_view = QWebEngineView(self._panel_stack)
+            self._web_view.setObjectName("panelWebView")
+            self._web_view.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+            )
+            self._web_view.loadFinished.connect(self._on_panel_load_finished)
+            # 插到占位页之前，保持 overlay 始终是最后一页
+            self._panel_stack.insertWidget(self._panel_stack.indexOf(self._web_placeholder), self._web_view)
+        return self._web_view
 
         layout.addWidget(toolbar)
         layout.addWidget(self._panel_stack, 1)
@@ -937,7 +955,7 @@ class MainWindow(QMainWindow):
         if self._panel_reason == "stopped":
             if self._panel_url:
                 self._panel_reason = "ready"
-                self._panel_stack.setCurrentWidget(self._web_view)
+                self._panel_stack.setCurrentWidget(self._ensure_web_view())
             else:
                 self._panel_reason = "idle"
                 self._show_panel_message(
@@ -949,7 +967,7 @@ class MainWindow(QMainWindow):
         self._panel_url = url
         self._panel_reason = "loading"
         self._show_panel_message("正在加载管理面板…", f"正在连接 {url}")
-        self._web_view.load(QUrl(url))
+        self._ensure_web_view().load(QUrl(url))
 
     def _on_panel_load_finished(self, ok: bool) -> None:
         if not ok:
@@ -966,7 +984,7 @@ class MainWindow(QMainWindow):
             )
             return
         self._panel_reason = "ready"
-        self._panel_stack.setCurrentWidget(self._web_view)
+        self._panel_stack.setCurrentWidget(self._ensure_web_view())
 
     def _refresh_panel(self) -> None:
         if not self._service.running:
@@ -1563,11 +1581,16 @@ def _excepthook(exc_type, exc, exc_tb) -> None:
 
 
 def run_gui() -> int:
-    """GUI 入口：启动流程窗口 → 主窗口，返回事件循环退出码。
+    """GUI 入口：先进入事件循环，再分步构造主窗口（splash 模式）。
 
-    双击 exe 后必须先有东西看得见：主窗口构造（含 QtWebEngine、读配置、建托盘）
-    在部分机器上会抛异常，此前进程会静默退出（后台有进程、无窗口无托盘）。
-    现在任何一步失败都落在启动窗口里，并写 ``runtime/startup-error.log``。
+    1.0.0.3 的教训：主窗口构造与各准备步骤都跑在 ``app.exec()`` 之前，事件循环
+    没泵消息——只要任何一步耗时（QtWebEngine 初始化、读目录、杀软扫描），Windows
+    就把窗口标成「未响应」，用户以为程序死了。现在：
+
+    1. 启动窗口先显示，**立即进入事件循环**；
+    2. 之后每个阶段（单实例锁 → 构造主窗口 → 显示）通过 ``QTimer.singleShot(0, …)``
+       排进事件循环依次执行，阶段之间消息得以处理；
+    3. 构造失败落在启动窗口里（原因 + 重试），事件循环不中断。
     """
     from launcher.gui.startup_window import StartupWindow
 
@@ -1577,30 +1600,18 @@ def run_gui() -> int:
     app.setApplicationName(style.APP_NAME)
     app.setApplicationVersion(style.APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
-    sys.excepthook = _excepthook
+    sys.excepthook = _excepthook  # 运行期未捕获异常写崩溃日志，不让进程无声消失
 
     startup = StartupWindow()
     startup.show()
     startup.log(f"启动器 v{style.APP_VERSION}（内置核心版本 {PINNED_CORE_VERSION}）")
-    startup.log(f"应用目录 {paths.app_dir()}")
 
-    if _acquire_single_instance(app) is None:
-        startup.step("启动器已在运行（单实例锁被占用）")
-        startup.log("如果确认没有别的启动器实例，可以删除该锁对应的进程后重试，或重启电脑。")
-        return 0
-
+    state: dict[str, object] = {"failed": False}
     window: MainWindow | None = None
-    try:
-        startup.step("正在加载配置…")
-        # 整个 run_gui 主体都在 try 里：设置 excepthook 之后（含上面那行）的任何
-        # 异常都会走启动窗口，不能再让进程无声退出
-        sys.excepthook = _excepthook
-        window = MainWindow(startup=startup)
-    except BaseException as exc:  # noqa: BLE001 — 构造失败也要死得明白，不能无声退出
-        if isinstance(exc, KeyboardInterrupt):
-            raise
+
+    def finish_failure(exc: BaseException) -> None:
+        state["failed"] = True
         summary = f"启动失败：{type(exc).__name__}: {exc}"
-        startup.step("正在构造主窗口…")
         startup.log(summary)
         startup.fail(
             f"{summary}\n"
@@ -1608,18 +1619,45 @@ def run_gui() -> int:
             "可点击「重试」再试一次；仍失败请把上方日志或崩溃日志文件反馈给开发者。",
             exc,
         )
+
+    def step_single_instance() -> None:
+        startup.step("检查单实例锁…")
+        if _acquire_single_instance(app) is None:
+            startup.step("启动器已在运行（单实例锁被占用）")
+            startup.log("如果确认没有别的启动器实例，可以结束那个进程后重试，或重启电脑。")
+            QTimer.singleShot(3000, app.quit)  # 留出读提示的时间
+            return
+        QTimer.singleShot(0, step_build)
+
+    def step_build() -> None:
+        startup.begin_retry()
         try:
-            sys.excepthook = sys.__excepthook__  # 主循环不会进入：恢复钩子供调试
-        except Exception:  # noqa: BLE001 — 恢复钩子失败不影响用户看到错误
-            pass
-        app.exec()  # 让启动窗口保持可交互，用户看完日志自己关
-        return 1
+            startup.step("正在加载配置并构建主窗口…")
+            built = MainWindow(startup=startup)
+        except BaseException as exc:  # noqa: BLE001 — 构造失败也要死得明白
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            finish_failure(exc)
+            return
+        nonlocal window
+        window = built
+        QTimer.singleShot(0, step_show)
 
-    startup.step("启动完成，正在打开主窗口…")
-    from launcher.core import crashlog  # 成功路径才需要：构造失败的分支已经写过日志
+    def step_show() -> None:
+        if window is None:  # 防御：不应发生
+            return
+        startup.step("启动完成，正在打开主窗口…")
+        from launcher.core import crashlog  # 成功路径才需要
 
-    crashlog.clear()  # 走到这一步说明启动成功：上一份崩溃日志已过期
-    window.show()
-    startup.close()
-    startup.deleteLater()
-    return int(app.exec())
+        crashlog.clear()  # 走到这一步说明启动成功：上一份崩溃日志已过期
+        window.show()
+        startup.close()
+        startup.deleteLater()
+
+    def retry() -> None:
+        QTimer.singleShot(0, step_build)
+
+    startup.retry_requested.connect(retry)
+    QTimer.singleShot(0, step_single_instance)
+    exit_code = int(app.exec())
+    return 1 if state["failed"] and exit_code == 0 else exit_code
