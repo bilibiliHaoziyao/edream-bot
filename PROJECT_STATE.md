@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.5 已实现并本地验证（修复启动卡死；1.0.0.4 已撤包），待推送 main 与打 tag `launcher-v1.0.0.5`**；核心 0.5.0 不需要更新。
+**启动器 1.0.0.5 已发布（tag `launcher-v1.0.0.5`，全量 pytest 974 项绿）；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
 
 ## 已完成补充（启动器 1.0.0.5 修复启动卡死，2026-12-19）
 
@@ -15,7 +15,8 @@
 - 根因三（嵌套事件循环）：StartupWindow.log() 无条件 `QApplication.processEvents()`；事件循环已起后再调会重入回调——1.0.0.4 日志卡在第三行正是它
 - 修复：QtWebEngineWidgets 改为 `_ensure_web_view()` 内导入（顶部只留 TYPE_CHECKING 注解）；run_gui 创建 app 前设 AA_ShareOpenGLContexts；log() 仅在 `loopLevel() == 0` 时 processEvents；补回 `setFont/setPalette/setStyleSheet`（1.0.0.4 重构时漏掉）；MainWindow 打点前移到 super().__init__ 之前
 - 验证：全量 pytest 974 项绿（基线 972）；`sys.modules` 断言证明「导入 main_window + 构造主窗口 + 切 6 页」全程不加载 Chromium；run_gui 本体离屏冒烟返回 0；py_compile / node --check
-- 待办：删除 launcher-v1.0.0.4 的 Release 与远端 tag；推 main；打 launcher-v1.0.0.5；核对 Release 两资产
+- 推送与发布：main（8af27d9）已推送；launcher-v1.0.0.4 Release（id 488694052）删除成功、远端 tag 已删（查询 Not Found）；tag `launcher-v1.0.0.5` 指向 8af27d9；CI 与 Launcher Build 全绿；Release 含 `edream-launcher-setup-1.0.0.5.exe`（156 MB，MZ/Inno 签名正常）与 `edream-launcher-1.0.0.5-win64.zip`（185 MB，2879 条无损坏、含 exe/_internal/app.ico）；仓库最新 Release 是 launcher-v1.0.0.5；失败记录残留 0
+- 教训（三次连续翻车）：① 冒烟没跑 run_gui 本体 → 未定义名漏过；② 只懒加载实例化、没管模块导入 → Chromium 仍在启动路径；③ 未核实 QtWebEngine 的 AA_ShareOpenGLContexts 前提。现在每项都有对应契约测试或 sys.modules 断言
 
 ## 已完成补充（启动器 1.0.0.3 撤包修复，2026-12-19）——已发布后再次撤包（见上）
 
