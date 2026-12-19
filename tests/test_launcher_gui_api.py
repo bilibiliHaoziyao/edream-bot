@@ -293,21 +293,52 @@ def test_run_gui_main_path_is_inside_try():
 
 
 def test_webengine_view_is_lazy():
-    """QWebEngineView 必须懒加载：面板页构造只放占位，首次要显示网页才实例化。
+    """QWebEngineView 必须懒加载：模块顶部不能导入 QtWebEngineWidgets。
 
-    Chromium 首次初始化（GPU 探测 / 字体扫描）在部分机器上十几秒，是启动
-    「未响应」的主要元凶——不能发生在主窗口构造路径里。
+    QtWebEngineWidgets 一导入就会加载整个 Chromium（DLL + 初始化）——放在模块顶部
+    意味着每次启动都付这笔账，是 1.0.0.4 启动卡死在「正在构建主窗口」的真凶。
     """
     src = _src("main_window.py")
+    # 顶部只允许 TYPE_CHECKING 里的导入
+    top = src.split("from __future__", 1)[1].split("\n\n\n", 1)[0]
+    assert "import QWebEngineView" not in top.replace("from PySide6.QtWebEngineWidgets import QWebEngineView", "")
+    assert "if TYPE_CHECKING:" in src
+    assert "    from PySide6.QtWebEngineWidgets import QWebEngineView" in src
     build_panel = src.split("def _build_panel_page(", 1)[1].split("def _ensure_web_view", 1)[0]
-    assert "QWebEngineView(" not in build_panel, "面板页构造路径里不能直接创建 QWebEngineView"
+    assert "QWebEngineView(" not in build_panel, "面板页构造路径里不能创建 QWebEngineView"
     assert "self._web_view: QWebEngineView | None = None" in src
     assert "def _ensure_web_view(self)" in src
-    # 所有使用处都经 _ensure_web_view()
+    # 真导入发生在 _ensure_web_view 内部
+    ensure = src.split("def _ensure_web_view(self)", 1)[1].split("\n    def ", 1)[0]
+    assert "from PySide6.QtWebEngineWidgets import QWebEngineView as _QWebEngineView" in ensure
     for needle in ("_ensure_web_view().load(", "setCurrentWidget(self._ensure_web_view())"):
         assert needle in src
-    # 构造路径里只剩占位与 None 初始化
-    assert "_web_placeholder" in build_panel
+
+
+def test_share_opengl_contexts_set_before_app():
+    """QtWebEngine 要求 AA_ShareOpenGLContexts 在 QApplication 创建之前设置。
+
+    没设置时，第一次创建窗口/控件会让 Chromium 初始化挂起（Windows 上就是「未响应」）。
+    """
+    src = _src("main_window.py")
+    body = src.split("def run_gui()", 1)[1].split("\ndef ", 1)[0]
+    attr = body.index("AA_ShareOpenGLContexts")
+    app_create = body.index("QApplication([])")
+    assert attr < app_create, "AA_ShareOpenGLContexts 必须在创建 QApplication 之前设置"
+    assert "app.setStyleSheet(style.application_qss())" in body  # 样式表不能漏，否则界面退化
+    assert "app.setFont(style.ui_font())" in body
+
+
+def test_startup_log_does_not_reenter_event_loop():
+    """启动窗口的 log() 只能在没有事件循环时 processEvents。
+
+    事件循环已起时再调 processEvents 会造成嵌套事件循环、回调重入——
+    1.0.0.4 卡在第三行日志正是这个原因。
+    """
+    src = (LAUNCHER_GUI / "startup_window.py").read_text(encoding="utf-8")
+    log_body = src.split("def log(self, text: str)", 1)[1].split("\n    def ", 1)[0]
+    assert "loopLevel() == 0" in log_body, "必须在没有运行中的事件循环时才 processEvents"
+    assert "QApplication.processEvents()" in log_body
 
 
 def test_crashlog_module_is_gui_free():

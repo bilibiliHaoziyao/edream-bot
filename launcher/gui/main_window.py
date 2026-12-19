@@ -9,6 +9,7 @@ import dataclasses
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
     QObject,
@@ -30,7 +31,6 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -47,6 +47,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+if TYPE_CHECKING:  # 只用于类型标注：真导入会加载 Chromium，必须留到首次打开面板时
+    from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from launcher import PINNED_CORE_VERSION
 from launcher.core import paths, readiness, selfupdate
@@ -214,13 +217,17 @@ class MainWindow(QMainWindow):
     """启动器窗口：顶栏 + 堆叠页面 + 底部图标栏 + 系统托盘。"""
 
     def __init__(self, parent: QWidget | None = None, *, startup=None) -> None:
+        # 第一步打点必须在 super().__init__ 之前：窗口构造本身若因
+        # 显卡驱动 / QtWebEngine 残留状态阻塞，用户至少能看到卡在这里
+        self._startup = startup
+        if self._startup is not None:
+            self._startup.step("正在创建主窗口…")
         super().__init__(parent)
+        if self._startup is not None:
+            self._startup.step("正在设置窗口…")
         self.setWindowTitle(style.APP_NAME)
         self.resize(style.WINDOW_WIDTH, style.WINDOW_HEIGHT)
         self.setMinimumSize(style.MIN_WINDOW_WIDTH, style.MIN_WINDOW_HEIGHT)
-        # 启动流程窗口（launcher.gui.startup_window.StartupWindow）：构造链路过长时
-        # 给用户实时反馈；None 表示无（源码模式直接构造）
-        self._startup = startup
 
         self._closing = False
         self._busy = False
@@ -545,7 +552,11 @@ class MainWindow(QMainWindow):
         这一页在等，启动路径与其它页面不受影响。
         """
         if self._web_view is None:
-            self._web_view = QWebEngineView(self._panel_stack)
+            # 局部导入：QtWebEngineWidgets 一导入就会加载整个 Chromium（DLL + 初始化），
+            # 放在模块顶部等于每次启动都付这笔账，是启动卡死的主要来源
+            from PySide6.QtWebEngineWidgets import QWebEngineView as _QWebEngineView
+
+            self._web_view = _QWebEngineView(self._panel_stack)
             self._web_view.setObjectName("panelWebView")
             self._web_view.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
@@ -1594,12 +1605,20 @@ def run_gui() -> int:
     """
     from launcher.gui.startup_window import StartupWindow
 
+    # QtWebEngine 硬性要求：必须在 QApplication 创建之前设置，否则 Chromium
+    # 初始化会挂起（Windows 上表现为窗口「未响应」）。尽管 WebEngine 现在是懒加载，
+    # 只要用户点开管理面板就会用到它，这个属性得先摆好。
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
     app.setApplicationName(style.APP_NAME)
     app.setApplicationVersion(style.APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
+    # 全局字体 / 调色板 / 样式表：漏了它们界面会退化成系统默认样式
+    app.setFont(style.ui_font())
+    app.setPalette(style.application_palette())
+    app.setStyleSheet(style.application_qss())
     sys.excepthook = _excepthook  # 运行期未捕获异常写崩溃日志，不让进程无声消失
 
     startup = StartupWindow()

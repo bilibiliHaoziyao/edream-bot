@@ -4,17 +4,18 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.4 已发布（tag `launcher-v1.0.0.4`，全量 pytest 972 项绿）；launcher-v1.0.0.3 已按要求彻底删除（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
+**启动器 1.0.0.5 已实现并本地验证（修复启动卡死；1.0.0.4 已撤包），待推送 main 与打 tag `launcher-v1.0.0.5`**；核心 0.5.0 不需要更新。
 
-## 已完成补充（启动器 1.0.0.4 修复未响应，2026-12-19）
+## 已完成补充（启动器 1.0.0.5 修复启动卡死，2026-12-19）
 
-- 用户诉求：用户截图报告 1.0.0.3 启动窗口显示但卡在第一行日志、标题栏「未响应」；撤包修复；直接删 release
-- 根因（截图证实设计缺陷）：run_gui 主体（单实例锁 → 构造主窗口含 QtWebEngine 初始化 → show）全部跑在 app.exec() 之前，事件循环没泵消息，任何一步耗时 Windows 就标「未响应」——不是单点 bug，是 splash 模式缺失
-- 修复一（run_gui 事件循环化）：启动窗口先显示、立即 app.exec()；「单实例锁 → 构造 → 显示」经 QTimer.singleShot(0, …) 排进事件循环依次执行，阶段间消息可处理；失败落启动窗（原因 + 重试），重试按钮接回同一链路；失败退出码 1
-- 修复二（QtWebEngine 懒加载）：QWebEngineView 首次实例化初始化整个 Chromium（GPU/字体扫描，可达十几秒）是未响应主耗 sources；面板页构造只放占位，首次真正显示网页（_ensure_web_view）才创建——启动路径不再碰 Chromium
-- 防回归：契约测试锁定「先 exec 再分步构造（singleShot 链）」与「面板页构造禁止直接实例化 QWebEngineView」；run_gui 本体离屏冒烟返回 0
-- 验证：全量 pytest 972 项绿（基线 971）；py_compile；node --check；run_gui 本体离屏冒烟返回 0
-- 推送与发布：main（d1efb7e）已推送；launcher-v1.0.0.3 的 Release（id 488682819）删除成功、远端 tag 已删（查询 Not Found）；tag `launcher-v1.0.0.4` 指向 d1efb7e；CI 与 Launcher Build 全绿；Release 含 `edream-launcher-setup-1.0.0.4.exe`（156 MB，MZ/Inno 签名正常）与 `edream-launcher-1.0.0.4-win64.zip`（185 MB，2879 条无损坏、含 exe/_internal/app.ico）；仓库最新 Release 是 launcher-v1.0.0.4；失败记录残留 0
+- 用户诉求：用户截图报告 1.0.0.4 仍卡在「正在加载配置并构建主窗口…」且未响应；撤包修复
+- 截图关键线索：日志没有 `MainWindow.__init__` 的第一条打点「正在读取配置…」，卡在 `super().__init__()` 附近
+- 根因一（Chromium 仍在启动路径）：1.0.0.4 只把 QWebEngineView **实例化**懒加载，但 `from PySide6.QtWebEngineWidgets import QWebEngineView` 还在模块顶部——**导入本身即加载整个 Chromium**，耗时只是从「建控件」挪到了「导模块」
+- 根因二（QtWebEngine 硬性要求缺失）：`AA_ShareOpenGLContexts` 必须在 QApplication 创建前设置，否则第一次建窗口时 Chromium 初始化挂起（Windows = 未响应）
+- 根因三（嵌套事件循环）：StartupWindow.log() 无条件 `QApplication.processEvents()`；事件循环已起后再调会重入回调——1.0.0.4 日志卡在第三行正是它
+- 修复：QtWebEngineWidgets 改为 `_ensure_web_view()` 内导入（顶部只留 TYPE_CHECKING 注解）；run_gui 创建 app 前设 AA_ShareOpenGLContexts；log() 仅在 `loopLevel() == 0` 时 processEvents；补回 `setFont/setPalette/setStyleSheet`（1.0.0.4 重构时漏掉）；MainWindow 打点前移到 super().__init__ 之前
+- 验证：全量 pytest 974 项绿（基线 972）；`sys.modules` 断言证明「导入 main_window + 构造主窗口 + 切 6 页」全程不加载 Chromium；run_gui 本体离屏冒烟返回 0；py_compile / node --check
+- 待办：删除 launcher-v1.0.0.4 的 Release 与远端 tag；推 main；打 launcher-v1.0.0.5；核对 Release 两资产
 
 ## 已完成补充（启动器 1.0.0.3 撤包修复，2026-12-19）——已发布后再次撤包（见上）
 

@@ -90,9 +90,17 @@ class StartupWindow(QWidget):
         self.log(text)
 
     def log(self, text: str) -> None:
-        """往日志区追加一行（带时间戳）。"""
+        """往日志区追加一行（带时间戳）。
+
+        只在**没有运行中的事件循环**时手动 processEvents（启动窗口刚显示、还没进
+        exec 的阶段）；一旦事件循环已起，再调 processEvents 会造成嵌套事件循环，
+        回调重入、状态错乱——1.0.0.4 卡在第三行就是这个原因。
+        """
         self._log.appendPlainText(f"[{time.strftime('%H:%M:%S')}] {text}")
-        QApplication.processEvents()  # 启动阶段还没有事件循环，手动刷一次让用户看得到
+        from PySide6.QtCore import QThread
+
+        if QThread.currentThread().loopLevel() == 0:
+            QApplication.processEvents()  # 还没进事件循环：手动刷一次让用户看得到
 
     def fail(self, summary: str, exc: BaseException | None = None) -> None:
         """启动失败：展示原因与日志路径，亮出「重试」。"""

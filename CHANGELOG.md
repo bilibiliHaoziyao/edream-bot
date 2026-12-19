@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+## [launcher-v1.0.0.5] - 2026-12-19
+
+启动器独立版本（核心 0.5.0 不需要更新）。**修复启动仍卡在「正在加载配置并构建主窗口…」且未响应**（1.0.0.4 撤包）。
+
+### Fixed（Chromium 仍在启动路径上）
+
+1.0.0.4 把 `QWebEngineView` 的**实例化**改成懒加载，但 `from PySide6.QtWebEngineWidgets import QWebEngineView` 仍在模块顶部——**导入这个模块本身就会加载整个 Chromium（DLL + 初始化）**，等于每次启动都还是付这笔账，只是把耗时从「创建控件」挪到了「导入模块」。用户截图证实：日志停在第三行、连 `MainWindow.__init__` 第一条打点都没出现。
+
+- **QtWebEngineWidgets 改为函数内导入**：只在 `_ensure_web_view()`（首次真正打开管理面板）里 import；顶部仅保留 `TYPE_CHECKING` 的注解导入。已用 `sys.modules` 断言验证：导入 `main_window` 与构造主窗口全程不加载 Chromium。
+- **补上 `AA_ShareOpenGLContexts`**：QtWebEngine 要求它在 `QApplication` 创建**之前**设置；缺失时第一次建窗口会让 Chromium 初始化挂起（Windows 上即「未响应」）。现在在 `run_gui` 创建 app 前设置。
+- **修掉嵌套事件循环**：启动窗口 `log()` 原先无条件 `QApplication.processEvents()`；1.0.0.4 已进事件循环后再调会重入回调，导致日志卡在第三行。现在仅在 `QThread.currentThread().loopLevel() == 0`（还没进 exec）时手动刷新。
+- **补回全局字体 / 调色板 / 样式表**：1.0.0.4 重构 `run_gui` 时漏掉了 `app.setFont / setPalette / setStyleSheet` 三行，界面会退化成系统默认样式。
+- 打点前移：`MainWindow.__init__` 的第一条打点在 `super().__init__()` **之前**，窗口构造本身若阻塞也能看到。
+
+### 撤包说明
+
+- **launcher-v1.0.0.4 已撤**（Release 连资产删除、tag 删除）。
+- 1.0.0.1 ~ 1.0.0.3 同样不可用。**请只使用 launcher-v1.0.0.5。**
+
 ## [launcher-v1.0.0.4] - 2026-12-19
 
 启动器独立版本（核心 0.5.0 不需要更新）。**修复启动阶段窗口「未响应」**（1.0.0.3 已撤包）。用户截图确认：启动窗口能显示、日志停在第一行，标题栏「未响应」。
@@ -525,6 +544,7 @@
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
 [Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.5.0...HEAD
+[launcher-v1.0.0.5]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.5
 [launcher-v1.0.0.4]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.4
 [launcher-v1.0.0.3]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.3
 [launcher-v1.0.0.2]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.2
