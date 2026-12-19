@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.3 已实现并本地验证（撤包修复 1.0.0.2 的启动 NameError），待推送 main 与打 tag `launcher-v1.0.0.3`**；核心 0.5.0 不需要更新。1.0.0.2 发布后用户反馈 exe 仍无法启动（NameError: name 'sys' is not defined）——1.0.0.2 新增的 `run_gui` 改动里有三处未定义名（`sys` 未导入、`PINNED_CORE_VERSION` 被别名导入后函数体用旧名、成功路径未导入 `crashlog`），全部在启动窗口显示前后、try 之外，进程静默退出。修复：补齐导入、excepthook 设置移进 try、新增 AST 名字核对契约测试 + `run_gui` 本体离屏全链路冒烟（返回 0）。启动流程窗口 / 崩溃日志 / 忆梦图标 / 安装器中文化与默认快捷方式沿用 1.0.0.2。0.5.0：启动器与核心独立编号 + 平台掉线邮件提醒。0.7.0 通行证接入等慕寒智能联调答复
+**启动器 1.0.0.3 已发布（tag `launcher-v1.0.0.3`，全量 pytest 971 项绿）；1.0.0.2 已撤包（资产全删、标预发布并注明缺陷与指向 1.0.0.3）**；核心 0.5.0 不需要更新。1.0.0.2 发布后用户反馈 exe 仍无法启动（NameError: name 'sys' is not defined）——1.0.0.2 新增的 `run_gui` 改动里有三处未定义名（`sys` 未导入、`PINNED_CORE_VERSION` 被别名导入后函数体用旧名、成功路径未导入 `crashlog`），全部在启动窗口显示前后、try 之外，进程静默退出。修复：补齐导入、excepthook 设置移进 try、新增 AST 名字核对契约测试 + `run_gui` 本体离屏全链路冒烟（返回 0）。启动流程窗口 / 崩溃日志 / 忆梦图标 / 安装器中文化与默认快捷方式沿用 1.0.0.2。0.5.0：启动器与核心独立编号 + 平台掉线邮件提醒。0.7.0 通行证接入等慕寒智能联调答复
 
 ## 已完成补充（启动器 1.0.0.3 撤包修复，2026-12-19）
 
@@ -13,7 +13,8 @@
 - 修复：顶部 `import sys`；`PINNED_CORE_VERSION` 用原名导入（删别名）；成功路径局部导入 `crashlog`；excepthook 设置移进 try、恢复钩子赋值包兜底
 - 防回归：契约测试新增 ① 模块必须导入 sys ② AST 核对 run_gui 体内全局名全部已定义 ③ excepthook 设置与主窗口构造必须在 try 内；离屏真实调用 `run_gui()` 返回 0
 - 验证：全量 pytest 971 项绿（基线 968）；`node --check` 通过
-- 待办：推送 main；打 `launcher-v1.0.0.3`；核对 Release 两资产；提醒用户弃用 1.0.0.2 的 exe
+- 推送与发布：main（2fc860f + 3db9f95 发布记录）已推送；tag `launcher-v1.0.0.3` 指向 2fc860f；CI 与 Launcher Build 全绿；Release 含 `edream-launcher-setup-1.0.0.3.exe`（156 MB，MZ/Inno 签名正常）与 `edream-launcher-1.0.0.3-win64.zip`（185 MB，2879 条无损坏、含 exe/_internal/app.ico）。**撤包**：1.0.0.2 两个资产已删除、Release 标为预发布并在正文注明缺陷与指向 1.0.0.3；仓库最新 Release 是 launcher-v1.0.0.3；失败记录残留 0
+- 教训：GUI 冒烟此前只构造了 `MainWindow(startup=...)`，没真实调用 `run_gui()` 本体——三个未定义名全漏。现在离屏真实调用 `run_gui()`（返回 0）+ AST 名字核对契约测试已补上
 
 ## 已完成补充（启动器 1.0.0.2，2026-12-19）
 
