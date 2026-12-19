@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.2 已实现并本地验证，待推送 main 与打 tag `launcher-v1.0.0.2`**（核心 0.5.0 不需要更新）。1.0.0.2 内容：修复「双击后后台运行、无窗口无托盘」（启动链路任何一环抛异常都静默退出）——新增启动流程小窗口（逐步打点、失败显示原因与重试）+ 崩溃日志 `runtime/startup-error.log`；exe 图标换成忆梦图标（多分辨率 ico，安装器/托盘/启动窗口同步）；安装器界面简体中文、桌面与开始菜单快捷方式默认勾选。1.0.0.1 内容：启动器不再是单 exe（onedir + 安装程序 + 便携 zip，`/TASKS="portablemode"` 解压免安装）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号；平台掉线邮件提醒。0.4.7 与 0.4.6 已发布。下一步：0.7.0 通行证接入（等慕寒智能联调答复）与 M6 剩余
+**启动器 1.0.0.2 已发布（tag `launcher-v1.0.0.2` 指向 84be27c，全量 pytest 968 项绿）**；核心 0.5.0 不需要更新。1.0.0.2 内容：修复「双击后后台运行、无窗口无托盘」（启动链路任何一环抛异常都静默退出）——新增启动流程小窗口（逐步打点、失败显示原因与重试）+ 崩溃日志 `runtime/startup-error.log`；exe 图标换成忆梦图标（多分辨率 ico，安装器/托盘/启动窗口同步）；安装器界面简体中文、桌面与开始菜单快捷方式默认勾选。1.0.0.1 内容：启动器不再是单 exe（onedir + 安装程序 + 便携 zip，`/TASKS="portablemode"` 解压免安装）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号；平台掉线邮件提醒。0.4.7 与 0.4.6 已发布。下一步：0.7.0 通行证接入（等慕寒智能联调答复）与 M6 剩余
 
 ## 已完成补充（启动器 1.0.0.2，2026-12-19）
 
@@ -15,7 +15,7 @@
 - 图标：`launcher/assets/app.ico`（Qt 多分辨率生成：16→256，藏青圆角底 + 青色信号条）；EXE(icon=...) 嵌入、SetupIconFile、随包携带复用
 - 安装器：简体中文（ChineseSimplified.isl + ShowLanguageDialog=no）；desktopicon / startmenuicon 默认勾选（checkedonce）；便携模式仍 unchecked；[UninstallDelete] 清 runtime
 - 验证：全量 pytest 968 项绿（基线 964）；QT_QPA_PLATFORM=offscreen 真实构造 StartupWindow + MainWindow(startup=...) + 图标加载冒烟通过；spec/iss 语法检查通过；**exe 图标效果与安装向导未在真机确认**，CI 只能验证编译
-- 待办：推送 main；打 `launcher-v1.0.0.2`；核对 Release 两个资产1.0.0.1 内容：启动器不再是单 exe（onedir 多文件 + Inno Setup 安装程序 + 便携 zip，安装程序用 `/TASKS="portablemode"` 解压免安装）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号（核心 0.5.0 / 启动器 1.0.0，分 tag 发布）；平台接入从可连接掉成不可连接时给管理员发邮件提醒（发信配置在面板「设置 → 下线提醒」里自己填）。0.4.7（全量代码审查修复）与 0.4.6（平台接入与模型服务添加式重做、微信 / 企业微信 / 抖音 / B站）已发布。下一步：M6 剩余（游戏陪玩 Beta、插件市场）
+- 推送与发布：main（5cf8397 + 84be27c）已推送。首次构建失败——Inno Setup 安装包（含 chocolatey 版）不带简体中文语言文件，`compiler:Languages\ChineseSimplified.isl` 打不开；把 kira-96/Inno-Setup-Chinese-Simplified-Translation 的 `ChineseSimplified.isl` 随仓库携带（launcher/installer/languages/，脚本改相对路径）后 tag 移到 84be27c 重推，构建成功。Release 含 `edream-launcher-setup-1.0.0.2.exe`（156 MB，已核对 MZ/Inno 签名）与 `edream-launcher-1.0.0.2-win64.zip`（185 MB，2879 条无损坏、含 exe/_internal/app.ico）；失败记录残留 0；仓库最新 Release 是 launcher-v1.0.0.2（核心查询会跳过 launcher-v*）1.0.0.1 内容：启动器不再是单 exe（onedir 多文件 + Inno Setup 安装程序 + 便携 zip，安装程序用 `/TASKS="portablemode"` 解压免安装）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号（核心 0.5.0 / 启动器 1.0.0，分 tag 发布）；平台接入从可连接掉成不可连接时给管理员发邮件提醒（发信配置在面板「设置 → 下线提醒」里自己填）。0.4.7（全量代码审查修复）与 0.4.6（平台接入与模型服务添加式重做、微信 / 企业微信 / 抖音 / B站）已发布。下一步：M6 剩余（游戏陪玩 Beta、插件市场）
 
 ## 已完成补充（启动器 1.0.0.1，2026-12-14）
 
