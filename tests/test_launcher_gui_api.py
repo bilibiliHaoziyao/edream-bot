@@ -201,6 +201,90 @@ def test_startup_window_wired_in_run_gui():
     assert "self._startup.step(" in src
 
 
+def test_main_window_module_imports_sys():
+    """run_gui 里用 sys.excepthook：模块顶部必须导入 sys。
+
+    1.0.0.2 首次构建漏了这行，exe 一进 run_gui 就 NameError 静默退出——
+    启动窗口显示之前就死，用户又看到「无窗口无托盘」。
+    """
+    src = _src("main_window.py")
+    assert "\nimport sys\n" in src
+    # excepthook 相关调用不得早于 import（用 top-level import 就天然满足，这里锁死）
+    assert src.index("\nimport sys\n") < src.index("sys.excepthook")
+
+
+def test_run_gui_names_are_defined():
+    """run_gui 用到的每个模块级名字都必须真的导入。
+
+    1.0.0.2 连坏两处：sys 未导入（NameError）、PINNED_CORE_VERSION 被改名成
+    PINNED_CORE_VERSION_REF 导入但 run_gui 仍用旧名——全部发生在启动窗口
+    显示前后、try 之外，进程静默退出。这里对 run_gui 体内引用的名字逐一核对。
+    """
+    import ast
+
+    src = _src("main_window.py")
+    tree = ast.parse(src)
+    # 模块顶层导入的名字
+    imported: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                imported.add((alias.asname or alias.name).split(".")[0])
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    imported.add(target.id)
+    # run_gui 体内的全局名引用
+    run_gui = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_gui")
+    local = {a.arg for a in run_gui.args.args} | {a.arg for a in run_gui.args.kwonlyargs}
+    for node in ast.walk(run_gui):
+        if isinstance(node, ast.FunctionDef | ast.Lambda):
+            local |= {a.arg for a in node.args.args}
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            local.add(node.id)
+        if isinstance(node, ast.Nonlocal) or (isinstance(node, ast.Global)):
+            local |= set(node.names)
+    # 函数体内赋值的名字也是局部的
+    for node in ast.walk(run_gui):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            local.add(node.id)
+        if isinstance(node, (ast.For, ast.comprehension)):
+            target = node.target if isinstance(node, ast.For) else None
+            if target is None:
+                target = node.target
+            for t in ast.walk(target):
+                if isinstance(t, ast.Name):
+                    local.add(t.id)
+        if isinstance(node, ast.With):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    for t in ast.walk(item.optional_vars):
+                        if isinstance(t, ast.Name):
+                            local.add(t.id)
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            local.add(node.name)
+    used = {n.id for n in ast.walk(run_gui) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    builtins = set(dir(__builtins__)) | {"__name__", "__file__", "__doc__"}
+    missing = sorted(
+        name for name in used - local - builtins
+        if name not in imported and name not in {n.name for n in tree.body if isinstance(n, ast.FunctionDef | ast.ClassDef)}
+    )
+    assert not missing, f"run_gui 引用了未定义的全局名: {missing}"
+
+
+def test_run_gui_main_path_is_inside_try():
+    """从 excepthook 设置到主窗口 show 的整段代码必须在 try/except 里。
+
+    用户报告的两次「无窗口无托盘」都发生在 try 保护范围之外的语句上——
+    这类错误必须落到启动窗口，而不是让进程无声退出。
+    """
+    src = _src("main_window.py")
+    body = src.split("def run_gui()", 1)[1]
+    try_part = body.split("try:", 1)[1].split("    except BaseException", 1)[0]
+    assert "sys.excepthook = _excepthook" in try_part
+    assert "window = MainWindow(startup=startup)" in try_part
+
+
 def test_crashlog_module_is_gui_free():
     """崩溃日志只依赖标准库与 paths，QApplication 未创建时也能写文件。"""
     from launcher.core import crashlog

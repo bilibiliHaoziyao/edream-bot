@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import dataclasses
+import sys
 import time
 from pathlib import Path
 
@@ -47,7 +48,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from launcher import PINNED_CORE_VERSION as PINNED_CORE_VERSION_REF  # noqa: F401 — run_gui 用
+from launcher import PINNED_CORE_VERSION
 from launcher.core import paths, readiness, selfupdate
 from launcher.core.autostart import Autostart, AutostartError
 from launcher.core.bootstrap import CoreManager
@@ -1591,6 +1592,9 @@ def run_gui() -> int:
     window: MainWindow | None = None
     try:
         startup.step("正在加载配置…")
+        # 整个 run_gui 主体都在 try 里：设置 excepthook 之后（含上面那行）的任何
+        # 异常都会走启动窗口，不能再让进程无声退出
+        sys.excepthook = _excepthook
         window = MainWindow(startup=startup)
     except BaseException as exc:  # noqa: BLE001 — 构造失败也要死得明白，不能无声退出
         if isinstance(exc, KeyboardInterrupt):
@@ -1604,11 +1608,16 @@ def run_gui() -> int:
             "可点击「重试」再试一次；仍失败请把上方日志或崩溃日志文件反馈给开发者。",
             exc,
         )
-        sys.excepthook = sys.__excepthook__  # 主循环不会进入：恢复钩子供调试
+        try:
+            sys.excepthook = sys.__excepthook__  # 主循环不会进入：恢复钩子供调试
+        except Exception:  # noqa: BLE001 — 恢复钩子失败不影响用户看到错误
+            pass
         app.exec()  # 让启动窗口保持可交互，用户看完日志自己关
         return 1
 
     startup.step("启动完成，正在打开主窗口…")
+    from launcher.core import crashlog  # 成功路径才需要：构造失败的分支已经写过日志
+
     crashlog.clear()  # 走到这一步说明启动成功：上一份崩溃日志已过期
     window.show()
     startup.close()

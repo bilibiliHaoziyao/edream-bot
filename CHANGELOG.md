@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+## [launcher-v1.0.0.3] - 2026-12-19
+
+启动器独立版本（核心 0.5.0 不需要更新）。**修复 1.0.0.2 的启动崩溃：exe 一进 GUI 入口就 NameError 静默退出**——正是用户报告的「无窗口无托盘」的根因之一，撤包重发。
+
+### Fixed
+
+- `run_gui()` 里三处未定义名，全部发生在启动窗口显示前后、try 保护之外，进程无声退出：
+  1. `sys` 未导入——`sys.excepthook = _excepthook` 直接 `NameError`（用户报告的崩溃点）；
+  2. `PINNED_CORE_VERSION` 被 alias 成 `PINNED_CORE_VERSION_REF` 导入，函数体仍用旧名；
+  3. `crashlog` 在成功路径未导入——就算前面都过了，主窗口起来后仍会在 `crashlog.clear()` 再崩一次。
+- `sys.excepthook` 的设置移进 try/except 保护；恢复钩子的赋值也包上兜底。
+- 冒烟盲区补上：此前只真实构造了 `MainWindow(startup=...)`，没真实调用 `run_gui()` 本体；现在离屏全链路执行通过（返回 0）。
+- 新增契约测试锁死三类回归：模块必须导入 `sys`；`run_gui` 体内引用的全局名逐一 AST 核对（防改名后函数体漏改）；excepthook 设置与主窗口构造必须在 try 保护内。
+
+### 已知限制
+
+- 1.0.0.2 的 exe 不要用（它会一进 GUI 就退出）；直接下载 1.0.0.3。
+- 安装器与图标改动沿用 1.0.0.2（简体中文界面、快捷方式默认勾选、忆梦图标）。
+
 ## [launcher-v1.0.0.2] - 2026-12-19
 
 启动器独立版本（核心仍是 0.5.0，不需要更新）。
@@ -490,6 +509,7 @@
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
 [Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.5.0...HEAD
+[launcher-v1.0.0.3]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.3
 [launcher-v1.0.0.2]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.2
 [launcher-v1.0.0.1]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.1
 [0.5.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.7...v0.5.0
