@@ -155,11 +155,19 @@ def test_installer_portable_mode_is_task_based_without_pascal_code():
 
 
 def test_installer_is_simplified_chinese_with_shortcuts_checked():
-    """安装器界面为简体中文；桌面与开始菜单快捷方式默认勾选，便携模式不默认。"""
+    """安装器界面为简体中文；桌面与开始菜单快捷方式默认勾选，便携模式不默认。
+
+    中文语言文件随仓库携带（languages/ChineseSimplified.isl）：Inno Setup 安装包
+    （含 chocolatey 版）不含中文，引用 compiler:Languages 会编译失败。
+    """
     script = (LAUNCHER_GUI.parent / "installer" / "edream-launcher.iss").read_text(
         encoding="utf-8-sig"
     )
-    assert 'MessagesFile: "compiler:Languages\\ChineseSimplified.isl"' in script
+    assert 'MessagesFile: "languages\\ChineseSimplified.isl"' in script
+    assert "compiler:Languages" not in script  # 不能依赖编译机装了哪些语言
+    language_file = LAUNCHER_GUI.parent / "installer" / "languages" / "ChineseSimplified.isl"
+    assert language_file.is_file() and language_file.stat().st_size > 10_000
+    assert "LanguageName=简体中文" in language_file.read_text(encoding="utf-8")
     assert "ShowLanguageDialog=no" in script
     for task in ("desktopicon", "startmenuicon"):
         line = next(ln for ln in script.splitlines() if f'Name: "{task}"' in ln)

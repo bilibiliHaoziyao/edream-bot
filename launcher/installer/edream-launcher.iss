@@ -49,11 +49,13 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 RestartApplications=no
 Uninstallable=not IsTaskSelected('portablemode')
 CreateUninstallRegKey=not IsTaskSelected('portablemode')
-; 简体中文界面（Inno Setup 6 自带 Languages\ChineseSimplified.isl）
+; 简体中文界面：Inno Setup 安装包（含 chocolatey 版）不带中文语言文件，
+; 随仓库携带（languages/ChineseSimplified.isl，来自 kira-96/Inno-Setup-Chinese-Simplified-Translation），
+; 用脚本相对路径引用，不依赖编译机装了哪些语言。
 ShowLanguageDialog=no
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
 
 [Tasks]
 Name: "portablemode"; Description: "便携模式（不写注册表、不建快捷方式、不装卸载器）"; GroupDescription: "安装方式:"; Flags: unchecked
