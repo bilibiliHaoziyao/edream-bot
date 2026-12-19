@@ -15,7 +15,7 @@
 ; 本文件含中文，必须存成 UTF-8 with BOM（Inno Setup 6 的要求）。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0.5"
+  #define MyAppVersion "1.0.0.6"
 #endif
 
 #define MyAppName "慕寒忆梦启动器"
@@ -72,8 +72,14 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon; Check: not IsTaskSelected('portablemode')
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser：管理员安装（装进 Program Files）时首启也要降回普通用户身份，
+; 否则首启会把 runtime/core（GB 级）与 edream.toml 写进 Program Files，
+; 之后用户普通双击时 app_dir() 回退到 %LOCALAPPDATA%，读不到核心与配置。
+Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallDelete]
 ; 便携配置与运行时数据跟随卸载删除（普通安装在 {app} 内的这些目录同样会被清理）
 Type: filesandordirs; Name: "{app}\runtime"
+; 配置文件与备份：管理员安装时 {app} 里会有 edream.toml / edream.toml.bak，不删会残留
+Type: files; Name: "{app}\edream.toml"
+Type: files; Name: "{app}\edream.toml.bak"

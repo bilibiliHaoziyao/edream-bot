@@ -176,12 +176,15 @@ def expected_sha256(tag: str, timeout: float = 10.0) -> tuple[str, str]:
     return "", "；".join(errors) or f"release {tag} 没有发布 {CHECKSUM_ASSET}"
 
 
-def detect_latest(timeout: float = 8.0) -> tuple[str, str]:
+def detect_latest(
+    timeout: float = 8.0, *, cancel: Callable[[], bool] | None = None
+) -> tuple[str, str]:
     """查最新核心 Release tag，返回 ``(tag, 错误原因)``；全部探测失败时 tag 为空。
 
     只认核心的 ``v*`` tag：最新一条是启动器自己的 Release 时要能绕过去找到核心。
+    ``cancel()`` 让四个来源之间可被打断（否则最坏要等 4×8 秒，退出都会被卡住）。
     """
-    return releases.latest_tag(accept=is_core_tag, what="核心", timeout=timeout)
+    return releases.latest_tag(accept=is_core_tag, what="核心", timeout=timeout, cancel=cancel)
 
 
 def latest_tag(timeout: float = 8.0) -> str:
@@ -330,12 +333,17 @@ class CoreManager:
     def is_ready(self) -> bool:
         return paths.core_files_ready(self.core_dir)
 
-    def status(self, *, check_remote: bool = False) -> CoreStatus:
+    def status(
+        self,
+        *,
+        check_remote: bool = False,
+        cancel: Callable[[], bool] | None = None,
+    ) -> CoreStatus:
         version = self.installed_version()
         installed = self.is_ready()
         if not check_remote:
             return CoreStatus(installed=installed, version=version)
-        tag, error = detect_latest()
+        tag, error = detect_latest(cancel=cancel)
         if not tag:
             # 查不到就老实说查不到，不能把「探测失败」显示成「已是最新」
             logger.warning("查询最新版本失败: %s", error)
@@ -406,7 +414,7 @@ class CoreManager:
         if tag:
             target_tag = tag
         else:
-            detected, error = detect_latest()
+            detected, error = detect_latest(cancel=cancel)
             if detected:
                 target_tag = detected
             else:

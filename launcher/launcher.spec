@@ -13,7 +13,7 @@ edream-core-win64.zip 里。
 
 import os
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_submodules
 
 # PyInstaller 执行 spec 时，Analysis 的脚本路径相对 spec 所在目录（launcher/）解析，
 # 而非调用 pyinstaller 的 cwd。spec 不注入 __file__，但注入 SPECPATH（spec 所在目录）。
@@ -21,17 +21,19 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 _SPEC_DIR = os.path.abspath(SPECPATH)  # noqa: F821  PyInstaller spec 全局变量
 _REPO_ROOT = os.path.dirname(_SPEC_DIR)
 
-# QtWebEngine 的 resources / 平台插件必须随包带入，否则内嵌 WebUI 白屏。
-qtweb_datas = collect_data_files("PySide6", subdir="QtWebEngine")
+# QtWebEngine 的 resources / 进程二进制由 PyInstaller 自带的 hook
+# （hook-PySide6.QtWebEngineWidgets / QtWebEngineCore）收集；PySide6 6.8 的资源
+# 在 PySide6/Qt/* 与包根（QtWebEngineProcess.exe），旧布局的 PySide6/QtWebEngine
+# 子目录已不存在，按它收集是空转。这里只保留子模块收集（确保动态导入的模块被带上）。
+qtweb_datas = []
 qtweb_imports = collect_submodules("PySide6.QtWebEngineWidgets") + collect_submodules("PySide6.QtWebEngineCore")
 
 # 蔚蓝档案风格素材：与 WebUI 共用的 edream/webui/ba（背景、贴图、主标题标志的
 # 光环与交叉），以及底部图标栏用的独立 SVG（QtSvg 不支持外部 symbol 引用）。
+# 忆梦图标只在打包期被 EXE(icon=...) 与安装脚本读取，运行期无代码加载，不必进包。
 ba_datas = [
     (os.path.join(_REPO_ROOT, "edream", "webui", "ba"), os.path.join("edream", "webui", "ba")),
     (os.path.join(_SPEC_DIR, "gui", "assets", "nav"), os.path.join("launcher", "gui", "assets", "nav")),
-    # 忆梦图标：托盘 / 启动窗口复用（exe 外壳图标由 EXE(icon=...) 单独嵌入）
-    (os.path.join(_SPEC_DIR, "assets", "app.ico"), os.path.join("launcher", "assets")),
 ]
 
 block_cipher = None

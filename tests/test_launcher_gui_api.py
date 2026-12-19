@@ -236,6 +236,17 @@ def test_run_gui_names_are_defined():
                     imported.add(target.id)
     # run_gui 体内的全局名引用
     run_gui = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_gui")
+    impl = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_gui_impl"
+    )
+    for func in (run_gui, impl):
+        _assert_no_missing_names(func, tree, imported)
+
+
+def _assert_no_missing_names(run_gui, tree, imported: set[str]) -> None:
+    """核对某个函数体内引用的名字都能在模块级或局部找到。"""
+    import ast
+
     local = {a.arg for a in run_gui.args.args} | {a.arg for a in run_gui.args.kwonlyargs}
     for node in ast.walk(run_gui):
         if isinstance(node, ast.FunctionDef | ast.Lambda):
@@ -269,7 +280,7 @@ def test_run_gui_names_are_defined():
         name for name in used - local - builtins
         if name not in imported and name not in {n.name for n in tree.body if isinstance(n, ast.FunctionDef | ast.ClassDef)}
     )
-    assert not missing, f"run_gui 引用了未定义的全局名: {missing}"
+    assert not missing, f"{run_gui.name} 引用了未定义的全局名: {missing}"
 
 
 def test_run_gui_main_path_is_inside_try():
@@ -279,7 +290,7 @@ def test_run_gui_main_path_is_inside_try():
     消息，任何一步耗时（WebEngine 初始化、杀软扫描）Windows 就标未响应。
     """
     src = _src("main_window.py")
-    body = src.split("def run_gui()", 1)[1].split("\ndef ", 1)[0]
+    body = src.split("def _run_gui_impl()", 1)[1].split("\ndef ", 1)[0]
     # 1) exec 必须在函数体里执行（不再「构造完才 exec」）
     assert "app.exec()" in body
     # 2) 各阶段经 QTimer.singleShot 排进事件循环
@@ -321,7 +332,7 @@ def test_share_opengl_contexts_set_before_app():
     没设置时，第一次创建窗口/控件会让 Chromium 初始化挂起（Windows 上就是「未响应」）。
     """
     src = _src("main_window.py")
-    body = src.split("def run_gui()", 1)[1].split("\ndef ", 1)[0]
+    body = src.split("def _run_gui_impl()", 1)[1].split("\ndef ", 1)[0]
     attr = body.index("AA_ShareOpenGLContexts")
     app_create = body.index("QApplication([])")
     assert attr < app_create, "AA_ShareOpenGLContexts 必须在创建 QApplication 之前设置"
@@ -339,6 +350,218 @@ def test_startup_log_does_not_reenter_event_loop():
     log_body = src.split("def log(self, text: str)", 1)[1].split("\n    def ", 1)[0]
     assert "loopLevel() == 0" in log_body, "必须在没有运行中的事件循环时才 processEvents"
     assert "QApplication.processEvents()" in log_body
+
+
+def test_panel_page_control_flow_is_reachable():
+    """面板页的三行收尾必须留在 _build_panel_page 里，不能掉进 _ensure_web_view。
+
+    1.0.0.4 那次 Edit 把 ``layout.addWidget(toolbar)`` / ``layout.addWidget(self._panel_stack, 1)``
+    / ``self._stack.addWidget(page)`` 落在 ``_ensure_web_view`` 的 ``return`` 之后：结果
+    _stack 只有 5 页、索引整体错位（点「配置」显示日志页），点「打开管理面板」直接抛
+    「Internal C++ object already deleted」。
+    """
+    src = _src("main_window.py")
+    panel = src.split("def _build_panel_page(self)", 1)[1].split("def _ensure_web_view", 1)[0]
+    for needle in (
+        "layout.addWidget(toolbar)",
+        "layout.addWidget(self._panel_stack, 1)",
+        "self._stack.addWidget(page)",
+    ):
+        assert needle in panel, f"{needle} 不在 _build_panel_page 里（掉进死代码了）"
+    # overlay 已加进 _panel_stack 之后才把它装进页面：顺序错了首屏就是空白
+    assert panel.index("self._panel_stack.addWidget(self._panel_overlay)") < panel.index(
+        "layout.addWidget(self._panel_stack, 1)"
+    )
+
+
+def test_ui_builds_six_pages_in_declared_order():
+    """六个页面必须按 PAGE_* 常量顺序逐个构建，否则索引与导航错位。
+
+    构建顺序直接决定 setCurrentIndex 落到哪一页：漏一页或换顺序，
+    「核心」页会显示成「关于」页。
+    """
+    src = _src("main_window.py")
+    build_ui = src.split("def _build_ui(self)", 1)[1].split("\n    def ", 1)[0]
+    builders = [
+        "_build_console_page",
+        "_build_panel_page",
+        "_build_config_page",
+        "_build_log_page",
+        "_build_core_page",
+        "_build_about_page",
+    ]
+    positions = [build_ui.index(f"self.{name}") for name in builders]
+    assert positions == sorted(positions), "页面构建顺序必须与控制台/面板/配置/日志/核心/关于一致"
+    # 每页前有打点与强制刷新，慢页才看得见
+    assert "self._startup.step(f\"正在构建「{label}」页…\")" in build_ui
+    # PAGE_* 常量与构建顺序对齐
+    for index, name in enumerate(
+        ("PAGE_CONSOLE", "PAGE_PANEL", "PAGE_CONFIG", "PAGE_LOG", "PAGE_CORE", "PAGE_ABOUT")
+    ):
+        assert f"{name} = {index}" in src, f"{name} 应为 {index}"
+
+
+def test_startup_window_close_quits_process():
+    """主窗口还没出来就关掉启动窗口：进程必须退出，否则持单实例锁留在后台。
+
+    1.0.0.3 用户关掉启动窗口后，进程带着锁在后台存活（无窗口、无托盘），
+    之后每次双击都被判「已在运行」并三秒自退——表现就是「启动器再也打不开」。
+    """
+    src = (LAUNCHER_GUI / "startup_window.py").read_text(encoding="utf-8")
+    assert "def closeEvent(self, event: QCloseEvent)" in src
+    close_body = src.split("def closeEvent(self, event: QCloseEvent)", 1)[1].split("\n    def ", 1)[0]
+    assert "if not self._handed_over:" in close_body
+    assert "app.quit()" in close_body
+    # 事件循环还没起来时 quit() 是空操作：必须补一个 0 毫秒定时器，等 exec 起来再退
+    assert "QTimer.singleShot(0, app.quit)" in close_body
+    # 程序交接路径：先置标记再 close，closeEvent 就不会把进程一起退掉
+    hand_over = src.split("def hand_over(self)", 1)[1].split("\n    def ", 1)[0]
+    assert hand_over.index("self._handed_over = True") < hand_over.index("self.close()")
+    # run_gui 交接主窗口时必须走 hand_over，不能直接 close
+    main_src = _src("main_window.py")
+    assert "startup.hand_over()" in main_src
+
+
+def test_startup_pump_excludes_user_input_and_guards_reentry():
+    """构造期间强制刷新：只刷绘制、不处理输入，且防重入。
+
+    不加防重入时，processEvents 触发的定时器/信号回调会再次进来，形成嵌套
+    事件循环；传 ExcludeUserInputEvents 则是避免构造中途响应用户点击。
+    """
+    src = (LAUNCHER_GUI / "startup_window.py").read_text(encoding="utf-8")
+    assert "_pumping = False" in src
+    pump = src.split("def pump(self)", 1)[1].split("\n    def ", 1)[0]
+    assert "if StartupWindow._pumping:" in pump
+    assert "StartupWindow._pumping = True" in pump
+    assert "StartupWindow._pumping = False" in pump  # finally 里复位
+    assert "ExcludeUserInputEvents" in pump
+    # 每个步骤都刷新一次，并标出上一步耗时
+    step = src.split("def step(self, text: str)", 1)[1].split("\n    def ", 1)[0]
+    assert "self.pump()" in step
+    assert "上一步耗时" in step
+
+
+def test_start_service_always_clears_busy_flag():
+    """_start_service 里 _busy 置位后必须无论成败都复位。
+
+    端口取值（int）、端口探测（socket.gaierror）曾落在 try 之外：一次异常就把
+    _busy 永久留在 True，启动/停止/保存/打开面板全部失效，界面看着像死了。
+    """
+    src = _src("main_window.py")
+    body = src.split("def _start_service(self)", 1)[1].split("\n    def ", 1)[0]
+    busy_at = body.index("self._busy = True")
+    for needle in ("except ValueError", "except OSError"):
+        assert needle in body, f"端口取值/探测缺少 {needle} 兜底"
+        assert body.index(needle) > busy_at
+    # 真正拉起子进程的那段有 finally 兜底
+    tail = body.split("self._service.start(self._config_path)", 1)[1]
+    assert "finally:" in tail and "self._busy = False" in tail
+
+
+def test_open_panel_resets_busy_on_failure():
+    """_open_panel 起线程要兜底：异常不复位 _busy 就再也点不动任何按钮。"""
+    src = _src("main_window.py")
+    body = src.split("def _open_panel(self)", 1)[1].split("\n    def ", 1)[0]
+    assert "self._busy = True" in body
+    start_at = body.index("worker.start()")
+    tail = body[start_at:]
+    assert "except Exception" in tail and "self._busy = False" in tail
+
+
+def test_shutdown_stops_service_off_the_gui_thread():
+    """退出时停服务不能在 GUI 线程同步等（优雅 8s + terminate 8s → 窗口冻结）。"""
+    src = _src("main_window.py")
+    body = src.split("def _shutdown(self)", 1)[1].split("\n    def ", 1)[0]
+    assert "self._service.stop()" not in body
+    assert "_ExitWorker" in body
+    assert "self._quit_now" in body
+    exit_worker = src.split("class _ExitWorker", 1)[1].split("\nclass ", 1)[0]
+    assert "self._service.stop()" in exit_worker
+
+
+def test_detect_latest_accepts_cancel():
+    """核心版本探测要可被打断：四来源各 8 秒，不可打断时退出最坏卡 32 秒。"""
+    from launcher.core import bootstrap
+
+    detect = bootstrap.detect_latest.__code__
+    assert "cancel" in detect.co_varnames[: detect.co_argcount + detect.co_kwonlyargcount]
+    status = bootstrap.CoreManager.status.__code__
+    assert "cancel" in status.co_varnames[: status.co_argcount + status.co_kwonlyargcount]
+    src = (Path(__file__).resolve().parents[1] / "launcher" / "core" / "bootstrap.py").read_text(
+        encoding="utf-8"
+    )
+    assert "tag, error = detect_latest(cancel=cancel)" in src
+
+
+def test_ready_probe_timeout_is_not_poll_interval():
+    """单次探测超时必须给足：用轮询间隔(0.5s)当超时会让冷启动的每次探测都超时。"""
+    src = (Path(__file__).resolve().parents[1] / "launcher" / "core" / "readiness.py").read_text(
+        encoding="utf-8"
+    )
+    assert "probe_timeout = max(2.0, poll)" in src
+    assert "_probe_once(url, headers, probe_timeout)" in src
+
+
+def test_launcher_spec_does_not_collect_missing_qtweb_dir():
+    """PySide6 6.8 的资源在 PySide6/Qt/* 与包根，旧的 QtWebEngine 子目录已不存在。
+
+    继续按 subdir="QtWebEngine" 收集是空转（PyInstaller 的 hook 才是真正生效的）；
+    app.ico 运行期无代码读取，不必进包。
+    """
+    spec = (LAUNCHER_GUI.parent / "launcher.spec").read_text(encoding="utf-8")
+    assert 'subdir="QtWebEngine"' not in spec
+    assert "collect_data_files" not in spec
+    assert "app.ico" in spec  # EXE(icon=...) 仍要用
+    datas = spec.split("ba_datas = [", 1)[1].split("]", 1)[0]
+    assert "app.ico" not in datas, "app.ico 不该进 datas（运行期不读，白带 270KB）"
+
+
+def test_installer_runs_launcher_as_original_user():
+    """管理员安装（装进 Program Files）时首启必须降回普通用户身份。
+
+    否则首启会把 runtime/core（GB 级）与 edream.toml 写进 Program Files，
+    之后用户普通双击时 app_dir() 回退到 %LOCALAPPDATA%，读不到核心与配置。
+    """
+    script = (LAUNCHER_GUI.parent / "installer" / "edream-launcher.iss").read_text(
+        encoding="utf-8-sig"
+    )
+    run_line = next(ln for ln in script.splitlines() if ln.startswith('Filename: "{app}'))
+    assert "runasoriginaluser" in run_line
+    # 卸载要清掉配置文件与备份，否则重装读到上一次的旧配置
+    for name in ("edream.toml", "edream.toml.bak"):
+        assert f'Name: "{{app}}\\{name}"' in script
+
+
+def test_run_gui_has_outer_fallback():
+    """QApplication / 样式 / 启动窗口构造失败时也要留痕并返回非 0，不能静默退出。"""
+    src = _src("main_window.py")
+    outer = src.split("def run_gui()", 1)[1].split("def _run_gui_impl", 1)[0]
+    assert "return _run_gui_impl()" in outer
+    assert "except BaseException" in outer
+    assert "crashlog.write(" in outer
+    assert "return 1" in outer
+    # 兜底覆盖在启动窗口建立之前：_run_gui_impl 里才 import 启动窗口
+    impl = src.split("def _run_gui_impl()", 1)[1].split("\n    def ", 1)[0]
+    assert "from launcher.gui.startup_window import StartupWindow" in impl
+
+
+def test_main_entry_wraps_gui_and_restores_stdio():
+    """main.py 的 GUI 分支也要兜底：import/初始化失败不能静默退出。"""
+    main_src = (LAUNCHER_GUI.parent / "main.py").read_text(encoding="utf-8")
+    body = main_src.split("def _run_gui()", 1)[1].split("\ndef ", 1)[0]
+    assert "_ensure_stdio()" in body
+    assert "from launcher.gui.main_window import run_gui" in body
+    assert "except BaseException" in body
+    assert "crashlog.write(" in body
+
+
+def test_excepthook_tolerates_missing_stderr():
+    """console=False 打包后 stderr 可能是 None：直接 print 会二次抛 AttributeError。"""
+    src = _src("main_window.py")
+    hook = src.split("def _excepthook(", 1)[1].split("\ndef ", 1)[0]
+    assert "stream = sys.stderr" in hook
+    assert "if stream is not None:" in hook
+    assert "file=stream" in hook
 
 
 def test_crashlog_module_is_gui_free():

@@ -92,6 +92,21 @@ def main() -> int:
     # 复现崩溃路径：run_gui -> MainWindow.__init__ -> _build_ui -> _build_console_page。
     window = MainWindow()
 
+    # 页面栈必须真是 6 页且索引与 PAGE_* 常量对齐：面板页曾因三行掉进死代码而漏加，
+    # 结果是 _stack 只有 5 页、点「配置」显示日志页、点「打开管理面板」抛
+    # 「Internal C++ object already deleted」。
+    if window._stack.count() != 6:
+        raise AssertionError(f"页面栈应有 6 页，实际 {window._stack.count()}")
+    for page in range(6):
+        window._stack.setCurrentIndex(page)
+        if window._stack.currentIndex() != page:
+            raise AssertionError(f"页面索引 {page} 切换失败")
+    # 面板页两页占位（网页占位 + 遮罩），遮罩标题必须已建好
+    if window._panel_stack.count() != 2:
+        raise AssertionError(f"面板页应有 2 页占位，实际 {window._panel_stack.count()}")
+    if window._overlay_title.text() != "服务未运行":
+        raise AssertionError("面板遮罩标题未初始化")
+
     # 逐页切换（含关于页，以及管理面板页隐藏顶栏/底栏），并走一遍状态消息与浮动提示。
     for page in range(6):
         window.show_page(page)

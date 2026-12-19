@@ -299,22 +299,26 @@ def test_detect_latest_only_accepts_core_tags(monkeypatch):
 
     seen: dict[str, object] = {}
 
-    def fake_latest(*, accept, what, timeout=8.0):
-        seen.update(accept=accept, what=what, timeout=timeout)
+    def fake_latest(*, accept, what, timeout=8.0, cancel=None):
+        seen.update(accept=accept, what=what, timeout=timeout, cancel=cancel)
         return ("v0.5.0", "") if accept("v0.5.0") and not accept("launcher-v1.0.0.1") else ("", "x")
 
     monkeypatch.setattr(releases, "latest_tag", fake_latest)
 
-    assert bootstrap.detect_latest() == ("v0.5.0", "")
+    def stop() -> bool:
+        return True
+
+    assert bootstrap.detect_latest(cancel=stop) == ("v0.5.0", "")
     assert seen["accept"] is bootstrap.is_core_tag
     assert seen["what"] == "核心"
+    assert seen["cancel"] is stop  # 退出时靠它打断四个来源的依次等待
     assert bootstrap.latest_tag() == "v0.5.0"
 
 
 def test_latest_tag_falls_back_to_pinned_when_remote_unreachable(monkeypatch):
     from launcher.core import releases
 
-    def unreachable(*, accept, what, timeout=8.0):
+    def unreachable(*, accept, what, timeout=8.0, cancel=None):
         return "", "不可达"
 
     monkeypatch.setattr(releases, "latest_tag", unreachable)
@@ -636,7 +640,9 @@ def test_update_replaces_old_core(tmp_path, monkeypatch):
 
 
 def test_status_reports_remote_version(tmp_path, monkeypatch):
-    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("v0.4.0", ""))
+    monkeypatch.setattr(
+        bootstrap, "detect_latest", lambda timeout=8.0, cancel=None: ("v0.4.0", "")
+    )
     manager = CoreManager(LauncherSettings(), root=tmp_path)
     status = manager.status(check_remote=True)
     assert status.installed is False
@@ -646,14 +652,18 @@ def test_status_reports_remote_version(tmp_path, monkeypatch):
 
 
 def test_status_keeps_prerelease_tag_intact(tmp_path, monkeypatch):
-    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("v0.4.0-beta", ""))
+    monkeypatch.setattr(
+        bootstrap, "detect_latest", lambda timeout=8.0, cancel=None: ("v0.4.0-beta", "")
+    )
     manager = CoreManager(LauncherSettings(), root=tmp_path)
     assert manager.status(check_remote=True).latest == "0.4.0-beta"
 
 
 def test_status_reports_error_when_remote_unreachable(tmp_path, monkeypatch):
     """查不到最新版本时必须带错误原因，不能把探测失败当成「已是最新」。"""
-    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("", "api 被限流"))
+    monkeypatch.setattr(
+        bootstrap, "detect_latest", lambda timeout=8.0, cancel=None: ("", "api 被限流")
+    )
     manager = CoreManager(LauncherSettings(), root=tmp_path)
     status = manager.status(check_remote=True)
     assert status.latest == ""
@@ -665,7 +675,9 @@ def test_install_warns_and_uses_pinned_when_remote_unreachable(tmp_path, monkeyp
     pinned = bootstrap.pinned_tag()
     routes = {bootstrap.asset_url(pinned): make_core_zip(bootstrap.tag_version(pinned))}
     serve_downloads(monkeypatch, routes)
-    monkeypatch.setattr(bootstrap, "detect_latest", lambda timeout=8.0: ("", "api 被限流"))
+    monkeypatch.setattr(
+        bootstrap, "detect_latest", lambda timeout=8.0, cancel=None: ("", "api 被限流")
+    )
 
     manager = CoreManager(LauncherSettings(mirrors=[]), root=tmp_path)
     messages: list[str] = []

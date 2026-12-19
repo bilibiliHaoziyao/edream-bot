@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+## [launcher-v1.0.0.6] - 2026-12-19
+
+启动器独立版本（核心 0.5.0 不需要更新）。**全量代码排查后的整批修复**：不是再猜一个点，而是把 `launcher/` 下 13 个 core 模块、GUI、打包与安装脚本全部读了一遍，逐个核实哪些真能导致「未响应」或「打不开」，能复现的先复现再改。
+
+### Fixed（能独立导致「界面异常 / 再也打不开」）
+
+1. **面板页三行收尾掉进死代码**（`_build_panel_page` → `_ensure_web_view` 的 `return` 之后）：`_stack` 只有 5 页、索引整体错位（点「配置」显示日志页、首次运行落不到「核心」页），点「打开管理面板」直接抛 `Internal C++ object already deleted`。已恢复并逐页验证 6 个索引。
+2. **关掉启动窗口后进程带着单实例锁留在后台**：`setQuitOnLastWindowClosed(False)` 且无 `closeEvent`，关窗后进程存活但无窗口无托盘，之后每次双击都被判「已在运行」并在 3 秒后自退——用户看到的就是「启动器再也打不开」。现在关窗即退出（含「事件循环还没起来时 `quit()` 是空操作」的补偿），程序交接主窗口走 `hand_over()` 不误退。
+3. **启动失败静默退出**：`run_gui` 的 `QApplication` / 字体 / 样式表 / 启动窗口构造都在 `try` 之外，`main.py` 的 GUI 分支无兜底也不重建 stdout/stderr。现在拆成外层兜底 `run_gui` + `_run_gui_impl`，任何异常都写崩溃日志并返回非 0。
+4. **构造期间界面不刷新**：`log()` 只在 `loopLevel() == 0` 时刷新，而窗口构造跑在事件循环里 → 全程不重绘，Windows 判「未响应」。新增 `pump()`（`ExcludeUserInputEvents` + 类级防重入），每步打点并标出「上一步耗时 N 秒」，慢在哪一步一眼可见。
+5. **`_busy` 一旦卡住所有按钮永久失效**：`int(webui_port)` / 端口探测（可抛 `socket.gaierror`）在 `try` 之外，一次异常就让启动、停止、保存、打开面板全部点不动，界面看着像死了。启动与打开面板整体兜底，`_busy` 必然复位。
+6. **退出时同步停服务最长卡 31 秒**（优雅 8s + terminate 8s + 收线程 15s）：改为先隐藏窗口、停服务放后台 `_ExitWorker`，停完再 `quit`。
+7. **启动自动检查核心更新不可打断**：四个来源各 8 秒，最坏 32 秒挡住退出。`cancel` 现在透传到 `CoreManager.status` / `install` / `detect_latest`。
+8. **冷启动误判「服务未就绪」**：`wait_ready` 的单次请求超时等于轮询间隔（0.5s），首个 `/api/status` 稍慢就每次探测都超时。改为 `max(2.0, poll)`。
+9. **`__excepthook` 二次抛**：`console=False` 打包后 `sys.stderr` 可能为 `None`，直接 `print_exception(file=None)` 抛 `AttributeError` 吞掉真实回溯。
+10. **打包/安装三处**：spec 里按 `subdir="QtWebEngine"` 收集是空转（PySide6 6.8 已换布局，真正生效的是 PyInstaller 自带 hook）；`app.ico` 不再塞进 datas（运行期不读，白带 270KB）；安装脚本 `[Run]` 补 `runasoriginaluser`（管理员安装后首启会把 GB 级核心与 `edream.toml` 写进 Program Files，普通用户之后读不到）；`[UninstallDelete]` 补 `edream.toml` 与 `.bak`。
+
+### Tests
+
+- 契约测试补 15 项，锁住上面每一条（含「面板页收尾不得掉进死代码」「页面构建顺序与 `PAGE_*` 对齐」「关窗即退出」「pump 防重入」「`_busy` 必有兜底」「`cancel` 透传」「探测超时不得等于轮询间隔」「spec 不再收集不存在的目录」「iss 的 runasoriginaluser / 卸载删配置」）。
+- **全量 pytest 988 项绿**；offscreen GUI 真实实例化冒烟通过（新增断言：页面栈 6 页、索引逐页切换、面板页两页占位）。
+- `run_gui` 全链路离屏冒烟三场景：正常启动返回 0、主窗口构造失败返回 1 且留崩溃日志、用户关掉启动窗口后进程立即退出不持锁。
+
 ## [launcher-v1.0.0.5] - 2026-12-19
 
 启动器独立版本（核心 0.5.0 不需要更新）。**修复启动仍卡在「正在加载配置并构建主窗口…」且未响应**（1.0.0.4 撤包）。

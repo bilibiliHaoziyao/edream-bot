@@ -101,9 +101,12 @@ def wait_ready(
     url = status_url(host, port)
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     deadline = time.monotonic() + max(0.0, timeout)
+    # 单次请求超时要给足：核心冷启动时首个 /api/status 可能 1~3 秒才响应，
+    # 用轮询间隔（0.5s）当单次超时会让每次探测都失败，30 秒后仍报「未就绪」。
+    probe_timeout = max(2.0, poll)
     reason = ""
     while True:
-        result = _probe_once(url, headers, poll)
+        result = _probe_once(url, headers, probe_timeout)
         if result.ready:
             return result
         reason = result.reason or reason

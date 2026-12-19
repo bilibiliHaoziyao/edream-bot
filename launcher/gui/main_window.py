@@ -167,7 +167,9 @@ class _CoreWorker(QThread):
     def run(self) -> None:
         try:
             if self._mode == "check":
-                status = self._manager.status(check_remote=True)
+                status = self._manager.status(
+                    check_remote=True, cancel=self.isInterruptionRequested
+                )
                 self.done.emit(
                     {
                         "installed": status.installed,
@@ -187,6 +189,20 @@ class _CoreWorker(QThread):
             self.done.emit(result)
         except Exception as exc:  # noqa: BLE001 — 失败原因原样回传给状态栏
             self.failed.emit(str(exc) or type(exc).__name__)
+
+
+class _ExitWorker(QThread):
+    """退出前在后台停服务：优雅停机最多等 16 秒，放 GUI 线程里窗口会假死。"""
+
+    def __init__(self, service: ServiceProcess, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._service = service
+
+    def run(self) -> None:
+        try:
+            self._service.stop()
+        except Exception:  # noqa: BLE001 — 退出路径：停不掉也要让进程走
+            pass
 
 
 class _LauncherUpdateWorker(QThread):
@@ -238,6 +254,7 @@ class MainWindow(QMainWindow):
         self._panel_reason = "stopped"
         self._ready_worker: _ReadyWorker | None = None
         self._stop_worker: _StopWorker | None = None
+        self._exit_worker: _ExitWorker | None = None
         self._tray: QSystemTrayIcon | None = None
         self._tray_tip_shown = False
         # 无系统托盘环境（远程桌面/服务会话）下 _build_tray 会提前返回，
@@ -283,6 +300,8 @@ class MainWindow(QMainWindow):
         self._timer.setInterval(POLL_INTERVAL_MS)
         self._timer.timeout.connect(self._refresh_state)
         self._timer.start()
+        if self._startup is not None:
+            self._startup.step("正在同步服务状态…")
         self._refresh_state()
 
         if self._init_error:
@@ -376,12 +395,19 @@ class MainWindow(QMainWindow):
         self._stack.setObjectName("pageStack")
         content_layout.addWidget(self._stack, 1)
 
-        self._build_console_page()
-        self._build_panel_page()
-        self._build_config_page()
-        self._build_log_page()
-        self._build_core_page()
-        self._build_about_page()
+        # 六个页面逐个构建；每页前打点并强制刷新——某一页若被系统放大到数秒
+        # （首次加载 SVG、字体枚举），用户能看出是「构建哪个页面」慢，而不是「卡死」
+        for label, builder in (
+            ("控制台", self._build_console_page),
+            ("管理面板", self._build_panel_page),
+            ("配置", self._build_config_page),
+            ("日志", self._build_log_page),
+            ("核心", self._build_core_page),
+            ("关于", self._build_about_page),
+        ):
+            if self._startup is not None:
+                self._startup.step(f"正在构建「{label}」页…")
+            builder()
 
         root.addWidget(content, 1)
 
@@ -545,6 +571,10 @@ class MainWindow(QMainWindow):
         self._panel_stack.addWidget(self._panel_overlay)
         self._panel_stack.setCurrentWidget(self._panel_overlay)
 
+        layout.addWidget(toolbar)
+        layout.addWidget(self._panel_stack, 1)
+        self._stack.addWidget(page)
+
     def _ensure_web_view(self) -> QWebEngineView:
         """首次真正需要显示网页时才创建 QWebEngineView（懒加载）。
 
@@ -565,10 +595,6 @@ class MainWindow(QMainWindow):
             # 插到占位页之前，保持 overlay 始终是最后一页
             self._panel_stack.insertWidget(self._panel_stack.indexOf(self._web_placeholder), self._web_view)
         return self._web_view
-
-        layout.addWidget(toolbar)
-        layout.addWidget(self._panel_stack, 1)
-        self._stack.addWidget(page)
 
     def _build_config_page(self) -> None:
         page = QWidget()
@@ -1042,20 +1068,29 @@ class MainWindow(QMainWindow):
             self._refresh_state()
             return
 
-        # 端口被占用时服务起不来（或起来的是别人的服务），先给可读提示
-        port = int(self._view.webui_port)
-        if readiness.port_in_use(port, self._view.webui_host):
+        # 端口被占用时服务起不来（或起来的是别人的服务），先给可读提示。
+        # 这一段（取值 / 探测 / 暴露检查）必须整体兜住：端口值异常或主机名解析
+        # 失败会让 _busy 永久停在 True，之后启动 / 停止 / 保存 / 打开面板全部失效，
+        # 界面看起来就像「死了」。
+        try:
+            port = int(self._view.webui_port)
+            occupied = readiness.port_in_use(port, self._view.webui_host)
+            check_webui_exposure(self._view.webui_host, self._view.webui_token)
+        except ValueError as exc:
+            self._set_status(str(exc), error=True)
+            self._busy = False
+            self._refresh_state()
+            return
+        except OSError as exc:  # socket.gaierror 等端口探测失败
+            self._set_status(f"无法检测端口 {self._view.webui_port}：{exc}", error=True)
+            self._busy = False
+            self._refresh_state()
+            return
+        if occupied:
             self._set_status(
                 f"端口 {port} 已被占用，请先关闭占用它的程序，或在配置页修改端口",
                 error=True,
             )
-            self._busy = False
-            self._refresh_state()
-            return
-        try:
-            check_webui_exposure(self._view.webui_host, self._view.webui_token)
-        except ValueError as exc:
-            self._set_status(str(exc), error=True)
             self._busy = False
             self._refresh_state()
             return
@@ -1133,13 +1168,18 @@ class MainWindow(QMainWindow):
         self._set_status("正在检查服务是否就绪…")
         self._refresh_state()
 
-        port = int(self._view.webui_port)
-        token = self._view.webui_token
-        worker = _ReadyWorker(port, token, self._view.webui_host, self)
-        worker.ready.connect(self._on_ready)
-        worker.finished.connect(self._on_ready_worker_finished)
-        self._ready_worker = worker
-        worker.start()
+        try:
+            port = int(self._view.webui_port)
+            token = self._view.webui_token
+            worker = _ReadyWorker(port, token, self._view.webui_host, self)
+            worker.ready.connect(self._on_ready)
+            worker.finished.connect(self._on_ready_worker_finished)
+            self._ready_worker = worker
+            worker.start()
+        except Exception as exc:  # noqa: BLE001 — 任何异常都要复位，否则按钮永久禁用
+            self._busy = False
+            self._set_status(f"无法检查服务状态：{exc}", error=True)
+            self._refresh_state()
 
     def _on_ready(self, ok: bool, reason: str = "") -> None:
         if not ok:
@@ -1523,24 +1563,34 @@ class MainWindow(QMainWindow):
         return all(not worker.isRunning() for worker in pending)
 
     def _shutdown(self) -> bool:
-        """退出流程；后台线程没停下来时放弃退出并返回 False。"""
+        """退出流程：先收后台任务，再把停服务放后台线程，立即返回。
+
+        以前在关闭事件里同步 ``service.stop()``（优雅 8s + terminate 8s），窗口会
+        冻结十几秒；用户只看到「关不掉」或「未响应」。现在先隐藏窗口并立即返回，
+        服务停完再真正 quit。
+        """
         if self._closing:
             return True
         if not self._stop_workers():
             self._set_status("后台任务仍在进行，已取消退出；请稍后再试", error=True)
             return False
         self._closing = True
-        try:
-            self._service.stop()
-        except Exception as exc:  # 退出路径不阻断；错误仍写入状态栏供排查
-            self._set_status(f"退出时停止服务失败：{exc}", error=True)
-        finally:
-            if self._tray is not None:
-                self._tray.hide()
-            app = QApplication.instance()
-            if app is not None:
-                app.quit()
+        if self._tray is not None:
+            self._tray.hide()
+        if self._service.running:
+            self.hide()  # 让用户立刻看到窗口关闭，不干等
+            worker = _ExitWorker(self._service, self)
+            worker.finished.connect(self._quit_now)
+            self._exit_worker = worker
+            worker.start()
+            return True
+        self._quit_now()
         return True
+
+    def _quit_now(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._tray is not None and not self._closing:
@@ -1588,11 +1638,40 @@ def _excepthook(exc_type, exc, exc_tb) -> None:
     from launcher.core import crashlog
 
     crashlog.write("运行期未捕获异常", exc)
-    traceback.print_exception(exc_type, exc, exc_tb)
+    # console=False 打包后 stderr 可能仍是 None：直接 print 会二次抛
+    # AttributeError，把回溯吞掉。有流才写，没有就只靠 crashlog。
+    stream = sys.stderr
+    if stream is not None:
+        try:
+            traceback.print_exception(exc_type, exc, exc_tb, file=stream)
+        except Exception:  # noqa: BLE001 — 连回溯写不出去也不能再抛
+            pass
 
 
 def run_gui() -> int:
-    """GUI 入口：先进入事件循环，再分步构造主窗口（splash 模式）。
+    """GUI 入口：外层兜底 + 事件循环驱动的分步构造。
+
+    外层兜底覆盖「连启动窗口都还没建起来」的阶段（Qt 平台插件缺失、
+    QApplication 构造失败、样式/字体加载异常）：写崩溃日志并返回非 0，
+    不让 exe 静默退出。窗口建起来之后的失败由启动窗口负责显示。
+    """
+    try:
+        return _run_gui_impl()
+    except BaseException as exc:  # noqa: BLE001 — 兜底：绝不能无声退出
+        if isinstance(exc, KeyboardInterrupt):
+            return 0
+        from launcher.core import crashlog
+
+        crashlog.write("GUI 启动失败（启动窗口未建立）", exc)
+        try:
+            print(f"启动器无法启动：{type(exc).__name__}: {exc}", file=sys.stderr)
+        except Exception:  # noqa: BLE001 — stderr 为 None 时忽略
+            pass
+        return 1
+
+
+def _run_gui_impl() -> int:
+    """先显示启动窗口并进入事件循环，再把构造主窗口分步排进事件循环。
 
     1.0.0.3 的教训：主窗口构造与各准备步骤都跑在 ``app.exec()`` 之前，事件循环
     没泵消息——只要任何一步耗时（QtWebEngine 初始化、读目录、杀软扫描），Windows
@@ -1601,7 +1680,8 @@ def run_gui() -> int:
     1. 启动窗口先显示，**立即进入事件循环**；
     2. 之后每个阶段（单实例锁 → 构造主窗口 → 显示）通过 ``QTimer.singleShot(0, …)``
        排进事件循环依次执行，阶段之间消息得以处理；
-    3. 构造失败落在启动窗口里（原因 + 重试），事件循环不中断。
+    3. 构造期间每一步都经 ``StartupWindow.pump()`` 强制刷新，慢步骤也看得见；
+    4. 构造失败落在启动窗口里（原因 + 重试），事件循环不中断。
     """
     from launcher.gui.startup_window import StartupWindow
 
@@ -1670,8 +1750,7 @@ def run_gui() -> int:
 
         crashlog.clear()  # 走到这一步说明启动成功：上一份崩溃日志已过期
         window.show()
-        startup.close()
-        startup.deleteLater()
+        startup.hand_over()  # 标记交接再关闭：不能触发进程退出
 
     def retry() -> None:
         QTimer.singleShot(0, step_build)

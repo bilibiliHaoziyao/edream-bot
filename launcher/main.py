@@ -38,11 +38,25 @@ def _ensure_stdio() -> None:
 
 
 def _run_gui() -> int:
-    # 延迟导入：无 PySide6 的测试环境不会触发
-    from launcher.gui.main_window import run_gui
+    # console=False 打包后 stderr 为 None：先重建，异常回溯与提示才有地方写
+    _ensure_stdio()
+    try:
+        # 延迟导入：无 PySide6 的测试环境不会触发
+        from launcher.gui.main_window import run_gui
 
-    result = run_gui()
-    return int(result) if result is not None else 0
+        result = run_gui()
+        return int(result) if result is not None else 0
+    except BaseException as exc:  # noqa: BLE001 — 导入/初始化失败也必须留下痕迹
+        if isinstance(exc, KeyboardInterrupt):
+            return 0
+        from launcher.core import crashlog
+
+        crashlog.write("启动器 GUI 入口失败（import 或初始化）", exc)
+        try:
+            print(f"启动器无法启动：{type(exc).__name__}: {exc}", file=sys.stderr)
+        except Exception:  # noqa: BLE001 — stderr 异常时忽略，crashlog 已留痕
+            pass
+        return 1
 
 
 def _headless_serve(config_path: str | None) -> int:

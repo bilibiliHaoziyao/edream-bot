@@ -4,7 +4,25 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.5 已发布（tag `launcher-v1.0.0.5`，全量 pytest 974 项绿）；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
+**启动器 1.0.0.6 已修复并本地提交（待推送/发布）；1.0.0.5 是线上最新可用版本（tag `launcher-v1.0.0.5`）；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
+
+## 已完成补充（启动器 1.0.0.6 全量排查，2026-12-19）
+
+- 用户诉求：连续 5 个版本都没能真正启动 → 「代码全都读一遍，找出来任何可以导致未响应或者无法启动的 bug」，不要再猜一个点修一个
+- 排查方式：Explorer 子代理逐文件读 `launcher/main.py`、`launcher/core/*`（13 模块）、`launcher.spec`、`edream-launcher.iss`、`launcher.yml`、GUI 全部文件；每条缺陷逐一核实（区分误报 / 环境放大 / 真缺陷），能实例化的先复现
+- 真缺陷（10 类，全部修复）：
+  1. 面板页三行收尾掉进 `_ensure_web_view` 的 return 之后 → `_stack` 仅 5 页、索引错位、`_open_panel` 抛「C++ object already deleted」（实测复现）
+  2. 关掉启动窗口后进程持单实例锁留后台（`setQuitOnLastWindowClosed(False)` + 无 closeEvent）→ 之后双击全判「已在运行」
+  3. `run_gui` 前置代码在 try 外、`main.py` GUI 分支无兜底且未 `_ensure_stdio()` → 启动失败静默退出
+  4. 构造期间界面不刷新（`log()` 只在 loopLevel()==0 刷新）→ 新增 `pump()`（ExcludeUserInputEvents + 防重入）+ 分页打点 + 上一步耗时
+  5. `_busy` 未整体兜底（`int(port)` / `socket.gaierror`）→ 一次异常按钮永久失效
+  6. 退出同步停服务最长 31s → `_ExitWorker` 后台停、隐藏窗口立即返回
+  7. 启动自动检查核心更新不可打断（4×8s）→ cancel 透传到 status/install/detect_latest
+  8. `wait_ready` 单次探测超时 = 轮询间隔 0.5s → 冷启动每次探测都超时 → `max(2.0, poll)`
+  9. `_excepthook` 在 stderr=None 时二次抛 AttributeError 吞掉回溯
+  10. spec 空转收集 `subdir="QtWebEngine"` + app.ico 白带 270KB；iss 缺 `runasoriginaluser`（管理员安装首启把核心写进 Program Files）、卸载漏删 `edream.toml(.bak)`
+- 验证：全量 pytest **988 项绿**（基线 974，新增 15 项契约测试锁每条修复）；offscreen GUI 冒烟新增页面栈/索引/面板占位断言；`run_gui` 离屏三场景（正常返回 0、构造失败返回 1 且留崩溃日志、关窗立即退出不持锁）全通过；iss BOM 与 spec AST 语法核对通过
+- 未验证：Windows 真机行为（Linux 侧各阶段耗时仅 ~300ms，卡顿主要来自 Windows 环境放大：Defender 首次扫描 onedir 数千文件、字体枚举、DLL 延迟加载）
 
 ## 已完成补充（启动器 1.0.0.5 修复启动卡死，2026-12-19）
 
