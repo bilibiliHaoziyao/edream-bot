@@ -564,6 +564,62 @@ def test_excepthook_tolerates_missing_stderr():
     assert "file=stream" in hook
 
 
+def test_startup_watchdog_dumps_main_thread_stack():
+    """主线程卡住时，必须能把栈写进文件日志。
+
+    1.0.0.6 的教训：窗口卡住时**不会重绘**，截图看到的最后一行只是最后一次
+    成功绘制的内容，不一定是真正卡住的那一步。只有落盘日志 + 主线程栈才是证据。
+    """
+    src = (LAUNCHER_GUI / "startup_window.py").read_text(encoding="utf-8")
+    assert "WATCHDOG_INTERVAL" in src and "BLOCK_WARN_SECONDS" in src
+    assert "sys._current_frames()" in src, "必须取主线程当前栈"
+    assert "traceback.format_stack(" in src
+    assert "def _hang_report(self, blocked: float)" in src
+    # 步骤名要记下来，看门狗才能说清卡在哪一步
+    assert "self._step_name = text" in src
+    assert "threading.Thread(" in src and "startup-watchdog" in src
+    # 日志落盘在后台线程：GUI 线程只入队
+    loop = src.split("def _watch_loop(self)", 1)[1].split("\n    def ", 1)[0]
+    assert "_open_log_once" in loop and "_drain_queue" in loop
+    log_body = src.split("def log(self, text: str)", 1)[1].split("\n    def ", 1)[0]
+    assert "self._log_queue.put(" in log_body, "日志不能由 GUI 线程直接写盘"
+
+
+def test_startup_log_file_does_not_need_app_dir():
+    """启动日志必须写在临时目录：不能依赖 paths.app_dir() 的可写性探测。
+
+    那条探测会在 exe 目录建临时文件，本身就可能被 Defender / 同步盘拖住——
+    诊断日志要是也走这条路，恰好在最需要它的时候写不出来。
+    """
+    src = (LAUNCHER_GUI / "startup_window.py").read_text(encoding="utf-8")
+    assert "tempfile.gettempdir()" in src
+    assert "LOG_FILE_NAME" in src
+    # 模块根本不导入 paths：从根上杜绝「日志路径依赖应用目录探测」
+    assert "import paths" not in src
+
+
+def test_startup_watchdog_stops_when_startup_finishes():
+    """交接主窗口后必须停掉看门狗，否则它会把「空闲」误报成「卡住」。"""
+    src = (LAUNCHER_GUI / "startup_window.py").read_text(encoding="utf-8")
+    for block in ("def hand_over(self)", "def closeEvent(self, event: QCloseEvent)",
+                  "def _quit(self)"):
+        body = src.split(block, 1)[1].split("\n    def ", 1)[0]
+        assert "_watchdog_stop.set()" in body, f"{block} 没有停掉看门狗"
+
+
+def test_data_dir_resolution_is_a_named_step():
+    """数据目录解析单独打点：它要做一次临时文件探测，是启动期唯一的磁盘阻塞点。"""
+    src = _src("main_window.py")
+    step = 'self._startup.step("正在解析数据目录…")'
+    assert step in src
+    assert src.index(step) < src.index("self._config_path: Path = config_path()")
+    # 配置与核心设置分开打点：两者都是读盘，卡住时要能区分
+    assert 'self._startup.step("正在读取核心设置…")' in src
+    assert src.index('self._startup.step("正在读取核心设置…")') < src.index(
+        "self._core = CoreManager()"
+    )
+
+
 def test_crashlog_module_is_gui_free():
     """崩溃日志只依赖标准库与 paths，QApplication 未创建时也能写文件。"""
     from launcher.core import crashlog

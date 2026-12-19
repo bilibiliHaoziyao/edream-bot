@@ -264,6 +264,10 @@ class MainWindow(QMainWindow):
         self._tray_toggle_action: QAction | None = None
         self._tray_autostart_action: QAction | None = None
 
+        # 数据目录解析会做一次「建临时文件探测可写性」，在某些机器上（杀软、
+        # 云端同步盘）可能明显耗时；单独打点，卡住时能直接指认这一步
+        if self._startup is not None:
+            self._startup.step("正在解析数据目录…")
         self._config_path: Path = config_path()
         if self._startup is not None:
             self._startup.step("正在读取配置…")
@@ -271,6 +275,8 @@ class MainWindow(QMainWindow):
         self._logs = LogBuffer()
         self._view = self._load_view()
         self._form_initial = self._view
+        if self._startup is not None:
+            self._startup.step("正在读取核心设置…")
         self._core = CoreManager()
         self._core_worker: _CoreWorker | None = None
         self._launcher_worker: _LauncherUpdateWorker | None = None

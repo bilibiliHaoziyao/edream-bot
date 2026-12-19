@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 
 def main() -> int:
@@ -132,6 +133,21 @@ def main() -> int:
     window._on_launcher_checked({"version": "1.0.0.1", "latest": "1.0.0.1", "needs_update": False})
     window._on_launcher_checked({"version": "1.0.0.1", "error": "smoke"})
     window._on_launcher_worker_finished()
+
+    # 启动诊断（1.0.0.7）：主线程卡住时，看门狗必须把主线程栈写进启动日志。
+    # 这是「窗口卡住时截图只能看到最后一次成功绘制」的唯一破局手段，不能悄悄失效。
+    from launcher.gui.startup_window import StartupWindow, startup_log_path
+
+    startup = StartupWindow()
+    startup.step("冒烟：故意卡住…")
+    time.sleep(5.0)  # 超过 BLOCK_WARN_SECONDS(3s) + 看门狗巡检间隔(1s)
+    startup.step("冒烟：恢复")
+    log_path = startup_log_path()
+    text = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+    if "[watchdog]" not in text or "主线程栈" not in text:
+        raise AssertionError(f"看门狗没有把主线程栈写进 {log_path}")
+    startup.hand_over()
+
     window.close()
 
     # 用 ASCII 输出：Windows PowerShell 默认 GBK，print 中文会 UnicodeEncodeError。
