@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.6 已修复并本地提交（待推送/发布）；1.0.0.5 是线上最新可用版本（tag `launcher-v1.0.0.5`）；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
+**启动器 1.0.0.6 已发布（tag `launcher-v1.0.0.6` → bbe56f3，全量 pytest 988 项绿，Release 两资产核验通过）**；1.0.0.5 仍在线上（可回退）；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）；核心 0.5.0 不需要更新。
 
 ## 已完成补充（启动器 1.0.0.6 全量排查，2026-12-19）
 
@@ -23,6 +23,7 @@
   10. spec 空转收集 `subdir="QtWebEngine"` + app.ico 白带 270KB；iss 缺 `runasoriginaluser`（管理员安装首启把核心写进 Program Files）、卸载漏删 `edream.toml(.bak)`
 - 验证：全量 pytest **988 项绿**（基线 974，新增 15 项契约测试锁每条修复）；offscreen GUI 冒烟新增页面栈/索引/面板占位断言；`run_gui` 离屏三场景（正常返回 0、构造失败返回 1 且留崩溃日志、关窗立即退出不持锁）全通过；iss BOM 与 spec AST 语法核对通过
 - 未验证：Windows 真机行为（Linux 侧各阶段耗时仅 ~300ms，卡顿主要来自 Windows 环境放大：Defender 首次扫描 onedir 数千文件、字体枚举、DLL 延迟加载）
+- 推送与发布：main（bbe56f3）已推送；tag `launcher-v1.0.0.6` 指向 bbe56f3；CI（50434955645）与 Launcher Build（50434955646）全绿；Release（id 488726078）含 `edream-launcher-setup-1.0.0.6.exe`（156,695,703 字节，MZ 头 + `Inno Setup Setup Data (6.7.0)` 签名）与 `edream-launcher-1.0.0.6-win64.zip`（184,752,898 字节，2878 条无损坏，含 exe / `_internal` / nav SVG 5 张 / BA 素材 55 项 / QtWebEngineProcess）；仓库最新 Release 是 launcher-v1.0.0.6；失败工作流残留 0
 
 ## 已完成补充（启动器 1.0.0.5 修复启动卡死，2026-12-19）
 
