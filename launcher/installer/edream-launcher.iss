@@ -15,7 +15,7 @@
 ; 本文件含中文，必须存成 UTF-8 with BOM（Inno Setup 6 的要求）。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0.8"
+  #define MyAppVersion "1.0.0.9"
 #endif
 
 #define MyAppName "慕寒忆梦启动器"

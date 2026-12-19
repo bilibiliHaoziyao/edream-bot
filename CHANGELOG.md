@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [launcher-v1.0.0.9] - 2026-12-19
+
+启动器独立版本（核心 0.5.0 不需要更新）。**启动器图标全链路统一为新图标**（蓝紫对话气泡 + 三点省略号 + 右上角通知徽标圆点）。
+
+### Fixed
+
+1. **exe / 安装程序 / 桌面与开始菜单快捷方式图标**：`launcher/assets/app.ico` 按新图重新生成多尺寸（16 / 24 / 32 / 48 / 64 / 128 / 256），`launcher.spec` 的 `EXE(icon=...)` 与安装脚本的 `SetupIconFile` 均指向它；快捷方式指向 `edream-launcher.exe`，自动沿用新 exe 图标——修复「属性窗口里还是旧的藏青底三根信号条」的不一致。
+2. **托盘图标**：`MainWindow._make_tray_icon()` 不再 QPainter 手绘旧图标，统一从 `app.png` 加载（源码模式 `launcher/assets/app.png`，打包后 `_MEIPASS/launcher/assets/app.png`）。
+3. **任务栏 / 窗口标题栏图标**：`QApplication` 显式 `setWindowIcon(app_icon())`（Windows 任务栏取窗口图标而非 exe 资源），启动窗口与主窗口自动继承，避免「桌面是新图标、任务栏还是默认图标」。
+4. **打包清单**：`app.png`（512×512 源图）加入 `datas`，保证运行期能读到；`app.ico` 仍只供打包期使用，不进 datas。
+
+### Tests
+
+- 新增契约：`app.png` 存在且为合法 PNG；托盘图标走 `app_icon()`、不再手绘信号条；`app.setWindowIcon` 存在；spec 的 datas 带 `app.png`。
+- 全量 pytest 通过。
+
 ## [launcher-v1.0.0.8] - 2026-12-19
 
 启动器独立版本（核心 0.5.0 不需要更新）。**修复启动阶段永久卡死（「未响应」）**——这次是按 1.0.0.7 看门狗抓到的栈直接定位，不再猜。

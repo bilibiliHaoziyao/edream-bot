@@ -7,7 +7,7 @@ edream 主包不 import 本包；只有打包启动器时才带入。
 自带（core.json），两者不再相等。
 """
 
-__version__ = "1.0.0.8"
+__version__ = "1.0.0.9"
 
 # GitHub 查不到最新核心时退回到这个已知可用的核心版本（与启动器版本无关）。
 PINNED_CORE_VERSION = "0.5.0"

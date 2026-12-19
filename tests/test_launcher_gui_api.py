@@ -188,6 +188,27 @@ def test_exe_icon_asset_exists_and_referenced():
     assert "SetupIconFile" in installer
 
 
+def test_launcher_icons_are_unified():
+    """托盘 / 任务栏 / 启动窗口 / 桌面快捷方式必须是同一套图标（1.0.0.9）。"""
+    root = LAUNCHER_GUI.parent
+    png = root / "assets" / "app.png"
+    assert png.is_file() and png.stat().st_size > 1_000
+    assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"  # PNG 头
+    src = _src("main_window.py")
+    # 托盘不再 QPainter 手绘旧图标，统一走 app_icon()
+    assert "QSystemTrayIcon(self._make_tray_icon(), self)" in src
+    tray_body = src.split("def _make_tray_icon()")[1].split("\n    def ", 1)[0]
+    assert "app_icon()" in tray_body
+    assert "drawRoundedRect" not in tray_body
+    assert "style.NAVY" not in tray_body and "style.CYAN" not in tray_body
+    # 任务栏取窗口图标：QApplication 必须显式 setWindowIcon
+    assert "app.setWindowIcon(app_icon())" in src
+    # 打包后运行期要能读到 app.png
+    spec = (root / "launcher.spec").read_text(encoding="utf-8")
+    datas = spec.split("ba_datas = [", 1)[1].split("]", 1)[0]
+    assert '"app.png"' in datas
+
+
 def test_startup_window_wired_in_run_gui():
     """双击 exe 必须先出现启动流程窗口；主窗口构造失败时不能无声退出。"""
     src = _src("main_window.py")

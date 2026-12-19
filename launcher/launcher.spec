@@ -30,10 +30,15 @@ qtweb_imports = collect_submodules("PySide6.QtWebEngineWidgets") + collect_submo
 
 # 蔚蓝档案风格素材：与 WebUI 共用的 edream/webui/ba（背景、贴图、主标题标志的
 # 光环与交叉），以及底部图标栏用的独立 SVG（QtSvg 不支持外部 symbol 引用）。
-# 忆梦图标只在打包期被 EXE(icon=...) 与安装脚本读取，运行期无代码加载，不必进包。
+# 忆梦图标：app.ico 只在打包期被 EXE(icon=...) 与安装脚本读取（运行期不读，
+# 不进 datas）；app.png 是运行期托盘 / 任务栏 / 启动窗口图标的来源，必须进 datas。
 ba_datas = [
     (os.path.join(_REPO_ROOT, "edream", "webui", "ba"), os.path.join("edream", "webui", "ba")),
     (os.path.join(_SPEC_DIR, "gui", "assets", "nav"), os.path.join("launcher", "gui", "assets", "nav")),
+    (
+        os.path.join(_SPEC_DIR, "assets", "app.png"),
+        os.path.join("launcher", "assets"),
+    ),
 ]
 
 block_cipher = None

@@ -4,7 +4,15 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.8 是唯一保留的启动器版本（tag `launcher-v1.0.0.8` → 352fa8d，全量 pytest 995 绿，Release 两资产核验通过）；旧启动器 Release 与 tag 已全部删除（1.0.0 / 1.0.0.1 / 1.0.0.2 / 1.0.0.5 / 1.0.0.6 / 1.0.0.7）**；launcher-v1.0.0.4 此前已撤包；核心 0.5.0 不需要更新。
+**启动器 1.0.0.9（tag `launcher-v1.0.0.9`）：图标全链路统一为新图标（蓝紫对话气泡 + 三点省略号 + 右上徽标）：`launcher/assets/app.ico` 重生成多尺寸（16→256）、`app.png`（512×512）随 datas 进包，托盘 / 任务栏 / 启动窗口统一从 `app_icon()` 加载，exe / 安装程序 / 快捷方式沿用新 ico**；旧版本发布状态见下方历史记录；核心 0.5.0 不需要更新。
+
+> 历史：1.0.0.8 曾为唯一保留的启动器版本（tag `launcher-v1.0.0.8` → 352fa8d，全量 pytest 995 绿）；旧启动器 Release 与 tag 已删除（1.0.0 / 1.0.0.1 / 1.0.0.2 / 1.0.0.5 / 1.0.0.6 / 1.0.0.7）。
+
+## 已完成补充（启动器 1.0.0.9 图标统一，2026-12-19）
+
+- 用户诉求：启动器图标（桌面 / 托盘 / 任务栏等）全部换为图 2（蓝紫气泡 + 三省略号 + 右上紫粉圆点），修复旧安装图标仍是旧「藏青底三根青色信号条」的不一致，发 1.0.0.9
+- 改动：`launcher/assets/app.ico` 由 Pillow 从图 2 重生成 7 尺寸（16/24/32/48/64/128/256，53145 字节）；新增 `launcher/assets/app.png`（512×512 RGBA）；`main_window.py` 新增 `_icon_resource_path()` + `app_icon()`（兼容源码模式与 PyInstaller `_MEIPASS`），`_make_tray_icon()` 改为返回 `app_icon()`，`_run_gui_impl` 里 `app.setWindowIcon(app_icon())`；`launcher.spec` 把 `app.png` 加入 `ba_datas`（`app.ico` 仍不进 datas）；版本号升 `1.0.0.9`（`launcher/__init__.py`、`edream-launcher.iss`、`README.md`、`CHANGELOG.md`、本文件）
+- 测试：新增 `test_launcher_icons_are_unified` 契约测试
 
 ## 已完成补充（启动器 1.0.0.8 修复启动永久卡死，2026-12-19）
 

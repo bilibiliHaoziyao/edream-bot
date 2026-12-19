@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
     QObject,
-    QRectF,
     QThread,
     QTimer,
     QUrl,
@@ -27,9 +26,7 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QIcon,
-    QPainter,
     QPalette,
-    QPixmap,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -94,6 +91,33 @@ WORKER_SHUTDOWN_TIMEOUT = 15.0
 # 数据目录探测（问文件系统「exe 目录能不能写」）最多等这么久：某些机器上这个
 # 调用会长时间不返回（实测 >80 秒），主线程不能等它
 DATA_DIR_TIMEOUT = 5.0
+
+
+def _icon_resource_path() -> Path:
+    """忆梦图标（app.png）在源码模式 / PyInstaller 打包模式下的位置。
+
+    打包后 datas 把 app.png 复制到 ``_MEIPASS/launcher/assets/app.png``
+    （onedir 即 ``_internal/launcher/assets/app.png``）；源码模式直接在
+    ``launcher/assets/app.png``。两条路径都按「launcher/assets/app.png」拼。
+    """
+    bundled = getattr(sys, "_MEIPASS", None)
+    if bundled:
+        candidate = Path(bundled) / "launcher" / "assets" / "app.png"
+        if candidate.is_file():
+            return candidate
+    return Path(__file__).resolve().parents[1] / "assets" / "app.png"
+
+
+def app_icon() -> QIcon:
+    """全程序统一图标：exe / 安装程序 / 快捷方式 / 任务栏 / 托盘 / 启动窗口共用。
+
+    唯一来源是 launcher/assets/app.png（即用户给的图 2）。任务栏图标必须显式
+    ``setWindowIcon``：Windows 上任务栏取的是窗口图标而非 exe 资源。
+    """
+    path = _icon_resource_path()
+    if not path.is_file():
+        return QIcon()
+    return QIcon(str(path))
 
 
 class _ReadyWorker(QThread):
@@ -938,22 +962,16 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _make_tray_icon() -> QIcon:
-        """Qt 绘制的托盘图标：藏青圆角底 + 三根青色信号条，不使用 emoji。"""
-        pixmap = QPixmap(64, 64)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
+        """托盘图标：与 exe / 安装程序 / 快捷方式同一套忆梦图标（app.png 取自图 2）。
 
-        painter.setBrush(QColor(style.NAVY))
-        painter.drawRoundedRect(QRectF(4, 4, 56, 56), 12, 12)
-
-        painter.setBrush(QColor(style.CYAN))
-        painter.drawRoundedRect(QRectF(18, 32, 7, 14), 3.5, 3.5)
-        painter.drawRoundedRect(QRectF(28.5, 22, 7, 24), 3.5, 3.5)
-        painter.drawRoundedRect(QRectF(39, 28, 7, 18), 3.5, 3.5)
-        painter.end()
-        return QIcon(pixmap)
+        不再 QPainter 手绘：旧图标（藏青底三根信号条）与新图标不一致，用户一眼看出
+        「托盘是旧的、桌面是新的」。打包后 app.png 随 datas 落在 _internal 下，
+        源码模式在 launcher/assets/。
+        """
+        icon = app_icon()
+        if icon.isNull():  # 极端情况（资源缺失）：退回 Qt 默认图标，至少不崩
+            return QIcon()
+        return icon
 
     def _wire_logs(self) -> None:
         self._log_bridge = _LogBridge(self)
@@ -1704,6 +1722,9 @@ def _run_gui_impl() -> int:
         app = QApplication([])
     app.setApplicationName(style.APP_NAME)
     app.setApplicationVersion(style.APP_VERSION)
+    # 任务栏/窗口标题栏图标：Windows 取窗口图标而不是 exe 资源，必须显式设置，
+    # 否则出现「桌面图标是新的、任务栏还是默认图标」的不一致。
+    app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)
     # 全局字体 / 调色板 / 样式表：漏了它们界面会退化成系统默认样式
     app.setFont(style.ui_font())
