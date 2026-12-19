@@ -124,6 +124,24 @@ QMainWindow {{
     background: {BG};
 }}
 
+/* 启动流程窗口（startup_window）：标题、步骤、失败原因 */
+QWidget#startupWindow, QWidget {{
+    background: {PAPER};
+}}
+QLabel#startupTitle {{
+    font-size: 17px;
+    font-weight: 600;
+    color: {NAVY};
+}}
+QLabel#startupStep {{
+    font-size: 13px;
+    color: {NAVY};
+}}
+QLabel#startupError {{
+    font-size: 13px;
+    color: #c0392b;
+}}
+
 QWidget#contentRoot, QWidget#page, QFrame#contentArea {{
     background: transparent;
 }}

@@ -15,7 +15,7 @@
 ; 本文件含中文，必须存成 UTF-8 with BOM（Inno Setup 6 的要求）。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0.1"
+  #define MyAppVersion "1.0.0.2"
 #endif
 
 #define MyAppName "慕寒忆梦启动器"
@@ -41,6 +41,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\..\dist-installer
 OutputBaseFilename=edream-launcher-setup-{#MyAppVersion}
+SetupIconFile=..\assets\app.ico
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -48,11 +49,16 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 RestartApplications=no
 Uninstallable=not IsTaskSelected('portablemode')
 CreateUninstallRegKey=not IsTaskSelected('portablemode')
+; 简体中文界面（Inno Setup 6 自带 Languages\ChineseSimplified.isl）
+ShowLanguageDialog=no
+
+[Languages]
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Tasks]
 Name: "portablemode"; Description: "便携模式（不写注册表、不建快捷方式、不装卸载器）"; GroupDescription: "安装方式:"; Flags: unchecked
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标:"; Flags: unchecked
-Name: "startmenuicon"; Description: "创建「开始」菜单快捷方式"; GroupDescription: "附加图标:"; Flags: unchecked
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标:"; Flags: checkedonce
+Name: "startmenuicon"; Description: "创建「开始」菜单快捷方式"; GroupDescription: "附加图标:"; Flags: checkedonce
 
 [Files]
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -65,3 +71,7 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: s
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; 便携配置与运行时数据跟随卸载删除（普通安装在 {app} 内的这些目录同样会被清理）
+Type: filesandordirs; Name: "{app}\runtime"

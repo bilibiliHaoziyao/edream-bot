@@ -6,6 +6,31 @@
 
 ## [Unreleased]
 
+## [launcher-v1.0.0.2] - 2026-12-19
+
+启动器独立版本（核心仍是 0.5.0，不需要更新）。
+
+### Fixed（启动器无法启动的 bug）
+
+- **双击 exe 后进程在后台运行、无窗口无托盘**：启动链路（单实例锁 → 读配置 → 构造主窗口（含 QtWebEngine）→ 建托盘）任何一环抛异常，进程都会静默退出——没有任何可见痕迹。
+  - 新增**启动流程小窗口**：双击后第一个出现，逐步显示「读配置 → 建界面 → 建托盘 → 打开主窗口」，每步都打点；主窗口就绪后自动交接关闭。
+  - 构造失败不再无声退出：失败原因与回溯显示在启动窗口里，亮出「重试」按钮，并写崩溃日志到 `runtime/startup-error.log`（含版本号、时间、Python、完整堆栈；成功启动后自动清除）。
+  - 运行期未捕获异常同样接住：`sys.excepthook` 写同一份日志，进程不再无声消失。
+  - 单实例锁被占用时的提示从 QMessageBox（可能弹不出来）改为启动窗口内文字。
+
+### Changed（外观与安装器）
+
+- **exe 图标换成忆梦图标**（藏青圆角底 + 青色信号条，多分辨率 `.ico`）：安装程序、卸载项与快捷方式同步使用；图标随包携带，托盘与启动窗口可复用。
+- **安装器界面改为简体中文**（Inno Setup 自带 ChineseSimplified.isl，不再弹语言选择框）。
+- **桌面快捷方式与「开始」菜单快捷方式默认勾选**（此前默认不勾选，要手动勾）；便携模式仍默认不勾选。
+- 安装器新增 `[UninstallDelete]`：卸载时清理 `{app}\runtime`（核心包、设置、崩溃日志）。
+
+### 已知限制
+
+- 启动器只能检查、不能静默自更新：升级要用户自己运行下载到的安装程序（或重新解压便携 zip）。
+- 1.0.0.1 及更早的启动器没有这个检查功能，需要手动到 Release 页下载 1.0.0.2。
+- 安装程序只编译过、未在真机安装验证；启动失败的具体根因待用户用 1.0.0.2 的启动窗口日志确认。
+
 ## [launcher-v1.0.0.1] - 2026-12-14
 
 启动器独立版本（核心仍是 0.5.0，不需要更新）。
@@ -465,6 +490,7 @@
 - **CI**：测试 → Tag 自动 Release；成功时自动清理历史失败工作流记录。
 
 [Unreleased]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.5.0...HEAD
+[launcher-v1.0.0.2]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.2
 [launcher-v1.0.0.1]: https://github.com/bilibiliHaoziyao/edream-bot/releases/tag/launcher-v1.0.0.1
 [0.5.0]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.7...v0.5.0
 [0.4.7]: https://github.com/bilibiliHaoziyao/edream-bot/compare/v0.4.6...v0.4.7

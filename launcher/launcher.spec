@@ -30,6 +30,8 @@ qtweb_imports = collect_submodules("PySide6.QtWebEngineWidgets") + collect_submo
 ba_datas = [
     (os.path.join(_REPO_ROOT, "edream", "webui", "ba"), os.path.join("edream", "webui", "ba")),
     (os.path.join(_SPEC_DIR, "gui", "assets", "nav"), os.path.join("launcher", "gui", "assets", "nav")),
+    # 忆梦图标：托盘 / 启动窗口复用（exe 外壳图标由 EXE(icon=...) 单独嵌入）
+    (os.path.join(_SPEC_DIR, "assets", "app.ico"), os.path.join("launcher", "assets")),
 ]
 
 block_cipher = None
@@ -96,7 +98,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,  # 后续可放 launcher/assets/app.ico
+    icon=os.path.join(_SPEC_DIR, "assets", "app.ico"),  # 忆梦图标（见 launcher/assets/app.ico）
 )
 
 coll = COLLECT(

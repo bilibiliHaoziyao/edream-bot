@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-## 当前状态：核心 0.5.0 / 启动器 1.0.0.1 — 平台掉线邮件提醒；启动器拆成多文件，新增安装程序与更新检查（详见 [CHANGELOG](CHANGELOG.md)）✅
+## 当前状态：核心 0.5.0 / 启动器 1.0.0.2 — 修复无法启动（启动流程窗口 + 崩溃日志）；忆梦图标；安装器简体中文（详见 [CHANGELOG](CHANGELOG.md)）✅
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -332,6 +332,7 @@ pytest -v                # 836 个单元测试
 | 系统托盘 | 最小化到托盘、开机自启、托盘快捷启停 |
 | 环境自举 | 首次启动服务自动生成默认 `edream.toml`（exe 同目录不可写时回退 `%LOCALAPPDATA%\EDream`），并确保启用 WebUI |
 | 关于页 | 跳转 B站主页与 GitHub 仓库，列出作者、许可证与界面素材来源（0.4.0）；「检查启动器更新」查到新版本后给出下载入口（1.0.0.1） |
+| 启动流程窗口 | 双击 exe 后第一个出现，显示启动步骤与日志；构造失败时展示原因与「重试」，崩溃日志写入 `runtime/startup-error.log`（1.0.0.2） |
 
 实现对齐 AstrBot 桌面端的「原生启动首页 + WebView 面板套壳」形态（PySide6 + QtWebEngine + QtSvg，GPL-3.0），0.4.0 起界面为蔚蓝档案风格。源码在 `launcher/`，打包规格 `launcher/launcher.spec`（空壳，onedir）与 `launcher/core.spec`（核心包），安装脚本 `launcher/installer/edream-launcher.iss`（Inno Setup），Windows 构建 workflow 为 `.github/workflows/launcher.yml`。**0.5.0 起启动器与核心各自独立编号、分开发布**：核心打 tag `v*`（构建 `edream-core-win64.zip` + `.sha256` 附到核心 Release），启动器打 tag `launcher-v*`（构建 onedir 目录后编译成安装程序 `edream-launcher-setup-<版本>.exe` 与便携 zip `edream-launcher-<版本>-win64.zip`，附到启动器自己的 Release）；启动器版本号与核心版本号不再相同，核心仍可在启动器的「核心」页一键更新，启动器自己的新版本在「关于」页检查后手动下载安装。**免安装**：`edream-launcher-setup-<版本>.exe /TASKS="portablemode" /VERYSILENT /DIR=D:\EDream` 只解压文件，不写注册表、不建快捷方式（也可以在安装向导里勾选「便携模式」）。Linux / macOS 用户请直接使用命令行方式。
 

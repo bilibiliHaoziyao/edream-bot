@@ -4,7 +4,18 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.1 已发布（tag `launcher-v1.0.0.1`，全量 pytest 964 项绿）**；核心 0.5.0 不需要更新。1.0.0.1 内容：启动器不再是单 exe（onedir 多文件 + Inno Setup 安装程序 + 便携 zip，安装程序用 `/TASKS="portablemode"` 解压免安装）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号（核心 0.5.0 / 启动器 1.0.0，分 tag 发布）；平台接入从可连接掉成不可连接时给管理员发邮件提醒（发信配置在面板「设置 → 下线提醒」里自己填）。0.4.7（全量代码审查修复）与 0.4.6（平台接入与模型服务添加式重做、微信 / 企业微信 / 抖音 / B站）已发布。下一步：M6 剩余（游戏陪玩 Beta、插件市场）
+**启动器 1.0.0.2 已实现并本地验证，待推送 main 与打 tag `launcher-v1.0.0.2`**（核心 0.5.0 不需要更新）。1.0.0.2 内容：修复「双击后后台运行、无窗口无托盘」（启动链路任何一环抛异常都静默退出）——新增启动流程小窗口（逐步打点、失败显示原因与重试）+ 崩溃日志 `runtime/startup-error.log`；exe 图标换成忆梦图标（多分辨率 ico，安装器/托盘/启动窗口同步）；安装器界面简体中文、桌面与开始菜单快捷方式默认勾选。1.0.0.1 内容：启动器不再是单 exe（onedir + 安装程序 + 便携 zip，`/TASKS="portablemode"` 解压免安装）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号；平台掉线邮件提醒。0.4.7 与 0.4.6 已发布。下一步：0.7.0 通行证接入（等慕寒智能联调答复）与 M6 剩余
+
+## 已完成补充（启动器 1.0.0.2，2026-12-19）
+
+- 用户诉求：报告 bug——启动器无法启动，点击后后台运行但无窗口无托盘；建议加启动小窗口显示流程与日志；exe 图标换成忆梦图标；搞完推送 1.0.0.2
+- 定位：`run_gui` 链路（单实例锁 → MainWindow 构造含 QtWebEngine → show → app.exec）任何一环抛异常，进程静默退出，与用户现象完全吻合；无任何 try/except 兜底
+- 启动流程窗口：`launcher/gui/startup_window.py`（QLabel + QPlainTextEdit，不依赖 BA 自绘与 WebEngine，诊断窗口自己先不会崩）；MainWindow 构造各阶段打点；`run_gui` 重构为「先出窗口再建主窗口」，构造失败落在启动窗内显示原因 + 重试按钮 + 崩溃日志路径，进入局部事件循环保持可交互
+- 崩溃日志：`launcher/core/crashlog.py`（纯标准库，GUI 未起也能写；runtime/startup-error.log，带版本/时间/堆栈；成功启动自动清除）；`sys.excepthook` 兜运行期异常
+- 图标：`launcher/assets/app.ico`（Qt 多分辨率生成：16→256，藏青圆角底 + 青色信号条）；EXE(icon=...) 嵌入、SetupIconFile、随包携带复用
+- 安装器：简体中文（ChineseSimplified.isl + ShowLanguageDialog=no）；desktopicon / startmenuicon 默认勾选（checkedonce）；便携模式仍 unchecked；[UninstallDelete] 清 runtime
+- 验证：全量 pytest 968 项绿（基线 964）；QT_QPA_PLATFORM=offscreen 真实构造 StartupWindow + MainWindow(startup=...) + 图标加载冒烟通过；spec/iss 语法检查通过；**exe 图标效果与安装向导未在真机确认**，CI 只能验证编译
+- 待办：推送 main；打 `launcher-v1.0.0.2`；核对 Release 两个资产1.0.0.1 内容：启动器不再是单 exe（onedir 多文件 + Inno Setup 安装程序 + 便携 zip，安装程序用 `/TASKS="portablemode"` 解压免安装）；关于页可检查启动器更新。0.5.0 内容：启动器与核心独立编号（核心 0.5.0 / 启动器 1.0.0，分 tag 发布）；平台接入从可连接掉成不可连接时给管理员发邮件提醒（发信配置在面板「设置 → 下线提醒」里自己填）。0.4.7（全量代码审查修复）与 0.4.6（平台接入与模型服务添加式重做、微信 / 企业微信 / 抖音 / B站）已发布。下一步：M6 剩余（游戏陪玩 Beta、插件市场）
 
 ## 已完成补充（启动器 1.0.0.1，2026-12-14）
 

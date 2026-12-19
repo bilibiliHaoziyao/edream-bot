@@ -153,3 +153,56 @@ def test_installer_portable_mode_is_task_based_without_pascal_code():
     # 便携模式下快捷方式全部跳过
     assert script.count("Check: not IsTaskSelected('portablemode')") == 4
 
+
+def test_installer_is_simplified_chinese_with_shortcuts_checked():
+    """安装器界面为简体中文；桌面与开始菜单快捷方式默认勾选，便携模式不默认。"""
+    script = (LAUNCHER_GUI.parent / "installer" / "edream-launcher.iss").read_text(
+        encoding="utf-8-sig"
+    )
+    assert 'MessagesFile: "compiler:Languages\\ChineseSimplified.isl"' in script
+    assert "ShowLanguageDialog=no" in script
+    for task in ("desktopicon", "startmenuicon"):
+        line = next(ln for ln in script.splitlines() if f'Name: "{task}"' in ln)
+        assert "checkedonce" in line, f"{task} 未默认勾选"
+    portable = next(ln for ln in script.splitlines() if 'Name: "portablemode"' in ln)
+    assert "unchecked" in portable, "便携模式不应默认勾选"
+
+
+def test_exe_icon_asset_exists_and_referenced():
+    """exe 图标必须是忆梦图标：assets/app.ico 存在，spec 与安装脚本都引用它。"""
+    root = LAUNCHER_GUI.parent
+    icon = root / "assets" / "app.ico"
+    assert icon.is_file() and icon.stat().st_size > 10_000
+    assert icon.read_bytes()[:4] == b"\x00\x00\x01\x00"  # ICON 头
+    spec = (root / "launcher.spec").read_text(encoding="utf-8")
+    assert 'icon=os.path.join(_SPEC_DIR, "assets", "app.ico")' in spec
+    installer = (root / "installer" / "edream-launcher.iss").read_text(encoding="utf-8-sig")
+    assert "SetupIconFile" in installer
+
+
+def test_startup_window_wired_in_run_gui():
+    """双击 exe 必须先出现启动流程窗口；主窗口构造失败时不能无声退出。"""
+    src = _src("main_window.py")
+    assert "from launcher.gui.startup_window import StartupWindow" in src
+    assert "startup = StartupWindow()" in src
+    assert "startup.show()" in src
+    assert "startup.fail(" in src  # 构造失败要在启动窗口里说明原因
+    assert "crashlog.clear()" in src  # 启动成功清掉旧崩溃日志
+    assert "sys.excepthook = _excepthook" in src  # 运行期异常也要留痕
+    # MainWindow 构造链路里各阶段向启动窗口打点
+    assert "self._startup.step(" in src
+
+
+def test_crashlog_module_is_gui_free():
+    """崩溃日志只依赖标准库与 paths，QApplication 未创建时也能写文件。"""
+    from launcher.core import crashlog
+
+    src = crashlog.__doc__ or ""
+    assert "不能依赖 GUI 已起" in src
+    path = crashlog.write("契约测试", RuntimeError("t"))
+    assert path is not None
+    text = path.read_text(encoding="utf-8")
+    assert "契约测试" in text and "RuntimeError" in text
+    crashlog.clear()
+    assert not path.exists()
+

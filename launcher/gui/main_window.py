@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from launcher import PINNED_CORE_VERSION as PINNED_CORE_VERSION_REF  # noqa: F401 — run_gui 用
 from launcher.core import paths, readiness, selfupdate
 from launcher.core.autostart import Autostart, AutostartError
 from launcher.core.bootstrap import CoreManager
@@ -211,11 +212,14 @@ class _LauncherUpdateWorker(QThread):
 class MainWindow(QMainWindow):
     """启动器窗口：顶栏 + 堆叠页面 + 底部图标栏 + 系统托盘。"""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, startup=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(style.APP_NAME)
         self.resize(style.WINDOW_WIDTH, style.WINDOW_HEIGHT)
         self.setMinimumSize(style.MIN_WINDOW_WIDTH, style.MIN_WINDOW_HEIGHT)
+        # 启动流程窗口（launcher.gui.startup_window.StartupWindow）：构造链路过长时
+        # 给用户实时反馈；None 表示无（源码模式直接构造）
+        self._startup = startup
 
         self._closing = False
         self._busy = False
@@ -236,6 +240,8 @@ class MainWindow(QMainWindow):
         self._tray_autostart_action: QAction | None = None
 
         self._config_path: Path = config_path()
+        if self._startup is not None:
+            self._startup.step("正在读取配置…")
         self._service = ServiceProcess()
         self._logs = LogBuffer()
         self._view = self._load_view()
@@ -253,7 +259,11 @@ class MainWindow(QMainWindow):
         self._autostart = Autostart()
         self._state_cache: dict[str, object] = {}
 
+        if self._startup is not None:
+            self._startup.step("正在构建界面…")
         self._build_ui()
+        if self._startup is not None:
+            self._startup.step("正在初始化系统托盘…")
         self._build_tray()
         self._wire_logs()
 
@@ -1541,22 +1551,66 @@ def _acquire_single_instance(app: QApplication) -> QLocalServer | None:
     return server if server.listen(SINGLE_INSTANCE_KEY) else None
 
 
+def _excepthook(exc_type, exc, exc_tb) -> None:
+    """事件循环里未被捕获的异常：写崩溃日志并回显到 stderr，不让进程无声消失。"""
+    import traceback
+
+    from launcher.core import crashlog
+
+    crashlog.write("运行期未捕获异常", exc)
+    traceback.print_exception(exc_type, exc, exc_tb)
+
+
 def run_gui() -> int:
-    """GUI 入口：构造 QApplication 与 MainWindow，返回事件循环退出码。"""
+    """GUI 入口：启动流程窗口 → 主窗口，返回事件循环退出码。
+
+    双击 exe 后必须先有东西看得见：主窗口构造（含 QtWebEngine、读配置、建托盘）
+    在部分机器上会抛异常，此前进程会静默退出（后台有进程、无窗口无托盘）。
+    现在任何一步失败都落在启动窗口里，并写 ``runtime/startup-error.log``。
+    """
+    from launcher.gui.startup_window import StartupWindow
+
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
     app.setApplicationName(style.APP_NAME)
     app.setApplicationVersion(style.APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
-    app.setFont(style.ui_font())
-    app.setPalette(style.application_palette())
-    app.setStyleSheet(style.application_qss())
+    sys.excepthook = _excepthook
+
+    startup = StartupWindow()
+    startup.show()
+    startup.log(f"启动器 v{style.APP_VERSION}（内置核心版本 {PINNED_CORE_VERSION}）")
+    startup.log(f"应用目录 {paths.app_dir()}")
 
     if _acquire_single_instance(app) is None:
-        QMessageBox.information(None, style.APP_NAME, "启动器已在运行，请从系统托盘打开窗口。")
+        startup.step("启动器已在运行（单实例锁被占用）")
+        startup.log("如果确认没有别的启动器实例，可以删除该锁对应的进程后重试，或重启电脑。")
         return 0
 
-    window = MainWindow()
+    window: MainWindow | None = None
+    try:
+        startup.step("正在加载配置…")
+        window = MainWindow(startup=startup)
+    except BaseException as exc:  # noqa: BLE001 — 构造失败也要死得明白，不能无声退出
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        summary = f"启动失败：{type(exc).__name__}: {exc}"
+        startup.step("正在构造主窗口…")
+        startup.log(summary)
+        startup.fail(
+            f"{summary}\n"
+            "常见原因：显示驱动或 QtWebEngine 初始化失败、配置文件损坏、目录不可写。\n"
+            "可点击「重试」再试一次；仍失败请把上方日志或崩溃日志文件反馈给开发者。",
+            exc,
+        )
+        sys.excepthook = sys.__excepthook__  # 主循环不会进入：恢复钩子供调试
+        app.exec()  # 让启动窗口保持可交互，用户看完日志自己关
+        return 1
+
+    startup.step("启动完成，正在打开主窗口…")
+    crashlog.clear()  # 走到这一步说明启动成功：上一份崩溃日志已过期
     window.show()
+    startup.close()
+    startup.deleteLater()
     return int(app.exec())
