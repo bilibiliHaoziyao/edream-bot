@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.7 已修复并本地提交（待推送/发布）；1.0.0.6 是线上最新版本（全量 pytest 988 绿，Release 两资产核验通过）；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
+**启动器 1.0.0.7 已发布（tag `launcher-v1.0.0.7` → eaf63dd，全量 pytest 992 绿，Release 两资产核验通过）；1.0.0.6 保留可回退；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
 
 ## 已完成补充（启动器 1.0.0.7 启动卡点定位，2026-12-19）
 
@@ -17,6 +17,7 @@
   4. 新增打点「正在解析数据目录…」「正在读取核心设置…」
 - 验证：全量 pytest 992 绿；`run_gui` 三场景离屏冒烟通过；`gui_smoke` 新增真实看门狗验证（主线程阻塞 5s → 日志必须出现 `[watchdog]` 与主线程栈，实测通过）
 - **未解决**：卡住本身尚未修复，等用户复现后提供 `%TEMP%\edream-startup.log`，按栈定位
+- 推送与发布：main（eaf63dd）已推送；tag `launcher-v1.0.0.7` 指向 eaf63dd；CI 与 Launcher Build 全绿；Release（id 488737102）含 `edream-launcher-setup-1.0.0.7.exe`（156,701,352 字节，MZ + `Inno Setup Setup Data (6.7.0)`）与 `edream-launcher-1.0.0.7-win64.zip`（184,757,416 字节，2878 条无损坏，含 exe / `_internal` / nav SVG 5 张 / BA 素材 55 项 / QtWebEngineProcess）；仓库最新 Release 是 launcher-v1.0.0.7；失败工作流残留 0
 
 ## 已完成补充（启动器 1.0.0.6 全量排查，2026-12-19）
 
