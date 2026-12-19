@@ -12,8 +12,10 @@ from launcher.core import paths
 def _reset_app_dir_cache():
     """app_dir 会缓存可写性探测结果；每个用例都从干净状态开始。"""
     paths._APP_DIR_CACHE = None
+    paths._APP_DIR_FORCED = None
     yield
     paths._APP_DIR_CACHE = None
+    paths._APP_DIR_FORCED = None
 
 
 def test_source_mode(monkeypatch):
@@ -116,6 +118,38 @@ def test_app_dir_falls_back_when_exe_dir_unwritable(monkeypatch, tmp_path):
 def test_is_writable_probes_directory(tmp_path):
     assert paths.is_writable(tmp_path / "new" / "nested") is True
     assert (tmp_path / "new" / "nested").is_dir()
+
+
+def test_is_writable_does_not_create_files(tmp_path):
+    """可写性探测不能创建文件。
+
+    1.0.0.7 的看门狗栈证明：装在 Program Files 的机器上，`NamedTemporaryFile`
+    在受保护目录里新建文件会挂住 80 秒以上不返回，启动器就此永久卡死。
+    """
+    import inspect
+
+    source = inspect.getsource(paths.is_writable) + inspect.getsource(
+        paths._windows_dir_writable
+    )
+    # 调用形式（带括号）才算：文档字符串里会提到旧实现的名字
+    assert "NamedTemporaryFile(" not in source and "mkstemp(" not in source
+    before = set(p.name for p in tmp_path.iterdir())
+    assert paths.is_writable(tmp_path) is True
+    assert set(p.name for p in tmp_path.iterdir()) == before, "探测过程不应留下任何文件"
+
+
+def test_force_fallback_dir_overrides_cached_probe(monkeypatch, tmp_path):
+    """探测超时后强制回退：即使缓存里认定 exe 目录可写，也必须用回退目录。"""
+    monkeypatch.setattr(paths, "exe_dir", lambda: tmp_path / "portable")
+    monkeypatch.setattr(paths, "fallback_dir", lambda: tmp_path / "appdata" / "EDream")
+    monkeypatch.setattr(paths, "is_writable", lambda directory: True)
+    assert paths.app_dir() == tmp_path / "portable"
+
+    forced = paths.force_fallback_dir()
+    assert forced == tmp_path / "appdata" / "EDream"
+    assert paths.app_dir() == forced  # 强制优先于缓存
+    assert paths.using_fallback() is True
+    assert paths.forced_fallback() == forced
 
 
 def test_fallback_dir_uses_localappdata(monkeypatch, tmp_path):

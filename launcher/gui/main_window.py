@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -90,6 +91,9 @@ LOG_FULL_LINES = 2000
 READY_TIMEOUT = 30.0
 READY_POLL = 0.5
 WORKER_SHUTDOWN_TIMEOUT = 15.0
+# 数据目录探测（问文件系统「exe 目录能不能写」）最多等这么久：某些机器上这个
+# 调用会长时间不返回（实测 >80 秒），主线程不能等它
+DATA_DIR_TIMEOUT = 5.0
 
 
 class _ReadyWorker(QThread):
@@ -1732,6 +1736,34 @@ def _run_gui_impl() -> int:
             startup.log("如果确认没有别的启动器实例，可以结束那个进程后重试，或重启电脑。")
             QTimer.singleShot(3000, app.quit)  # 留出读提示的时间
             return
+        QTimer.singleShot(0, step_data_dir)
+
+    def step_data_dir() -> None:
+        """数据目录探测放后台线程，最多等 DATA_DIR_TIMEOUT 秒。
+
+        这个探测要问文件系统「exe 所在目录能不能写」。实测（1.0.0.7 看门狗栈）：
+        装在 ``C:\\Program Files`` 的机器上，这个调用会长时间不返回，主线程一旦
+        同步等它就是整窗「未响应」。超时就强制回退到用户数据目录，启动继续。
+        """
+        startup.step("正在检查数据目录…")
+        finished = threading.Event()
+
+        def probe() -> None:
+            try:
+                paths.app_dir()
+            except Exception:  # noqa: BLE001 — 探测失败按「不可写」处理，走回退
+                pass
+            finally:
+                finished.set()
+
+        threading.Thread(target=probe, name="data-dir-probe", daemon=True).start()
+        deadline = time.monotonic() + DATA_DIR_TIMEOUT
+        while not finished.is_set() and time.monotonic() < deadline:
+            startup.pump()
+            time.sleep(0.05)
+        if not finished.is_set():
+            target = paths.force_fallback_dir()
+            startup.log(f"数据目录探测超过 {DATA_DIR_TIMEOUT:.0f} 秒未返回，本次改用 {target}")
         QTimer.singleShot(0, step_build)
 
     def step_build() -> None:

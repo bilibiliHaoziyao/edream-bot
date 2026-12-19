@@ -4,7 +4,15 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.7 已发布（tag `launcher-v1.0.0.7` → eaf63dd，全量 pytest 992 绿，Release 两资产核验通过）；1.0.0.6 保留可回退；launcher-v1.0.0.4 已撤包（Release 连资产 HTTP 204、远端 tag 已删、查询 Not Found）**；核心 0.5.0 不需要更新。
+**启动器 1.0.0.8 已修复并本地提交（待推送/发布）**；1.0.0.7（诊断版）已发布（tag → eaf63dd，Release id 488737102）；launcher-v1.0.0.4 已撤包；核心 0.5.0 不需要更新。
+
+## 已完成补充（启动器 1.0.0.8 修复启动永久卡死，2026-12-19）
+
+- 用户提交 1.0.0.7 的 `%TEMP%\edream-startup.log`：看门狗五次采样（4.0s / 19.1s / 34.2s / 49.3s / 64.4s / 79.5s）全部停在同一栈：
+  `main_window.__init__` → `paths.config_path` → `paths.app_dir` → `paths.is_writable` → `tempfile.NamedTemporaryFile` → `opener` → `_mkstemp_inner`（`os.open` 创建临时文件永不返回）
+- 环境：`C:\Program Files\EDream`，用户非提权；读 DLL / 读配置都正常，只有「在受保护目录新建文件」被挂住（>80s 不返回）
+- 修复：① `is_writable` 不再创建文件（Windows 用 `CreateFileW` + `GENERIC_WRITE` + `FILE_FLAG_BACKUP_SEMANTICS` 只查目录权限；其它平台 `os.access`；异常按不可写处理）② 探测移入后台线程，主线程最多等 5s（`DATA_DIR_TIMEOUT`），超时 `paths.force_fallback_dir()` 强制回退 `%LOCALAPPDATA%\EDream` 并记日志 ③ `app_dir()` 强制回退优先于缓存，新增 `forced_fallback()`
+- 验证：全量 pytest 995 绿；`is_writable` 契约（不得出现 `NamedTemporaryFile(`/`mkstemp(`、探测后目录不多文件）；强制回退优先于缓存；阶段链契约；**实测「探测卡 30 秒」→ run_gui 5.2 秒进入主窗口、返回 0、强制回退生效**；gui_smoke（含看门狗真实验证）与 run_gui 三场景冒烟通过
 
 ## 已完成补充（启动器 1.0.0.7 启动卡点定位，2026-12-19）
 

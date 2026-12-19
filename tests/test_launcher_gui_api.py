@@ -620,6 +620,24 @@ def test_data_dir_resolution_is_a_named_step():
     )
 
 
+def test_data_dir_preflight_is_async_with_timeout():
+    """数据目录探测必须在后台线程跑、主线程只等有限时间。
+
+    1.0.0.7 的栈证明 `paths.app_dir()` → `is_writable()` 在 Program Files 里
+    会长时间不返回（实测 >80 秒），主线程同步等它就是整窗「未响应」。所以：
+    后台线程探测 + 超时强制回退，界面始终可刷新。
+    """
+    src = _src("main_window.py")
+    assert "DATA_DIR_TIMEOUT" in src
+    body = src.split("def step_data_dir()", 1)[1].split("\n    def ", 1)[0]
+    assert "threading.Thread(" in body and "paths.app_dir()" in body
+    assert "finished.is_set()" in body and "startup.pump()" in body
+    assert "paths.force_fallback_dir()" in body, "超时必须强制回退，不能继续等"
+    # 阶段链：单实例锁 → 数据目录探测 → 构建主窗口
+    assert "QTimer.singleShot(0, step_data_dir)" in src
+    assert "QTimer.singleShot(0, step_build)" in body
+
+
 def test_crashlog_module_is_gui_free():
     """崩溃日志只依赖标准库与 paths，QApplication 未创建时也能写文件。"""
     from launcher.core import crashlog
