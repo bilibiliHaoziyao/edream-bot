@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-当前版本：核心 0.5.0 / 启动器 1.0.0.9（详见 [CHANGELOG](CHANGELOG.md)）
+当前版本：核心 0.5.1 / 启动器 1.0.0.9（详见 [CHANGELOG](CHANGELOG.md)）
 
 ## 功能一览
 
@@ -67,10 +67,11 @@ decision_batch_size = 16
 short_term_window = 20
 
 [reply]                            # 分段回复
-segmented = true                   # 允许模型用 send_message 把一次回复拆成多条依次发
+segmented = true                   # 框架按句末标点与换行把一次回复切成多条依次发
 segment_delay = 0.6                # 段与段之间的基础停顿（秒），按上一段字数递增
 segment_delay_max = 1.5            # 单次停顿上限（秒）；都设 0 即立即连发
 max_segments = 6                   # 单轮最多发几条，超出的并入最后一条
+segment_min_chars = 4              # 短于该字数的片段并入相邻消息，避免「？」单独成条
 
 [persona]
 name = "忆梦"
@@ -280,17 +281,18 @@ WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置�
 
 ## 分段回复
 
-忆梦不必一次把话说完：模型自己决定要不要分段。
+忆梦不必一次把话说完：切不切、切几条由框架决定，模型只负责把话说完（参考 AstrBot 的 segmented_reply）。
 
 | 机制 | 说明 |
 |---|---|
-| 工具式 | 系统给模型一个内置工具 `send_message`（`messages` 数组，一条一段）。模型调用它就表示这一轮回复已经发出，决策循环立即结束；一次能说完就正常回复，整条发 |
+| 框架切分 | 模型正常回复一段文本；开启 `segmented` 后，框架按句末标点（`。！？!?…~～`）与换行切段。半角 `.` 不参与切分，避免切碎小数 / 域名 / 文件名；含代码块（```）的回复整条不切 |
+| 防碎片 | `segment_min_chars`（默认 4）：切出来不足这么多字的片段并入相邻段，单独的「？」不会再成为一条气泡 |
 | 发送节奏 | 段与段之间按上一段字数停顿：`segment_delay`（默认 0.6s）起，随字数增长到 `segment_delay_max`（默认 1.5s）；都设 0 即立即连发 |
 | 条数上限 | `max_segments`（默认 6）：超出的内容并入最后一条，防止刷屏 |
-| 兼容 | 不支持 function calling 的 provider 看不到工具，自然退回整条回复；`segmented = false` 可整体关闭 |
+| 兼容 | `segmented = false` 可整体关闭，整条发送；插件同名工具（如自己的 `send_message`）照常作为普通工具执行 |
 | 落地范围 | QQ 两个 adapter、CLI `edream chat` 逐条发送；WebUI「对话」页按 `messages` 数组逐条显示气泡 |
 
-会话历史与长期记忆仍按整轮回复（各段用换行拼起来）记录，所以上下文不会因为分段而断裂。
+会话历史与长期记忆仍按整轮回复记录，所以上下文不会因为分段而断裂。
 
 ## 默认人格
 

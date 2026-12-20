@@ -1,10 +1,11 @@
-from edream.config import AppConfig
+from edream.config import AppConfig, ReplyConfig
 from edream.core import AgentCore, MessageEvent
 from edream.llm import MockProvider
 
 
 def make_agent() -> AgentCore:
-    return AgentCore(config=AppConfig(), llm=MockProvider())
+    # 本文件断言的是「一次决策一条消息」，分段规则见 test_reply_segments.py
+    return AgentCore(config=AppConfig(reply=ReplyConfig(segmented=False)), llm=MockProvider())
 
 
 async def test_run_once_replies_and_remembers():

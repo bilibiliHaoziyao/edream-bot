@@ -212,18 +212,21 @@ class ReplyConfig:
     """回复出站配置：分段回复与发送节奏。
 
     segmented:
-        是否给模型 send_message 工具，让它把一次回复拆成多条依次发送。
+        是否把一次回复按标点切成多条依次发送（框架切分，不依赖模型调工具）。
     segment_delay / segment_delay_max:
         段与段之间的停顿（秒）：按上一段字数从 segment_delay 线性增长到
         segment_delay_max；两者相等即为固定间隔，都为 0 即立即连发。
     max_segments:
         单轮最多发几条，超出的内容并入最后一条（防止刷屏）。
+    segment_min_chars:
+        碎片下限：切出来短于这么多字的片段并入相邻段，避免「？」这类碎片单独成条。
     """
 
     segmented: bool = True
     segment_delay: float = 0.6
     segment_delay_max: float = 1.5
     max_segments: int = 6
+    segment_min_chars: int = 4
 
     def validate(self) -> None:
         if self.segment_delay < 0:
@@ -231,6 +234,7 @@ class ReplyConfig:
         if self.segment_delay_max < self.segment_delay:
             raise ValueError("reply.segment_delay_max 不能小于 reply.segment_delay")
         _require_int(self.max_segments, "reply.max_segments", 1)
+        _require_int(self.segment_min_chars, "reply.segment_min_chars", 1)
 
 
 @dataclass

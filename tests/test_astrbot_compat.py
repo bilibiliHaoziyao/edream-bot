@@ -19,6 +19,7 @@ from edream.config import (
     AstrBotCompatConfig,
     MemoryConfig,
     PluginsConfig,
+    ReplyConfig,
 )
 from edream.core import AgentCore, MessageEvent
 from edream.llm import MockProvider
@@ -129,6 +130,8 @@ def write_astrbot_plugin(plugins_dir: Path, name: str = "hello", main: str = MAI
 
 
 def make_agent(tmp_path: Path, **overrides) -> AgentCore:
+    # 这些用例断言钩子装饰后的单条回复，分段规则见 test_reply_segments.py
+    overrides.setdefault("reply", ReplyConfig(segmented=False))
     config = AppConfig(
         memory=MemoryConfig(enabled=False, db_path=str(tmp_path / "mem.db")), **overrides
     )

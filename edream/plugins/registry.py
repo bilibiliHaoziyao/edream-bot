@@ -19,8 +19,6 @@ HOOK_EVENTS = ("message", "reply", "start", "stop", "llm_request")
 
 # 工具名会原样进入 OpenAI 兼容接口的 tools 字段，非法名字会让整包 400、所有工具一起失效
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-# 主程序内置工具名：插件抢注会让模型看到两个同名工具，内置逻辑还会吞掉插件的调用
-RESERVED_TOOL_NAMES = frozenset({"send_message"})
 
 
 class FallThrough:
@@ -185,8 +183,6 @@ class PluginRegistry:
             raise PluginError(
                 f"工具名 {name!r} 不合法：只允许字母、数字、下划线、连字符，最长 64 位"
             )
-        if key in RESERVED_TOOL_NAMES:
-            raise PluginError(f"工具名 {key} 是主程序内置工具，插件不能抢注")
         if key in self._tools:
             raise PluginError(f"工具 {key} 已被插件 {self._tools[key].plugin} 占用")
         entry = ToolEntry(

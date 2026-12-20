@@ -8,6 +8,7 @@ from edream.config import (
     ConversationConfig,
     GroupConversationConfig,
     MemoryConfig,
+    ReplyConfig,
 )
 from edream.core import AgentCore, MessageEvent
 from edream.llm import LLMProvider, MockProvider
@@ -35,6 +36,8 @@ def _make_agent(conversation=None):
     config = AppConfig(
         memory=MemoryConfig(enabled=False),
         conversation=conversation or ConversationConfig(),
+        # 本文件按「一次决策一条消息」计数，分段规则见 test_reply_segments.py
+        reply=ReplyConfig(segmented=False),
     )
     agent = AgentCore(config=config, llm=MockProvider())
     adapter = FakeAdapter(agent)

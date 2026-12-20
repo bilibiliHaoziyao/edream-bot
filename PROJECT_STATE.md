@@ -4,9 +4,18 @@
 
 ## 当前阶段
 
-**启动器 1.0.0.9（tag `launcher-v1.0.0.9`）：图标全链路统一为新图标（蓝紫对话气泡 + 三点省略号 + 右上徽标）：`launcher/assets/app.ico` 重生成多尺寸（16→256）、`app.png`（512×512）随 datas 进包，托盘 / 任务栏 / 启动窗口统一从 `app_icon()` 加载，exe / 安装程序 / 快捷方式沿用新 ico**；旧版本发布状态见下方历史记录；核心 0.5.0 不需要更新。
+**核心 0.5.1（本地全量测试已通过，待推送发布）：分段回复改由框架按句末标点与换行切条（`split_reply`），删除内置 `send_message` 终止工具，新增 `reply.segment_min_chars`（默认 4）把「？」这类碎片并入相邻消息；启动器 1.0.0.9（tag `launcher-v1.0.0.9`）已发布，本次无需更新。**
 
 > 历史：1.0.0.8 曾为唯一保留的启动器版本（tag `launcher-v1.0.0.8` → 352fa8d，全量 pytest 995 绿）；旧启动器 Release 与 tag 已删除（1.0.0 / 1.0.0.1 / 1.0.0.2 / 1.0.0.5 / 1.0.0.6 / 1.0.0.7）。
+
+## 已完成补充（核心 0.5.1 分段由框架决定，2026-12-20）
+
+- 用户诉求：Core 升 0.5.1；分段回复不应由模型决定，应由框架决定，修复截图里「？」被单独发成一条、回复支离破碎的问题，可参考 AstrBot
+- **分段改造**：`edream/core/segments.py` 重写——删除 `SEND_MESSAGE_TOOL` / `SEGMENT_DIRECTIVE` / `parse_send_message`，新增 `split_reply()`（句末标点 `。！？!?…~～` + 换行切段；半角 `.` 不切，避免切碎小数 / 域名 / 文件名；连写标点等最后一个；含代码块整条不切）与 `_merge_short()`（短片段并入相邻段，首段过短并入下一段）；`DecisionEngine` 不再注入内置工具与指令，回复后按 `max_segments` / `segment_min_chars` 切分，≥2 段才写 `Decision.segments`
+- **配置**：`ReplyConfig` 新增 `segment_min_chars`（默认 4，校验 ≥ 1），热更走 `set_reply_options(segmented, max_segments, min_chars)`；WebUI「配置 → 回复出站」新增「分段最短字数」
+- **涟漪处理**：`plugins/registry.py` 移除 `send_message` 保留名（插件同名工具照常执行）；`config/persona_default.py` 5 处提示词由「用 send_message 传数组」改为「用句末标点或换行断开，框架会切成几条依次发」
+- 测试：重写 `tests/test_reply_segments.py`（`split_reply` 标点 / 换行 / 碎片合并 / 代码块 / 条数上限 + 框架切分端到端 + 热更开关 + 配置默认值与校验）；只关心「一次决策一条消息」的旧用例在测试夹具里显式 `segmented=False`；插件同名工具用例改为「照常执行」；全量 pytest 984 passed / 1 skipped
+- 待办：提交 → 推送 main → tag `v0.5.1` → CI 发核心 Release（启动器不发新包）
 
 ## 已完成补充（启动器 1.0.0.9 图标统一，2026-12-19）
 

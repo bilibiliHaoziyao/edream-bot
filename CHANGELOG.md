@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-20
+
+核心版本（启动器 1.0.0.9 无需更新）。**分段改由框架决定**——模型不再调内置 `send_message` 工具，切不切、切几条由框架按标点算，修复「？」这类碎片被单独发成一条气泡的问题（参考 AstrBot 的 `segmented_reply`）。
+
+### Changed
+
+1. **切分搬到框架**：`edream/core/segments.py` 新增 `split_reply()`，按句末标点（`。！？!?…~～`）与换行切段。半角 `.` 不参与切分（小数 / 域名 / 文件名不会被切碎），连写标点（`？！`、`……`）等最后一个标点再切，含代码块（\`\`\`）的回复整条不切。
+2. **防碎片**：新增 `reply.segment_min_chars`（默认 4），短于该字数的片段并入相邻段（首段过短则并入下一段）——截图里单独的「？」不会再成为一条消息。
+3. **内置工具下线**：删除 `SEND_MESSAGE_TOOL` / `SEGMENT_DIRECTIVE` / `parse_send_message`，模型侧不再感知分段；插件使用同名 `send_message` 工具不再被保留名拒绝，调用照常执行。
+4. **提示词同步**：默认人格里 5 处「用 send_message 传数组」改为「用句末标点或换行断开，框架会切成几条依次发」。
+5. **配置与面板**：`ReplyConfig` 增加 `segment_min_chars`（校验 ≥ 1）；WebUI「配置 → 回复出站」新增「分段最短字数」。
+
+### Tests
+
+- 重写 `tests/test_reply_segments.py`：`split_reply` 的标点 / 换行 / 碎片合并 / 代码块 / 条数上限用例，框架切分端到端，热更开关，`segment_min_chars` 默认值与校验。
+- 只关心「一次决策一条消息」的旧用例在测试夹具里显式 `segmented=False`，分段行为统一由 `test_reply_segments.py` 覆盖；插件同名工具用例改为「照常执行」。
+- 全量 pytest：984 passed, 1 skipped。
+
 ## [launcher-v1.0.0.9] - 2026-12-19
 
 启动器独立版本（核心 0.5.0 不需要更新）。**启动器图标全链路统一为新图标**（蓝紫对话气泡 + 三点省略号 + 右上角通知徽标圆点）。

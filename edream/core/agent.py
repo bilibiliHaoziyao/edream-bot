@@ -98,6 +98,7 @@ class AgentCore(AgentDeliveryMixin):
             emotion_engine=emotion_engine,
             segmented_reply=config.reply.segmented,
             max_segments=config.reply.max_segments,
+            segment_min_chars=config.reply.segment_min_chars,
         )
         self.conversation_store = ConversationStore(config.core.short_term_window)
         self.conversation_store.bind_config(config.conversation)
@@ -173,6 +174,7 @@ class AgentCore(AgentDeliveryMixin):
             self.decision_engine.set_reply_options(
                 segmented=self._config.reply.segmented,
                 max_segments=self._config.reply.max_segments,
+                min_chars=self._config.reply.segment_min_chars,
             )
         if any(key.startswith("core.") for key in keys):
             # 工具输出上限在装配时被快照进决策引擎，热更要重新下发

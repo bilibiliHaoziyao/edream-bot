@@ -1,4 +1,4 @@
-"""分段回复：send_message 工具、条数上限、按字数停顿与逐条投递。"""
+"""分段回复：框架按标点切条、碎片合并、条数上限、按字数停顿与逐条投递。"""
 
 from __future__ import annotations
 
@@ -12,13 +12,12 @@ from edream.core.agent import AgentCore
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
 from edream.core.events import MessageEvent
 from edream.core.segments import (
-    SEND_MESSAGE_TOOL_NAME,
     clamp_segments,
-    parse_send_message,
     segment_pause,
     send_segments,
+    split_reply,
 )
-from edream.llm import ChatResult, LLMProvider, MockProvider, ToolCall
+from edream.llm import ChatResult, LLMProvider, ToolCall
 from edream.webui_api import create_webui_app
 
 SYSTEM = "你是忆梦。"
@@ -38,46 +37,85 @@ def _input(events: tuple[MessageEvent, ...] = ()) -> SessionDecisionInput:
     )
 
 
-class ScriptedProvider(LLMProvider):
-    """按脚本逐轮返回 ChatResult，并记录模型看到的工具名与工具消息。"""
+class StaticProvider(LLMProvider):
+    """固定返回一段文本，并记录模型看到的工具名。"""
 
-    name = "scripted"
+    name = "static"
 
-    def __init__(self, results: list[ChatResult], plain: str = "（不该走纯文本分支）") -> None:
-        self.results = results
-        self.plain = plain
-        self.calls = 0
+    def __init__(self, content: str) -> None:
+        self.content = content
         self.tools_seen: list[list[str]] = []
-        self.tool_messages: list[dict] = []
 
     async def chat(self, messages, **kwargs) -> str:
-        return self.plain
+        return self.content
 
     async def chat_with_tools(self, messages, tools, **kwargs) -> ChatResult:
         self.tools_seen.append([schema["function"]["name"] for schema in tools])
-        self.tool_messages = [m for m in messages if m.get("role") == "tool"]
+        return ChatResult(content=self.content)
+
+
+class ScriptedProvider(LLMProvider):
+    """按脚本逐轮返回 ChatResult，并记录模型看到的工具名。"""
+
+    name = "scripted"
+
+    def __init__(self, results: list[ChatResult]) -> None:
+        self.results = results
+        self.calls = 0
+        self.tools_seen: list[list[str]] = []
+
+    async def chat(self, messages, **kwargs) -> str:
+        return ""
+
+    async def chat_with_tools(self, messages, tools, **kwargs) -> ChatResult:
+        self.tools_seen.append([schema["function"]["name"] for schema in tools])
         result = self.results[min(self.calls, len(self.results) - 1)]
         self.calls += 1
         return result
 
 
-def _send(messages: object) -> ChatResult:
-    return ChatResult(
-        content="",
-        tool_calls=(ToolCall(id="s1", name=SEND_MESSAGE_TOOL_NAME, arguments={"messages": messages}),),
-    )
-
-
 # ---------------- 纯函数 ----------------
 
 
-def test_parse_send_message_accepts_list_and_json_string():
-    assert parse_send_message({"messages": ["a", "b"]}) == ["a", "b"]
-    assert parse_send_message({"messages": '["a", "b"]'}) == ["a", "b"]
-    assert parse_send_message({"messages": "一句话"}) == ["一句话"]
-    assert parse_send_message({"messages": [1, None, "x"]}) == ["x"]
-    assert parse_send_message({}) == []
-    assert parse_send_message({"messages": 3}) == []
+def test_split_reply_splits_on_sentence_ends_and_newlines():
+    assert split_reply("今天去哪了？我在家做饭。") == ("今天去哪了？", "我在家做饭。")
+    assert split_reply("先说这个\n再说那个") == ("先说这个", "再说那个")
+
+
+def test_split_reply_merges_fragments_below_min_chars():
+    # 截图里的问题：单独的「？」不该成为一条
+    assert split_reply("行吧。\n？") == ("行吧。？",)
+    assert split_reply("行吧。\n？", min_chars=1) == ("行吧。", "？")
+    # 首段过短则并入下一段，没有前一段可并
+    assert split_reply("嗯。\n今天玩得挺开心。") == ("嗯。今天玩得挺开心。",)
+
+
+def test_split_reply_keeps_consecutive_punctuation_together():
+    assert split_reply("真的假的？！我才不信呢。") == ("真的假的？！", "我才不信呢。")
+
+
+def test_split_reply_does_not_split_decimals_or_domains():
+    # 半角 "." 不参与切分，否则会切碎小数、域名、文件名
+    assert split_reply("我升到 1.5 了") == ("我升到 1.5 了",)
+    assert split_reply("github.com/bilibiliHaoziyao 这个") == ("github.com/bilibiliHaoziyao 这个",)
+
+
+def test_split_reply_keeps_code_block_intact():
+    text = "跑这个就行。\n```\nprint('hi')\n```"
+    assert split_reply(text) == (text,)
+
+
+def test_split_reply_clamps_to_max_segments():
+    text = "第一句话在这。第二句话在这。第三句话在这。第四句话在这。"
+    assert split_reply(text, max_segments=2) == (
+        "第一句话在这。",
+        "第二句话在这。\n第三句话在这。\n第四句话在这。",
+    )
+
+
+def test_split_reply_returns_empty_for_blank():
+    assert split_reply("") == ()
+    assert split_reply("   ") == ()
 
 
 def test_clamp_segments_drops_blank_and_merges_overflow():
@@ -128,27 +166,52 @@ async def test_send_segments_stops_on_first_failure():
 # ---------------- 决策引擎 ----------------
 
 
-async def test_plain_text_reply_stays_single_message():
-    engine = DecisionEngine(llm=MockProvider(), system_prompt=SYSTEM, segmented_reply=True)
+async def test_framework_splits_multi_sentence_reply():
+    provider = StaticProvider("在的，刚吃完饭。现在在打游戏。")
+    engine = DecisionEngine(llm=provider, system_prompt=SYSTEM, segmented_reply=True)
     decision = await engine.decide_batch(_input())
     assert decision.action == "reply"
+    assert decision.segments == ("在的，刚吃完饭。", "现在在打游戏。")
+    assert decision.messages() == ("在的，刚吃完饭。", "现在在打游戏。")
+    # 历史与记忆仍按整轮回复记一条
+    assert decision.reply == "在的，刚吃完饭。现在在打游戏。"
+
+
+async def test_single_sentence_keeps_segments_empty():
+    engine = DecisionEngine(
+        llm=StaticProvider("在的。"), system_prompt=SYSTEM, segmented_reply=True
+    )
+    decision = await engine.decide_batch(_input())
+    assert decision.segments == ()
+    assert decision.messages() == ("在的。",)
+
+
+async def test_segmented_disabled_keeps_whole_reply():
+    provider = StaticProvider("在的，刚吃完饭。现在在打游戏。")
+    engine = DecisionEngine(llm=provider, system_prompt=SYSTEM, segmented_reply=False)
+    decision = await engine.decide_batch(_input())
     assert decision.segments == ()
     assert decision.messages() == (decision.reply,)
 
 
-async def test_send_message_tool_becomes_segments():
-    provider = ScriptedProvider([_send(["在", "刚吃完饭"])])
-    engine = DecisionEngine(llm=provider, system_prompt=SYSTEM, segmented_reply=True)
+async def test_max_segments_and_min_chars_come_from_options():
+    provider = StaticProvider("嗯。第一句完整的话。第二句完整的话。第三句完整的话。")
+    engine = DecisionEngine(
+        llm=provider,
+        system_prompt=SYSTEM,
+        segmented_reply=True,
+        max_segments=2,
+        segment_min_chars=1,
+    )
     decision = await engine.decide_batch(_input())
-    assert decision.action == "reply"
-    assert decision.segments == ("在", "刚吃完饭")
-    assert decision.messages() == ("在", "刚吃完饭")
-    assert decision.reply == "在\n刚吃完饭"  # 历史与记忆按整轮回复记
-    assert provider.calls == 1  # 终止工具：不回喂、不再调模型
-    assert provider.tools_seen[0] == [SEND_MESSAGE_TOOL_NAME]
+    assert decision.segments == (
+        "嗯。",
+        "第一句完整的话。\n第二句完整的话。\n第三句完整的话。",
+    )  # 溢出条数并入最后一条
 
 
-async def test_send_message_is_terminal_even_with_other_tool_calls():
+async def test_tools_still_run_without_builtin_send_message():
+    """内置分段工具已删除：模型只能用插件工具，回复切分由框架负责。"""
     ran: list[str] = []
 
     async def runner(call: ToolCall, anchor: MessageEvent) -> str:
@@ -157,13 +220,8 @@ async def test_send_message_is_terminal_even_with_other_tool_calls():
 
     provider = ScriptedProvider(
         [
-            ChatResult(
-                content="",
-                tool_calls=(
-                    ToolCall(id="e1", name="echo", arguments={}),
-                    ToolCall(id="s1", name=SEND_MESSAGE_TOOL_NAME, arguments={"messages": ["好了"]}),
-                ),
-            )
+            ChatResult(content="", tool_calls=(ToolCall(id="c1", name="echo", arguments={}),)),
+            ChatResult(content="好了，用完了。"),
         ]
     )
     engine = DecisionEngine(
@@ -174,53 +232,10 @@ async def test_send_message_is_terminal_even_with_other_tool_calls():
         segmented_reply=True,
     )
     decision = await engine.decide_batch(_input())
-    assert decision.segments == ("好了",)
-    assert ran == []  # 同轮的其它工具不再执行
-    assert provider.tools_seen[0] == ["echo", SEND_MESSAGE_TOOL_NAME]  # 内置工具排在外部工具之后
-
-
-async def test_invalid_send_message_feeds_error_then_retries():
-    provider = ScriptedProvider([_send([]), _send(["行"])])
-    engine = DecisionEngine(llm=provider, system_prompt=SYSTEM, segmented_reply=True)
-    decision = await engine.decide_batch(_input())
-    assert decision.segments == ("行",)
-    assert provider.calls == 2
-    assert "messages 不能为空" in provider.tool_messages[-1]["content"]
-
-
-async def test_segments_clamped_to_max():
-    provider = ScriptedProvider([_send([f"第{i}条" for i in range(1, 6)])])
-    engine = DecisionEngine(
-        llm=provider, system_prompt=SYSTEM, segmented_reply=True, max_segments=3
-    )
-    decision = await engine.decide_batch(_input())
-    assert decision.segments == ("第1条", "第2条", "第3条\n第4条\n第5条")
-
-
-async def test_segmented_disabled_hides_tool_and_ignores_call():
-    provider = ScriptedProvider([_send(["在"])], plain="正常回复")
-    engine = DecisionEngine(llm=provider, system_prompt=SYSTEM, segmented_reply=False)
-    decision = await engine.decide_batch(_input())
+    assert ran == ["echo"]
+    assert provider.tools_seen == [["echo"], ["echo"]]  # 模型看不到内置分段工具
+    assert decision.reply == "好了，用完了。"
     assert decision.segments == ()
-    assert decision.reply == "正常回复"
-    assert provider.tools_seen == []  # 没有外部工具就不进工具分支，send_message 也不会暴露给模型
-
-
-async def test_segment_directive_only_when_enabled():
-    captured: dict = {}
-
-    class Recorder(MockProvider):
-        async def chat(self, messages, **kwargs):
-            captured["system"] = messages[0]["content"]
-            return await super().chat(messages, **kwargs)
-
-    on = DecisionEngine(llm=Recorder(), system_prompt=SYSTEM, segmented_reply=True)
-    await on.decide_batch(_input())
-    assert "send_message" in captured["system"]
-
-    off = DecisionEngine(llm=Recorder(), system_prompt=SYSTEM, segmented_reply=False)
-    await off.decide_batch(_input())
-    assert "send_message" not in captured["system"]
 
 
 def test_decision_messages_falls_back_to_reply():
@@ -251,44 +266,55 @@ def _capture(agent: AgentCore) -> list[str]:
 
 
 async def test_agent_sends_each_segment():
-    agent = _agent(ScriptedProvider([_send(["在", "刚吃完饭"])]), segment_delay=0.0, segment_delay_max=0.0)
+    agent = _agent(
+        StaticProvider("在的，刚吃完饭。现在在打游戏。"),
+        segment_delay=0.0,
+        segment_delay_max=0.0,
+    )
     captured = _capture(agent)
     agent.submit(_event())
     decision = await agent.run_once()
     assert decision is not None and decision.action == "reply"
-    assert captured == ["在", "刚吃完饭"]
+    assert captured == ["在的，刚吃完饭。", "现在在打游戏。"]
     # 会话历史按整轮回复记一条
-    assert agent.history_for("private:u1")[-1]["content"] == "在\n刚吃完饭"
+    assert agent.history_for("private:u1")[-1]["content"] == "在的，刚吃完饭。现在在打游戏。"
 
 
-async def test_agent_single_reply_not_segmented():
-    agent = _agent(MockProvider())
+async def test_agent_single_sentence_not_segmented():
+    agent = _agent(StaticProvider("在的。"), segment_delay=0.0, segment_delay_max=0.0)
     captured = _capture(agent)
     agent.submit(_event())
     await agent.run_once()
-    assert len(captured) == 1
+    assert captured == ["在的。"]
 
 
-async def test_reply_config_hot_reload_switches_tool():
-    provider = ScriptedProvider([_send(["在"])], plain="正常回复")
-    agent = _agent(provider, segmented=True)
-    _capture(agent)
+async def test_reply_config_hot_reload_disables_segmentation():
+    agent = _agent(
+        StaticProvider("在的，刚吃完饭。现在在打游戏。"),
+        segment_delay=0.0,
+        segment_delay_max=0.0,
+    )
+    captured = _capture(agent)
     agent._config.reply.segmented = False
     agent.sync_runtime_config(["reply.segmented"])
     agent.submit(_event())
-    decision = await agent.run_once()
-    assert decision is not None and decision.reply == "正常回复"
-    assert provider.tools_seen == []
+    await agent.run_once()
+    assert captured == ["在的，刚吃完饭。现在在打游戏。"]
 
 
 async def test_webui_chat_returns_messages(tmp_path: Path):
-    agent = _agent(ScriptedProvider([_send(["在", "啥事"])]), segment_delay=0.0, segment_delay_max=0.0)
+    agent = _agent(
+        StaticProvider("在的，刚吃完饭。现在在打游戏。"),
+        segment_delay=0.0,
+        segment_delay_max=0.0,
+    )
     app = create_webui_app(agent, agent._config, config_path=tmp_path / "edream.toml")
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:6185") as client:
         body = (await client.post("/api/chat", json={"user_id": "u1", "message": "在吗"})).json()
-    assert body["messages"] == ["在", "啥事"]
-    assert body["reply"] == "在\n啥事"
+    assert body["messages"] == ["在的，刚吃完饭。", "现在在打游戏。"]
+    # reply 字段是面板回显，按已投递的消息拼起来
+    assert body["reply"] == "在的，刚吃完饭。\n现在在打游戏。"
 
 
 # ---------------- 配置 ----------------
@@ -296,9 +322,13 @@ async def test_webui_chat_returns_messages(tmp_path: Path):
 
 def test_reply_config_defaults_and_validation():
     reply = ReplyConfig()
-    assert (reply.segmented, reply.segment_delay, reply.segment_delay_max, reply.max_segments) == (
-        True, 0.6, 1.5, 6
-    )
+    assert (
+        reply.segmented,
+        reply.segment_delay,
+        reply.segment_delay_max,
+        reply.max_segments,
+        reply.segment_min_chars,
+    ) == (True, 0.6, 1.5, 6, 4)
     reply.validate()
     with pytest.raises(ValueError):
         ReplyConfig(segment_delay=-0.1).validate()
@@ -306,6 +336,8 @@ def test_reply_config_defaults_and_validation():
         ReplyConfig(segment_delay=2.0, segment_delay_max=1.0).validate()
     with pytest.raises(ValueError):
         ReplyConfig(max_segments=0).validate()
+    with pytest.raises(ValueError):
+        ReplyConfig(segment_min_chars=0).validate()
 
 
 def test_reply_section_roundtrips_from_dict():
@@ -313,3 +345,4 @@ def test_reply_section_roundtrips_from_dict():
     assert cfg.reply.segmented is False
     assert cfg.reply.max_segments == 3
     assert cfg.reply.segment_delay == 0.6
+    assert cfg.reply.segment_min_chars == 4

@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from edream.config import AppConfig, FeedConfig, MemoryConfig
+from edream.config import AppConfig, FeedConfig, MemoryConfig, ReplyConfig
 from edream.core import AgentCore
 from edream.llm import MockProvider
 from edream.memory import UserProfileStore
@@ -15,6 +15,8 @@ from edream.webui_api import create_webui_app
 def make_agent(tmp_path) -> AgentCore:
     config = AppConfig(
         memory=MemoryConfig(enabled=True, db_path=str(tmp_path / "mem.db")),
+        # 本文件断言「未分段时 messages 就是一条」，分段规则见 test_reply_segments.py
+        reply=ReplyConfig(segmented=False),
     )
     profiles = UserProfileStore(tmp_path / "mem.db")
     return AgentCore(config=config, llm=MockProvider(), profiles=profiles)

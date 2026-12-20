@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget
-from edream.config import AppConfig, ConversationConfig, MemoryConfig, WakeConfig
+from edream.config import AppConfig, ConversationConfig, MemoryConfig, ReplyConfig, WakeConfig
 from edream.core import AgentCore, MessageEvent
 from edream.core.wake import evaluate, is_command, leading_wake_word, strip_wake_word
 from edream.llm import LLMProvider, MockProvider
@@ -47,6 +47,8 @@ def _make_agent(wake: WakeConfig | None = None, *, llm: LLMProvider | None = Non
         memory=MemoryConfig(enabled=False),
         conversation=ConversationConfig(),
         wake=wake or WakeConfig(),
+        # 本文件按「一次决策一条消息」计数，分段规则见 test_reply_segments.py
+        reply=ReplyConfig(segmented=False),
     )
     agent = AgentCore(config=config, llm=llm or MockProvider())
     adapter = FakeAdapter(agent)

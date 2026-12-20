@@ -491,8 +491,6 @@ def test_tool_name_must_match_openai_constraints():
     for bad in ("我的工具", "a" * 80, "foo.bar", "tool/../x", "", "a b"):
         with pytest.raises(PluginError):
             registry.add_tool("p", bad, handler, description="d")
-    with pytest.raises(PluginError, match="内置工具"):
-        registry.add_tool("p", "send_message", handler, description="d")
     assert registry.add_tool("p", "ok_name-1", handler, description="d").name == "ok_name-1"
 
 

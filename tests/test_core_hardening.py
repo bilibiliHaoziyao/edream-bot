@@ -9,7 +9,7 @@
 - tier_spec 对 stranger 档抛 KeyError → /api/relations 500；
 - 会话窗口热更对已有会话不生效；
 - 昵称/正文里的换行可以伪造身份行注入 prompt；
-- 插件抢注 send_message → 内置分段逻辑吞掉插件调用。
+- 插件抢注 send_message → 内置分段逻辑吞掉插件调用（0.5.1 起分段改由框架切分，内置工具已删除）。
 """
 
 from __future__ import annotations
@@ -17,7 +17,13 @@ from __future__ import annotations
 import asyncio
 import time
 
-from edream.config import AppConfig, ConversationConfig, MemoryConfig, RelationConfig
+from edream.config import (
+    AppConfig,
+    ConversationConfig,
+    MemoryConfig,
+    RelationConfig,
+    ReplyConfig,
+)
 from edream.core import AgentCore, MessageEvent
 from edream.core.conversation import ConversationStore
 from edream.core.decision import DecisionEngine, SessionDecisionInput
@@ -29,6 +35,8 @@ from edream.memory.store import MemoryHit
 
 
 def make_agent(tmp_path, **overrides) -> AgentCore:
+    # 这些用例按「一次决策一条消息」计数，分段规则见 test_reply_segments.py
+    overrides.setdefault("reply", ReplyConfig(segmented=False))
     config = AppConfig(
         memory=MemoryConfig(enabled=False, db_path=str(tmp_path / "mem.db")), **overrides
     )
@@ -281,11 +289,11 @@ def test_attention_queue_counts_drops():
     assert len(queue) == 2
 
 
-# ---------- 内置工具名保护 ----------
+# ---------- 插件工具与框架分段 ----------
 
 
-async def test_external_send_message_tool_is_not_treated_as_segments():
-    """插件抢注 send_message 时，模型会看到两个同名工具，内置逻辑会把插件调用吞掉。"""
+async def test_plugin_send_message_tool_runs_as_ordinary_tool():
+    """内置分段工具已删除：同名插件工具就是普通工具，调用会被执行，分段仍由框架做。"""
 
     class ToolProvider(LLMProvider):
         name = "tools"
@@ -299,7 +307,7 @@ async def test_external_send_message_tool_is_not_treated_as_segments():
         async def chat_with_tools(self, messages, tools, **kwargs):
             self.rounds += 1
             names = [t["function"]["name"] for t in tools]
-            assert names.count("send_message") == 1
+            assert names == ["send_message"]  # 只剩插件自己这一个
             if self.rounds == 1:
                 return ChatResult(
                     tool_calls=(ToolCall(id="c1", name="send_message", arguments={"messages": ["插件想发的内容"]}),)
@@ -333,3 +341,4 @@ async def test_external_send_message_tool_is_not_treated_as_segments():
     )
     assert ran == ["send_message"]  # 插件工具真的被执行了
     assert decision.reply == "最终回复"
+    assert decision.segments == ()  # 切段只看框架规则，不看工具返回值

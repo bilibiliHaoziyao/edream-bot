@@ -255,7 +255,7 @@
     "reply.segmented": {
       "label": "启用分段回复",
       "type": "bool",
-      "hint": "开启后模型可以用 send_message 把一次回复拆成多条依次发送"
+      "hint": "开启后框架按句末标点与换行把一次回复切成多条依次发送（不依赖模型调工具）"
     },
     "reply.segment_delay": {
       "label": "分段基础停顿",
@@ -277,6 +277,13 @@
       "min": 1,
       "max": 20,
       "hint": "超出部分并入最后一条，防止刷屏"
+    },
+    "reply.segment_min_chars": {
+      "label": "分段最短字数",
+      "type": "int",
+      "min": 1,
+      "max": 200,
+      "hint": "短于该字数的片段并入相邻消息，避免「？」这类碎片单独发出"
     },
 
     "feed.interval_minutes": { "label": "自动投喂间隔", "type": "int", "min": 0, "hint": "单位：分钟，≤ 0 表示关闭自动投喂" },
