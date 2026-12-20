@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**核心 0.5.1（本地全量测试已通过，待推送发布）：分段回复改由框架按句末标点与换行切条（`split_reply`），删除内置 `send_message` 终止工具，新增 `reply.segment_min_chars`（默认 4）把「？」这类碎片并入相邻消息；启动器 1.0.0.9（tag `launcher-v1.0.0.9`）已发布，本次无需更新。**
+**核心 0.5.1（已发布，tag `v0.5.1` → c58ec52，Release id 489613238）：分段回复改由框架按句末标点与换行切条（`split_reply`），删除内置 `send_message` 终止工具，新增 `reply.segment_min_chars`（默认 4）把「？」这类碎片并入相邻消息；启动器 1.0.0.9（tag `launcher-v1.0.0.9`）已发布，本次无需更新，`MIN_LAUNCHER_VERSION` 仍为 `1.0.0`。**
 
 > 历史：1.0.0.8 曾为唯一保留的启动器版本（tag `launcher-v1.0.0.8` → 352fa8d，全量 pytest 995 绿）；旧启动器 Release 与 tag 已删除（1.0.0 / 1.0.0.1 / 1.0.0.2 / 1.0.0.5 / 1.0.0.6 / 1.0.0.7）。
 
@@ -15,7 +15,8 @@
 - **配置**：`ReplyConfig` 新增 `segment_min_chars`（默认 4，校验 ≥ 1），热更走 `set_reply_options(segmented, max_segments, min_chars)`；WebUI「配置 → 回复出站」新增「分段最短字数」
 - **涟漪处理**：`plugins/registry.py` 移除 `send_message` 保留名（插件同名工具照常执行）；`config/persona_default.py` 5 处提示词由「用 send_message 传数组」改为「用句末标点或换行断开，框架会切成几条依次发」
 - 测试：重写 `tests/test_reply_segments.py`（`split_reply` 标点 / 换行 / 碎片合并 / 代码块 / 条数上限 + 框架切分端到端 + 热更开关 + 配置默认值与校验）；只关心「一次决策一条消息」的旧用例在测试夹具里显式 `segmented=False`；插件同名工具用例改为「照常执行」；全量 pytest 984 passed / 1 skipped
-- 待办：提交 → 推送 main → tag `v0.5.1` → CI 发核心 Release（启动器不发新包）
+- 发布核验：CI（tag v0.5.1）与 Launcher Build（构建核心包）均成功；Release 资产 = wheel + sdist + `edream-core-win64.zip` + `.sha256`；zip `unzip -t` 无损坏（1042 文件）、sha256 与清单一致（`5ace419e…f4786`）、包内 `core.json` 为 0.5.1 / launcher_version 1.0.0；wheel METADATA 0.5.1 且含 `split_reply`、不含 `SEND_MESSAGE_TOOL`；失败工作流残留 0
+- 待办：无（main 已推、`v0.5.1` 已打 tag、CI 已发核心 Release）
 
 ## 已完成补充（启动器 1.0.0.9 图标统一，2026-12-19）
 
