@@ -14,6 +14,12 @@ python3.11 -m venv .venv
 - Python 3.11+，全异步架构（asyncio）。
 - 离线可用：默认 `mock` provider 与本地哈希嵌入器，无需任何 API Key 即可跑通全部测试。
 
+## 分支协作流程
+
+- `main`：稳定发布分支，开启分支保护，**禁止直接推送**；所有改动必须通过 Pull Request 合并进入。
+- `develop`：日常开发与测试分支。功能、修复、文档改动先提交到 `develop`（或从 `develop` 拉出功能分支再合并回来），推送后 CI 会自动运行测试。
+- 发布流程：确认 `develop` 测试通过后，由 `develop` 向 `main` 提交 Pull Request；合并后在 `main` 上打版本标签（核心 `v*`、启动器 `launcher-v*`），由标签触发构建与 Release。
+
 ## 提交前检查
 
 1. **测试全绿**：`pytest -q`，不许 skip、不许删除既有测试来迁就新实现。
