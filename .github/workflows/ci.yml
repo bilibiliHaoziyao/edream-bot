@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # main 为发布分支，develop 为日常开发分支，两者推送都跑测试
+    branches: [main, develop]
     # 核心 tag v* 与启动器 tag launcher-v* 都要跑测试；只有核心 tag 会发 Release（见 release 任务）
     tags: ["v*", "launcher-v*"]
   pull_request:
@@ -25,7 +26,8 @@ jobs:
   # 本次成功后自动删除全仓历史失败的 workflow run
   cleanup-failed-runs:
     needs: [test]
-    if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # main / develop 推送成功都清理，避免开发分支的失败记录堆积
+    if: success() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       actions: write
