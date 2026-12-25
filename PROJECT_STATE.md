@@ -4,9 +4,26 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段四（提示词与身份人设）已完成，待推送**：分支 `feat/phase-4-persona-prompt`；阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
+**0.6.0 适配路线图 · 阶段五（长期记忆管理）已完成，待推送**：分支 `feat/phase-5-memory`；阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
 
-## 已完成补充（0.6.0 路线图 · 阶段四：提示词与身份人设，2026-12-25）
+## 已完成补充（0.6.0 路线图 · 阶段五：长期记忆管理，2026-12-25）
+
+- 分支 `feat/phase-5-memory`（基于 develop 6d88d0b）
+- **记忆库增删改查**（`edream/memory/store.py`）：
+  - `MemoryHit` 新增 `id`；`_hits_from_rows` 兼容 6 列 `(id, text, metadata, vector, created_at, user_id)` 与旧 5 列元组；`search` / `search_global` / `recent` 全部带 id
+  - 新增 `list(limit, offset, user_id)`、`get(id)`、`update(id, text)`（重嵌入 + 维度校验）、`delete(id)`、`search_admin(query, top_k)`（全库向量搜索）
+  - 新增 `memory_meta` 表存 `version`：`version()` / `_bump_version()`，`add` / `update` / `delete` / 反思要点变更都会 +1
+  - 新增 `memory_insights` 表（反思要点，去重 + 上限 100 条）：`add_insight`（已有/空白返回 False，不触发版本变化）、`list_insights`、`delete_insight`
+- **反思要点常驻注入 + 版本号重注入**（`edream/core/agent.py`）：`_insights_directive()` 放在 `_prompt_directives` 末尾，按记忆库版本号缓存（版本一致不读表）；版本变化时重新读取要点并注入「记忆库版本 vN」段；无要点不注入；任何写入引起版本变化都会触发下一轮重注入
+- **反思任务**（`edream/memory/reflect.py`）：`reflect()` 把 `insights` 写入 `memory_insights`（重复结论忽略）；`ReflectionTask` 新增 `interval` / `recent_count` 属性、`configure(interval=, recent_count=)` 热更（周期变化通过 `asyncio.Event` 立即按新间隔重新计时，不立即多跑一轮）、`running` / `cancel()`；`run_loop` 改为可唤醒的周期等待
+- **反思周期热更**（`edream/config/hot_reload.py` + `config_schema.json`）：`memory.reflect_interval_hours` / `memory.reflect_recent_count` 移出需重启字段；`AgentCore._sync_reflection()` 与 `reflect_now()`：热更即时改周期 / 条数（关闭则取消循环，开启则重建 / 恢复循环）；`sync_runtime_config` 检测到字段变化调用
+- **WebUI API**（`edream/webui_api.py`）：`GET /api/memories`（`limit/offset/user_id/q/search`，返回 items/total/version/insights）、`POST /api/memories`（新增，校验 user_id / 文本 / 会话类型）、`PUT /api/memories/{id}`（编辑重嵌入）、`DELETE /api/memories/{id}`、`POST /api/memories/reflect`（立即反思：返回 insights / profile_updates / persona_prompt / version）、`DELETE /api/memories/insights`（删除要点）；带 `{id}` 的路由注册在静态路径之后，避免 `memories/reflect` 等被当成 id
+- **WebUI「设置 → 长期记忆」页签**（`edream/webui/app.js` + `style.css`）：列表（分页 / user_id 过滤）、关键词与向量搜索、新增 / 编辑记忆弹窗（复用 `openConfigModal` + `bindFormGuard`）、删除确认、立即反思按钮、反思要点列表与删除；记忆库版本徽标；配置页「反思间隔」不再标「需重启」
+- **测试**：新增 `tests/test_phase5_memory.py`（13 项：CRUD + 版本 + 重嵌入、校验、列表 / 搜索 / 分页、要点去重、要点注入与版本重注入、缓存不读表、反思写要点去重、立即反思 API、反思字段热更、周期热更 / 关闭 / 恢复、循环按新间隔、API 全流程、分页校验）；全量 **1070 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：长期记忆页列出记忆 → 新增 → 编辑重嵌入 → 关键词 / 向量搜索 → 立即反思出现要点 → 删除记忆 → 配置页反思间隔无「需重启」；控制台与网络零错误（脚本 `/workspace/.scratch/phase5_verify.py`，截图 `/workspace/.scratch/phase5-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`；阶段六～八继续
+
+## 上一阶段（阶段四，已合并 develop 6d88d0b）
 
 - 分支 `feat/phase-4-persona-prompt`（基于 develop 299dd27）
 - **配置字段**（`edream/config/loader.py`）：`PersonaConfig` 新增 `private_prompt` / `group_prompt`（私聊 / 群聊专属人设补充，留空不追加）、`show_time`（默认 true）、`timezone`（时区名，留空用本地）；新增 `validate()`（name 非空、timezone 用 `zoneinfo` 校验）；`AppConfig.validate` 调用 `self.persona.validate()`；`config_schema.json` 登记四个新字段（schema 一致性测试通过）

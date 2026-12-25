@@ -387,6 +387,24 @@ class PersonaTuneIn(BaseModel):
     expected: str = ""
 
 
+class MemoryIn(BaseModel):
+    """新增一条长期记忆。"""
+
+    text: str
+    user_id: str
+    sender_name: str = ""
+    chat_type: str = "private"
+    group_id: str = ""
+
+
+class MemoryUpdateIn(BaseModel):
+    text: str
+
+
+class InsightDeleteIn(BaseModel):
+    text: str
+
+
 class AdminsIn(BaseModel):
     """管理员名单入参：每项一个用户 id（OneBot 填 QQ 号，官方机器人填 openid）。"""
 
@@ -1255,6 +1273,138 @@ def create_webui_app(
             "window": store.window_for(key),
             "short_term": [{"role": m["role"], "content": m["content"]} for m in history],
         }
+
+    # ---------- 长期记忆管理（阶段五） ----------
+
+    def _memory_item(hit: Any) -> dict[str, Any]:
+        metadata = hit.metadata or {}
+        return {
+            "id": hit.id,
+            "text": hit.text,
+            "user_id": hit.user_id,
+            "sender_name": hit.sender_name or str(metadata.get("sender_name", "")),
+            "chat_type": str(metadata.get("chat_type", "private")),
+            "group_id": str(metadata.get("group_id", "")),
+            "type": str(metadata.get("type", "")),
+            "ts": hit.created_at,
+            "score": round(float(hit.score), 4),
+        }
+
+    def _require_memory() -> Any:
+        if not config.memory.enabled or agent.memory is None:
+            raise HTTPException(status_code=400, detail="长期记忆未启用")
+        return agent.memory
+
+    @app.get("/api/memories", dependencies=[Depends(auth)])
+    async def memories_list(
+        limit: int = 50,
+        offset: int = 0,
+        user_id: str = "",
+        q: str = "",
+        search: bool = False,
+    ) -> dict[str, Any]:
+        """列出 / 搜索长期记忆：q 非空走向量搜索（全库），否则按时间倒序列表。"""
+        if not 1 <= limit <= 200 or offset < 0:
+            raise HTTPException(status_code=400, detail="limit 或 offset 越界")
+        memory = agent.memory
+        if memory is None:
+            return {"items": [], "total": 0, "version": 0, "insights": []}
+        query = q.strip()
+        if query:
+            if search:
+                hits = await memory.search_admin(query, top_k=limit)
+            else:
+                hits = [
+                    hit
+                    for hit in memory.list(limit=200, offset=0, user_id=user_id or None)
+                    if query in hit.text
+                ][:limit]
+        else:
+            hits = memory.list(limit=limit, offset=offset, user_id=user_id or None)
+        return {
+            "items": [_memory_item(hit) for hit in hits],
+            "total": memory.count(user_id or None),
+            "version": memory.version(),
+            "insights": memory.list_insights(),
+        }
+
+    @app.post("/api/memories", dependencies=[Depends(auth)])
+    async def memories_add(body: MemoryIn) -> dict[str, Any]:
+        """手动新增一条记忆（写库 + 嵌入 + 版本号 +1）。"""
+        memory = _require_memory()
+        text = body.text.strip()
+        user_id = body.user_id.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="记忆文本不能为空")
+        if not user_id:
+            raise HTTPException(status_code=400, detail="user_id 不能为空")
+        if len(text) > _MAX_CHAT_CHARS * 2:
+            raise HTTPException(status_code=400, detail="记忆文本过长")
+        chat_type = body.chat_type if body.chat_type in ("private", "group") else "private"
+        group_id = body.group_id.strip() if chat_type == "group" else ""
+        metadata = {
+            "user_id": user_id,
+            "sender_name": body.sender_name.strip(),
+            "chat_type": chat_type,
+            "group_id": group_id,
+            "type": "user_message",
+        }
+        from edream.memory.store import MemoryDimensionError
+
+        try:
+            memory_id = await memory.add(text, user_id=user_id, metadata=metadata)
+        except (ValueError, MemoryDimensionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        hit = memory.get(memory_id)
+        return {"item": _memory_item(hit) if hit else None, "version": memory.version()}
+
+    @app.post("/api/memories/reflect", dependencies=[Depends(auth)])
+    async def memories_reflect() -> dict[str, Any]:
+        """立即执行一次反思（蒸馏画像 / 人格建议 / 沉淀要点）。"""
+        try:
+            result = await agent.reflect_now()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {
+            "insights": list(result.insights),
+            "profile_updates": result.profile_updates,
+            "persona_prompt": result.persona_prompt,
+            "version": agent.memory.version() if agent.memory is not None else 0,
+        }
+
+    @app.delete("/api/memories/insights", dependencies=[Depends(auth)])
+    async def insights_delete(body: InsightDeleteIn) -> dict[str, Any]:
+        memory = _require_memory()
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="要点文本不能为空")
+        removed = memory.delete_insight(text)
+        return {"deleted": removed, "version": memory.version()}
+
+    @app.put("/api/memories/{memory_id}", dependencies=[Depends(auth)])
+    async def memories_update(memory_id: int, body: MemoryUpdateIn) -> dict[str, Any]:
+        """编辑记忆正文并重新嵌入。"""
+        memory = _require_memory()
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="记忆文本不能为空")
+        from edream.memory.store import MemoryDimensionError
+
+        try:
+            hit = await memory.update(memory_id, text)
+        except (ValueError, MemoryDimensionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if hit is None:
+            raise HTTPException(status_code=404, detail="记忆不存在")
+        return {"item": _memory_item(hit), "version": memory.version()}
+
+    @app.delete("/api/memories/{memory_id}", dependencies=[Depends(auth)])
+    async def memories_delete(memory_id: int) -> dict[str, Any]:
+        memory = _require_memory()
+        removed = memory.delete(memory_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="记忆不存在")
+        return {"deleted": True, "version": memory.version()}
 
     @app.get("/api/relations", dependencies=[Depends(auth)])
     async def relations(limit: int = 20) -> dict[str, Any]:
