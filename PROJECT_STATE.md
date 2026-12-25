@@ -4,9 +4,21 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段七（插件与消息）已完成，待推送**：分支 `feat/phase-7-plugins-messages`；阶段六（PR #7 aa3893c）、阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
+**0.6.0 适配路线图 · 阶段八（全局 Fluent）已完成，待推送**：分支 `feat/phase-8-fluent`；阶段七（PR #8 3181cfb）、阶段六（PR #7 aa3893c）、阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。八阶段全部完成后统一发版 core `v0.6.0` + launcher `1.1.0.0`。
 
-## 已完成补充（0.6.0 路线图 · 阶段七：插件与消息，2026-12-25）
+## 已完成补充（0.6.0 路线图 · 阶段八：Microsoft Fluent 2，2026-12-25）
+
+- 分支 `feat/phase-8-fluent`（基于 develop 3181cfb）
+- **依据（微软官方文档与仓库，不凭印象）**：Fluent 2 设计系统 `fluent2.microsoft.design`（Color / Typography / Elevation / Motion / Design tokens）；令牌取自 `@fluentui/tokens`（`webLightTheme` / `webDarkTheme`，`brandWeb` 品牌色阶 `#0f6cbd` 16 级、中性色 `colorNeutral*` alias 令牌、`borderRadius`、`fontSizes/lineHeights/fontWeights/fontFamilies`、`spacings`、`strokeWidths`、`durations`、`curves`）；组件样式对照 Fluent UI React 的 `useButtonStyles / useInputStyles / useSwitchStyles / useBadgeStyles / useCardStyles / useDialogSurfaceStyles`；Windows 应用设计指南（圆角 4px 控件 / 8px 浮层、40px 网格密度、NavigationView 顶部导航与 3px 选中指示条、ContentDialog 三区结构、ToggleSwitch 40×20 轨道、Typography 的 Segoe UI Variable + 简体中文回落 Microsoft YaHei UI）；图标取自 Microsoft Fluent System Icons（24px Regular 用于 WebUI、20px Regular 用于启动器，MIT，许可随 `launcher/gui/assets/nav/Fluent-System-Icons-LICENSE.txt` 分发）
+- **WebUI 主题层**：新建 `edream/webui/fluent.css`（Fluent 令牌 + Button / Input / Switch / Badge / Card / NavigationView / Pivot / Spinner，含 `prefers-color-scheme: dark` 深色与 `prefers-reduced-motion` 减弱动效）；重写 `style.css`（页面布局、表格、业务组件全部改用 Fluent 令牌与类名）；重写 `index.html`（`.fx-theme` 外壳、顶栏品牌标记、顶部 NavigationView 导航、Fluent System Icons 内联 `symbol`）；`app.js` 模板类名全部由 `ba-*` 换为 `fx-*`（按钮区分 `fx-button--primary / --secondary / --sm / btn-danger`），移除 BA 装饰 `ba-motifs` 与点击光效脚本
+- **移除 BA 素材**：删除整个 `edream/webui/ba/`（CSS、贴图、点击光效、主标题生成器，约 1.3MB），`launcher/gui/ba.py` 删除
+- **PySide6 启动器**：新建 `launcher/gui/fluent.py`（`FluentButton` 三变体 + danger + compact、`FluentCheckBox` 自绘白勾、`FluentBackground`、`FluentTopBar`、`BrandMark`、`NavigationBar / NavItem` 顶部导航 + 3px 指示条、`tinted_icon / nav_icon` 染色 SVG）；`style.py` 全部令牌换成 Fluent 2 浅色主题，新增 `button_qss(variant, danger, compact)`；`widgets.py` 的 `StatusCard` 由 `EntryCard` 改为 Fluent 面板、`ConfigForm` 侧栏改用 `colorNeutralBackground2`；`main_window.py` 迁移到 Fluent 部件与顶部导航（品牌标记 + 双行标题）；`gui_smoke.py` 与 `launcher/launcher.spec` 同步（`fluent_datas`，不再打包 `edream/webui/ba`）
+- **测试**：新增 `tests/test_webui_fluent_shell.py`（6 项：Fluent 外壳与无 BA 资源、顶部 NavigationView 导航、设置中心页签与旧 hash、Fluent 组件类名与 BA 类名清零、官方令牌数值断言、Fluent System Icons）；`tests/test_phase2_config_modal.py` 遮罩断言改为 Fluent 令牌；`tests/test_launcher_gui_api.py` 改为 Fluent 打包清单与导航图标契约；删除 `tests/test_webui_ba_shell.py`；全量 **1104 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通 WebUI 仪表盘 / 对话 / 配置（Pivot）/ 插件 / 平台弹窗 / 日志 / 390px 窄屏，主色令牌 `--colorBrandBackground` 计算值为 `#0f6cbd`，控制台与网络零错误（脚本 `/workspace/.scratch/phase8_verify.py`，截图 `/workspace/.scratch/phase8-shots/`）；离屏 Qt（PySide6 6.12 + `QT_QPA_PLATFORM=offscreen`）跑通 `launcher/gui_smoke.py` 并渲染启动器六个页面截图核对（脚本 `/workspace/.scratch/phase8_launcher_shots.py`，截图 `/workspace/.scratch/phase8-launcher-shots/`）
+- **发版准备**：`pyproject.toml` / `edream/__init__.py` 0.6.0；`launcher/__init__.py` 1.1.0.0（`PINNED_CORE_VERSION` 0.6.0）；`edream-launcher.iss` 1.1.0.0；`README.md` 界面风格章节重写为 Fluent 2 与官方来源链接；`CHANGELOG.md` 写入 `v0.6.0` 与 `launcher-v1.1.0.0` 条目
+- **待办**：推送分支、开 PR 到 `develop`、CI 绿后合并；再发版（合入 `main` 后先推 `launcher-v1.1.0.0` tag，等 Release 出来再推 `v0.6.0`）
+
+## 上一阶段（阶段七，已合并 develop 3181cfb）
 
 - 分支 `feat/phase-7-plugins-messages`（基于 develop aa3893c）
 - **声明式插件配置**（新模块 `edream/plugins/plugin_config.py`）：`ConfigField(key, label, type, default, options, hint)`；`normalize_native_schema` 读取 `plugin.toml` 的 `[[config]]` 或单文件插件 `PLUGIN_META["config"]`；`normalize_astrbot_schema` 读取 AstrBot 的 `_conf_schema.json`；`coerce_value` / `default_values` / `merge_values` 做类型归一与默认值合并（bool 只接受 bool 或 true/1/on/yes 字符串）；`load_config` / `save_config` 存到 `<plugins_dir>/.data/<插件名>/config.json`（临时文件 + `os.replace` 原子写）
@@ -18,7 +30,7 @@
 - **表情包接口与页面**：`GET /api/stickers`（`{enabled, dir, items}`）、`POST /api/stickers`（`filename` + `content_b64`，后缀限 png/jpg/jpeg/gif/webp、大小 ≤ `max_size_kb`）、`DELETE /api/stickers`（body `{"file": ...}`，不存在 404）；WebUI「设置 → 表情包」页签（上传 / 删除 / 卡片显示名称、文件、大小、关键词）；`config_schema.json` 新增「表情包」分组与 4 个字段；`.sticker-grid / .sticker-card` 等样式
 - **测试**：新增 `tests/test_phase7_plugins_messages.py`（14 项：schema 归一化、`coerce_value` / `merge_values`、管理器配置发现与持久化、配置接口、AstrBot `_conf_schema.json` + `star_cls` 配置注入、群主动回复开关、OneBot 自动同意好友、表情包 store 匹配与剥标记、表情发送顺序 / 关闭时只剥标记、平台不支持仍发文字、OneBot 图片 payload + `/api/stickers` 上传删除流程、`StickersConfig` 校验）；`tests/test_config_hot_reload.py` 键集加 `stickers`；`tests/test_proactive.py` 群间隔测试显式开启 `group_reply_enabled`；全量 **1103 passed**
 - **验证**：无头浏览器（Chrome + playwright）走通：表情包页上传 → 卡片显示关键词 → 删除；配置页主动回复有「启用群聊主动回复」开关且为开、表情包分组三个字段可见；插件页 greeter 卡片「配置（3 项）」弹窗改值保存后 `.data/greeter/config.json` 落盘；平台接入添加 OneBot 表单出现「自动同意好友」开关；控制台与网络零错误（脚本 `/workspace/.scratch/phase7_verify.py`，截图 `/workspace/.scratch/phase7-shots/`）
-- **待办**：推送分支并开 PR 到 `develop`；阶段八（WebUI 与 PySide6 启动器切换 Microsoft Fluent，网站保留 BA）→ 统一发版 core `v0.6.0` + launcher `1.1.0.0`
+- **待办**：推送分支并开 PR 到 `develop`（阶段八已在当前会话完成，见顶部）
 
 ## 上一阶段（阶段六，已合并 develop aa3893c）
 

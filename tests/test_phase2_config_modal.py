@@ -51,13 +51,14 @@ def test_form_guard_disables_save_until_required_fields_filled():
     assert "if (e.target === wrap) closeModal();" in js
 
 
-def test_modal_css_present_and_ba_tokens_only():
+def test_modal_css_present_and_fluent_tokens_only():
     css = _css()
     assert ".ed-modal {" in css
     assert ".ed-modal__box" in css
     assert ".ed-modal__box--lg" in css
-    assert "var(--ba-scrim)" in css
-    # 不使用旧版卡片类名，保持 BA 组件体系
+    # Fluent 2 遮罩令牌（colorBackgroundOverlay）
+    assert "var(--colorBackgroundOverlay)" in css
+    # 不使用旧版卡片类名，保持 Fluent 组件体系
     for legacy in ("btn-primary", "switch-track", "card-head"):
         assert legacy not in _js()
 
