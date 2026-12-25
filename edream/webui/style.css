@@ -674,3 +674,37 @@ textarea.ba-input.json {
 
 .adapter-callback code { overflow-wrap: anywhere; }
 .plugin-card .notice { font-size: .8rem; }
+
+/* ---------- 配置弹窗（平台接入 / 模型服务 的「+」收纳） ---------- */
+
+.ed-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 4vh 1rem 1rem;
+  overflow-y: auto;
+  background: var(--ba-scrim);
+}
+.ed-modal__box {
+  width: min(640px, 100%);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 12px 40px #172b4055;
+}
+.ed-modal__box--lg { width: min(980px, 100%); }
+.ed-modal__box .panel-head { position: sticky; top: 0; z-index: 1; background: #fff; }
+.ed-modal__body { overflow-y: auto; }
+.ed-modal__body > .adapter-form { margin-bottom: 0; border: 0; padding: 0; background: transparent; }
+.ed-modal__body .grid-plugins { margin-top: .8rem; }
+.ed-modal .ba-help { margin: 0 0 .6rem; }
+.ed-modal #pf-error, .ed-modal #adapter-form-error { margin-top: .4rem; }
+.ed-modal__body .adapter-form > .ba-help:first-child { margin-bottom: .4rem; }
+
+@media (max-width: 760px) {
+  .ed-modal { padding: 1rem .6rem; }
+  .ed-modal__box { max-height: 94vh; }
+}

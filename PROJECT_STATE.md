@@ -4,12 +4,22 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段一（稳定性）已完成，待推送**：分支 `feat/phase-1-stability`（提交 82018f0，作者 bilibiliHaoziyao），全量 pytest 1027 passed；待补 PAT 推远端、开 PR 到 `develop`。
-***
+**0.6.0 适配路线图 · 阶段二（配置界面收纳框架）已完成，待推送**：分支 `feat/phase-2-config-ui`，全量 pytest 1032 passed；阶段一已合并进 `develop`（PR #2，89d3fcc）。
 
-## 已完成补充（0.6.0 路线图 · 阶段一：稳定性，2026-12-25）
+## 已完成补充（0.6.0 路线图 · 阶段二：配置界面收纳框架，2026-12-25）
 
-- 分支 `feat/phase-1-stability`，提交 `82018f0`（本地已提交，未推送——本会话环境没有 GitHub 推送凭据）
+- 分支 `feat/phase-2-config-ui`（基于 develop 89d3fcc）
+- **可复用配置弹窗**（`edream/webui/app.js`）：`openConfigModal({title, html, size})` 返回 `{body, setTitle, setHTML, close}`，支持 Esc / 点遮罩 / 关闭按钮，切路由时自动关闭（`route()` 里 `closeModal()`）；`bindFormGuard(root, checks, saveBtn, errorBox)` 统一做保存前必填校验（有错置灰保存、实时更新、点过输入才展示具体错误）
+- **平台接入页**：移除页面下方「可添加的平台」卡片墙；已添加面板右上角新增「添加平台」按钮 → 选择平台类型弹窗 → 配置表单弹窗（必填校验：必填文本/密钥、数字类型、实例 id 格式）；编辑也走同一弹窗；新增 `adapterProblems()` 与 `mountAdapterForm()`；`adapterFormHTML` 不再自己带标题、默认值取字段 default
+- **模型服务页**：移除「可添加的模型服务」卡片墙；新增「添加模型服务」按钮 → 选择预设弹窗 → 配置表单弹窗（必填校验：接口地址 http/https、模型名、服务 id 格式、已保存密钥掩码不算空）；编辑回填已有值；新增 `providerProblems()`；`providerFormHTML` 去掉内嵌 h4
+- **样式**（`style.css`）：新增 `.ed-modal` / `.ed-modal__box` / `.ed-modal__box--lg` / `.ed-modal__body` 与窄屏适配，只用 BA 变量（`--ba-scrim`）
+- **验证**：无头浏览器（Chrome + playwright）走通：平台选择弹窗 → 配置弹窗必填拦截 → 保存 → 卡片出现 → 编辑/停用/删除；模型预设弹窗 → 必填拦截 → 保存 → 编辑回填 → Esc 关闭；控制台与网络零错误（脚本 `/workspace/.scratch/phase2_verify.py`，截图在 `/workspace/.scratch/phase2-shots/`）
+- **测试**：新增 `tests/test_phase2_config_modal.py`（5 项静态契约）；全量 **1032 passed**
+- **待办**：推送分支并开 PR 到 `develop`；阶段三～八继续
+
+## 上一阶段（阶段一，已合并 develop 89d3fcc）
+
+- 分支 `feat/phase-1-stability`，提交 `82018f0` + `8c66b22`，PR #2 已 squash 合并进 `develop`（89d3fcc），CI test 通过
 - **工具链防卡死与防泄漏**（`edream/core/decision.py`）：
   - `_call_with_tools` 同一轮的多个工具用 `asyncio.gather` 并行执行并保持 tool 消息顺序，不再串行互相阻塞
   - 单次工具调用超时 `tool_call_timeout`（默认 90s）+ 整轮循环预算 `tool_loop_budget`（默认 180s）；超时回喂「执行超时」文本而不是挂住心跳
