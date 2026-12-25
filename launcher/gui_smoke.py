@@ -61,7 +61,7 @@ def main() -> int:
     nav.finish()
     nav.set_current(0)
     FluentCheckBox("勾选")
-    if brand_mark_label("忆").width() <= 0:
+    if brand_mark_label().width() <= 0:
         raise AssertionError("brand mark should render")
     for kwargs in ({"tail_limit": 5}, {"compact": True, "with_controls": False, "tail_limit": 5}):
         view = LogView(**kwargs)

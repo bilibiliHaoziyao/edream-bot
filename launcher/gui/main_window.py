@@ -407,7 +407,7 @@ class MainWindow(QMainWindow):
         top.setContentsMargins(24, 10, 24, 10)
         top.setSpacing(12)
         top.addWidget(
-            fluent.brand_mark_label("忆", self._topbar),
+            fluent.brand_mark_label(self._topbar),
             0,
             Qt.AlignmentFlag.AlignVCenter,
         )

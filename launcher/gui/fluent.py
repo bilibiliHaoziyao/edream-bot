@@ -197,30 +197,37 @@ class FluentTopBar(QFrame):
 
 
 class BrandMark(QWidget):
-    """主标记：品牌色圆角方块 + 白色「忆」字（Fluent 应用图标形态）。"""
+    """左上角主标记：与托盘 / 窗口 / 安装程序同一套忆梦应用图标（launcher/assets/app.png）。"""
 
-    def __init__(self, text: str = "忆", parent: QWidget | None = None) -> None:
+    def __init__(self, icon_path: object | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._text = text
         self.setObjectName("brandMark")
         self.setFixedSize(style.BRAND_MARK_SIZE, style.BRAND_MARK_SIZE)
+        self._pixmap = QPixmap(str(icon_path)) if icon_path else QPixmap()
+        self.setAccessibleName("忆梦")
 
-    def paintEvent(self, event: object) -> None:  # noqa: ARG002 — 自绘
+    def paintEvent(self, event: object) -> None:  # noqa: ARG002 — 自绘图标
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect())
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(style.BRAND))
-        painter.drawRoundedRect(rect, style.RADIUS_CONTROL, style.RADIUS_CONTROL)
-        font = style.ui_font(round(style.BRAND_MARK_SIZE * 0.5), bold=True)
-        painter.setFont(font)
-        painter.setPen(QColor(style.ON_BRAND))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._text)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self._pixmap.isNull():
+            return
+        # 图标是透明底正方形，按控件边长等比缩放后居中绘制，高分屏同样清晰
+        side = min(self.width(), self.height())
+        x = (self.width() - side) / 2
+        y = (self.height() - side) / 2
+        painter.drawPixmap(
+            QRectF(x, y, side, side),
+            self._pixmap,
+            QRectF(self._pixmap.rect()),
+        )
 
 
-def brand_mark_label(text: str = "忆", parent: QWidget | None = None) -> BrandMark:
-    """返回带设备像素比感知的主标记（高分屏依旧清晰：直接矢量绘制）。"""
-    return BrandMark(text, parent)
+def brand_mark_label(parent: QWidget | None = None) -> BrandMark:
+    """左上角主标记：直接读启动器应用图标。"""
+    from launcher.gui.main_window import _icon_resource_path
+
+    return BrandMark(_icon_resource_path(), parent)
 
 
 class ElidedLabel(QLabel):

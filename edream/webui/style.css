@@ -25,18 +25,13 @@
 
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 
+/* 左上角品牌图标：与启动器 / 托盘同一套忆梦应用图标 */
 .brand-mark {
-  display: inline-grid;
-  place-items: center;
+  display: block;
   width: 36px;
   height: 36px;
   flex: none;
-  border-radius: 4px;
-  background: var(--colorBrandBackground);
-  color: var(--colorNeutralForegroundOnBrand);
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1;
+  object-fit: contain;
 }
 
 .brand-text { min-width: 0; }

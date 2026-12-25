@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>慕寒忆梦 · 管理面板</title>
-<!-- 没有图标文件：空 data URI 让浏览器不去请求 /favicon.ico（否则控制台常驻一条 404） -->
-<link rel="icon" href="data:,">
+<!-- 图标与启动器 / 托盘同一套忆梦应用图标（launcher/assets/app.png 同步一份到此处） -->
+<link rel="icon" type="image/png" href="app-icon.png">
 <link rel="stylesheet" href="fluent.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -16,7 +16,7 @@
   <!-- 顶栏：Fluent 2 浅色表面，左侧应用标题，右侧后端连接状态 -->
   <header class="app-topbar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">忆</span>
+      <img class="brand-mark" src="app-icon.png" alt="" aria-hidden="true">
       <div class="brand-text">
         <p class="app-eyebrow">EDREAM · WEBUI</p>
         <h1 class="app-title" id="brand-title">慕寒忆梦</h1>

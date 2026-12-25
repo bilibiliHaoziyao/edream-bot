@@ -414,8 +414,8 @@ WebUI 管理面板与 Windows 启动器都采用 **Microsoft Fluent 2** 设计�
 
 | 位置 | 说明 |
 |---|---|
-| WebUI | Fluent 2 浅色 / 深色主题（跟随系统）、顶部 NavigationView 导航（仪表盘 / 对话 / 设置 / 插件 / 日志，3px 品牌色选中指示条），配置页是垂直 Pivot 分类 + 内容区，卡片与浮层用 4px / 8px 圆角与官方阴影阶梯 |
-| 启动器 | Fluent 2 浅色界面：顶栏（品牌标记 + 服务状态 + 最近消息）、顶部导航（控制台 / 配置 / 日志 / 核心 / 关于）、Fluent 按钮（primary / secondary / danger）、Fluent 勾选框与输入框；「关于」页可跳转 B站主页与 GitHub |
+| WebUI | Fluent 2 浅色 / 深色主题（跟随系统）、顶部 NavigationView 导航（仪表盘 / 对话 / 设置 / 插件 / 日志，3px 品牌色选中指示条），配置页是垂直 Pivot 分类 + 内容区，卡片与浮层用 4px / 8px 圆角与官方阴影阶梯；左上角品牌图标与浏览器页签图标使用启动器 / 托盘同一套应用图标 |
+| 启动器 | Fluent 2 浅色界面：顶栏（应用图标 + 服务状态 + 最近消息）、顶部导航（控制台 / 配置 / 日志 / 核心 / 关于）、Fluent 按钮（primary / secondary / danger）、Fluent 勾选框与输入框；「关于」页可跳转 B站主页与 GitHub |
 
 设计令牌与规范来源（均为微软官方文档 / 仓库）：
 
@@ -430,7 +430,7 @@ WebUI 管理面板与 Windows 启动器都采用 **Microsoft Fluent 2** 设计�
 
 ```bash
 pip install -e ".[dev,agent,mcp]"
-pytest -v                # 1104 个单元测试
+pytest -v                # 1106 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。

@@ -4,7 +4,17 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段八（全局 Fluent）已完成，待推送**：分支 `feat/phase-8-fluent`；阶段七（PR #8 3181cfb）、阶段六（PR #7 aa3893c）、阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。八阶段全部完成后统一发版 core `v0.6.0` + launcher `1.1.0.0`。
+**0.6.0 适配路线图 · 阶段八（全局 Fluent）已完成并待发版**：阶段八合并提交 b6fe0cf（PR #9）在 `develop`；阶段七（PR #8 3181cfb）、阶段六（PR #7 aa3893c）、阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。发版 core `v0.6.0` + launcher `1.1.0.0`：`main` 仍停在 9dcef3f，尚未打 tag / 建 Release。
+
+## 本轮补充（图标统一，2026-12-25）
+
+- **启动器左上角图标**：`launcher/gui/fluent.py` 的 `BrandMark` 改为直接绘制启动器 / 托盘同一套 `launcher/assets/app.png`（`brand_mark_label()` 取 `_icon_resource_path()`），不再自绘「忆」字品牌方块；`main_window.py` 顶栏与 `gui_smoke.py` 同步改为无参调用
+- **WebUI 左上角图标与页签图标**：`edream/webui/app-icon.png` 为 `launcher/assets/app.png` 的同字节副本；`index.html` 品牌标记改 `<img class="brand-mark" src="app-icon.png">`，`style.css` 的 `.brand-mark` 改为 36px 等比图标；`<link rel="icon" type="image/png" href="app-icon.png">` 取代空 `data:,` favicon（不再有 404）
+- **测试**：`tests/test_webui_fluent_shell.py` 新增 `test_brand_icon_is_launcher_tray_icon`（品牌图标 / favicon 指向 app-icon.png 且与 `launcher/assets/app.png` 字节一致）；`tests/test_launcher_gui_api.py` 新增 `test_topbar_brand_mark_uses_app_icon`（BrandMark 用 QPixmap 画图标、顶栏无参调用）；全量 **1106 passed**
+- **验证**：无头浏览器截图核对 WebUI 顶栏与 390px 窄屏（脚本 `/workspace/.scratch/phase8_verify.py`，加断言：`.brand-mark` 为已加载 512×512 的 IMG、favicon 指向 `/webui/app-icon.png`，PROBLEMS []）；离屏 Qt 重跑 `launcher/gui_smoke.py` 与启动器截图，顶栏显示应用图标
+- **CI 测试包**：`develop` 上手动触发 `Launcher Build`（tag 留空，只上传 artifact 不建 Release）产出 `edream-launcher-windows`（安装版 + 便携 zip）与 `edream-core-windows`（`edream-core-win64.zip` + `.sha256`）；为手动触发加了条件 `if: github.event_name == 'push' || inputs.tag != ''`，留空 tag 时不建 Release
+- **tzdata 修复**：Windows 上 `ZoneInfo("Asia/Shanghai")` 缺 IANA 时区库导致打包前测试失败 → `pyproject.toml` 依赖加 `tzdata>=2024.1`，`launcher/core.spec` 收集 `tzdata` 数据并加入 hiddenimports
+- **待办**：待用户确认后发版（合入 `main` 后先推 `launcher-v1.1.0.0` tag，等 Release 出来再推 `v0.6.0`）
 
 ## 已完成补充（0.6.0 路线图 · 阶段八：Microsoft Fluent 2，2026-12-25）
 

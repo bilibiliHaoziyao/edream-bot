@@ -213,6 +213,19 @@ def test_launcher_icons_are_unified():
     assert '"app.png"' in datas
 
 
+def test_topbar_brand_mark_uses_app_icon():
+    """左上角品牌标记必须直接画启动器 / 托盘图标，而不是自绘「忆」字方块。"""
+    fluent_src = _src("fluent.py")
+    body = fluent_src.split("class BrandMark(QWidget)")[1].split("\ndef brand_mark_label", 1)[0]
+    assert "QPixmap(str(icon_path))" in body
+    assert "drawRoundedRect" not in body and "drawText" not in body
+    factory = fluent_src.split("def brand_mark_label(", 1)[1].split("class ElidedLabel", 1)[0]
+    assert "_icon_resource_path()" in factory
+    main_src = _src("main_window.py")
+    assert "fluent.brand_mark_label(self._topbar)" in main_src
+    assert 'brand_mark_label("忆"' not in main_src
+
+
 def test_startup_window_wired_in_run_gui():
     """双击 exe 必须先出现启动流程窗口；主窗口构造失败时不能无声退出。"""
     src = _src("main_window.py")

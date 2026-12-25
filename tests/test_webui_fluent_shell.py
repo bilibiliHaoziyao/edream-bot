@@ -90,3 +90,16 @@ def test_icons_are_fluent_system_icons():
         assert f'<symbol id="{symbol}"' in html
     # 单色 Fluent 图标用 currentColor，跟随主题前景色
     assert 'fill="currentColor"' in html
+
+
+def test_brand_icon_is_launcher_tray_icon():
+    """左上角品牌图标与 favicon 使用启动器 / 托盘同一套忆梦应用图标。"""
+    html = _read("index.html")
+    assert '<img class="brand-mark" src="app-icon.png"' in html
+    assert 'class="brand-mark" aria-hidden="true">忆</span>' not in html
+    assert '<link rel="icon" type="image/png" href="app-icon.png">' in html
+    icon = WEBUI / "app-icon.png"
+    assert icon.is_file() and icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    # 与启动器 / 托盘图标是同一张图（防止两边各改各的）
+    launcher_icon = WEBUI.parents[1] / "launcher" / "assets" / "app.png"
+    assert icon.read_bytes() == launcher_icon.read_bytes()
