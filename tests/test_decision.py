@@ -1,8 +1,46 @@
-from edream.core.decision import DecisionEngine, SessionDecisionInput
+from edream.core.decision import (
+    DecisionEngine,
+    SessionDecisionInput,
+    is_inner_monologue,
+)
 from edream.core.events import AttentionQueue, MessageEvent
 from edream.llm import MockProvider
 
 SYSTEM = "你是忆梦。"
+
+
+def test_inner_monologue_detection():
+    """整条括号内心戏（模型表示这轮不发言）要认得出来，不能当回复发出去。"""
+    assert is_inner_monologue("（安静结束，无发送）") is True
+    assert is_inner_monologue(" (不关我事，潜水) ") is True
+    # 正常回复、正文里带括号、框架自己的兜底提示都不算
+    assert is_inner_monologue("我在呢") is False
+    assert is_inner_monologue("（笑）今天周五") is False
+    assert is_inner_monologue("（工具调用次数过多，先歇一下。）") is False
+    assert is_inner_monologue("") is False
+
+
+async def test_inner_monologue_reply_is_not_sent():
+    """模型只回了「（安静结束，无发送）」：本轮沉默，一个字都不发。"""
+
+    class MonologueProvider:
+        name = "monologue"
+
+        async def chat(self, messages, **kwargs):
+            return "（安静结束，无发送）"
+
+    engine = DecisionEngine(llm=MonologueProvider(), system_prompt=SYSTEM)  # type: ignore[arg-type]
+    decision = await engine.decide_batch(
+        SessionDecisionInput(
+            session_key="group:555",
+            events=(MessageEvent(platform="qq", user_id="u1", content="在吗"),),
+            history=(),
+            memory_hits=None,
+            relation_directive="",
+        )
+    )
+    assert decision.action == "silence"
+    assert decision.messages() == ()
 
 
 async def test_decide_silence_on_empty_queue():

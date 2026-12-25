@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-当前版本：核心 0.6.0 / 启动器 1.1.0.0（详见 [CHANGELOG](CHANGELOG.md)）
+当前版本：核心 0.6.1 / 启动器 1.1.0.0（详见 [CHANGELOG](CHANGELOG.md)）
 
 ## 功能一览
 
@@ -430,7 +430,7 @@ WebUI 管理面板与 Windows 启动器都采用 **Microsoft Fluent 2** 设计�
 
 ```bash
 pip install -e ".[dev,agent,mcp]"
-pytest -v                # 1106 个单元测试
+pytest -v                # 1113 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。

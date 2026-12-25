@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段八（全局 Fluent）已完成并待发版**：阶段八合并提交 b6fe0cf（PR #9）在 `develop`；阶段七（PR #8 3181cfb）、阶段六（PR #7 aa3893c）、阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。发版 core `v0.6.0` + launcher `1.1.0.0`：`main` 仍停在 9dcef3f，尚未打 tag / 建 Release。
+**核心 0.6.1 待发布（本地全量测试已通过）**；上一个正式版是 0.6.0 与启动器 1.1.0.0：`main` = 2cbbbee（PR #11，squash 合并，含 `develop` 全部八阶段 + 图标统一 + tzdata 修复）；tag `launcher-v1.1.0.0` 与 `v0.6.0` 都指向 2cbbbee，CI `test`、`Launcher Build`（build-core / build-launcher）、`release` 全绿。Release：`launcher-v1.1.0.0`（`edream-launcher-setup-1.1.0.0.exe` 156MB、`edream-launcher-1.1.0.0-win64.zip` 184MB）、`v0.6.0`（whl / tar.gz / `edream-core-win64.zip` 63.8MB + `.sha256`，已核 sha256 一致且包内含 `webui/app-icon.png` 与 605 个 tzdata 文件）。日常开发回到 `develop`（c3e051e）。
 
 ## 本轮补充（图标统一，2026-12-25）
 
@@ -14,7 +14,15 @@
 - **验证**：无头浏览器截图核对 WebUI 顶栏与 390px 窄屏（脚本 `/workspace/.scratch/phase8_verify.py`，加断言：`.brand-mark` 为已加载 512×512 的 IMG、favicon 指向 `/webui/app-icon.png`，PROBLEMS []）；离屏 Qt 重跑 `launcher/gui_smoke.py` 与启动器截图，顶栏显示应用图标
 - **CI 测试包**：`develop` 上手动触发 `Launcher Build`（tag 留空，只上传 artifact 不建 Release）产出 `edream-launcher-windows`（安装版 + 便携 zip）与 `edream-core-windows`（`edream-core-win64.zip` + `.sha256`）；为手动触发加了条件 `if: github.event_name == 'push' || inputs.tag != ''`，留空 tag 时不建 Release
 - **tzdata 修复**：Windows 上 `ZoneInfo("Asia/Shanghai")` 缺 IANA 时区库导致打包前测试失败 → `pyproject.toml` 依赖加 `tzdata>=2024.1`，`launcher/core.spec` 收集 `tzdata` 数据并加入 hiddenimports
-- **待办**：待用户确认后发版（合入 `main` 后先推 `launcher-v1.1.0.0` tag，等 Release 出来再推 `v0.6.0`）
+- **待办**：无（已发版：`launcher-v1.1.0.0` 先发、`v0.6.0` 后发，两个 Release 说明均按 CHANGELOG 写入）
+
+## 本轮补充（核心 0.6.1 修复误唤醒，2026-12-25）
+
+- **OneBot 忽略 QQ 官方机器人**：`edream/adapters/onebot.py` 新增 `parse_robot_uin_ranges` / `in_robot_uin_ranges`；`_run_forever` 连上后先起接收循环再调 `get_robot_uin_range`（NapCat / LLBot 扩展），`_dispatch_frame` 里发送者落在号段内直接丢弃；协议端不支持时降级为不过滤（不阻断连接）
+- **没登记的 /指令 不进模型**：`edream/core/wake.py` 新增 `unknown_commands`；`AgentCore._drop_stray_commands` 在心跳 / run_for_event / legacy 三条路径上放掉这类消息（已登记但过滤器不匹配的 AstrBot 指令照旧交给模型）
+- **整条括号内心戏不发**：`edream/core/decision.py` 新增 `is_inner_monologue`（排除框架自己的工具兜底提示），命中则按 silence 处理
+- **版本**：核心 0.6.1（pyproject / edream.__version__ / system 插件 / launcher PINNED_CORE_VERSION），启动器仍 1.1.0.0
+- **测试**：全量 **1113 passed**（新增 OneBot 号段解析与忽略、未知指令判定与不进模型、@ 自己仍进模型、内心戏识别与不发送）
 
 ## 已完成补充（0.6.0 路线图 · 阶段八：Microsoft Fluent 2，2026-12-25）
 

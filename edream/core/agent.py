@@ -35,7 +35,7 @@ from edream.core.relation import (
 )
 from edream.core.segments import send_segments
 from edream.core.tool_router import ToolRouter
-from edream.core.wake import evaluate
+from edream.core.wake import evaluate, unknown_commands
 from edream.emotion.engine import EmotionEngine, LLMEmotionFallback
 from edream.llm import LLMProvider, Message
 from edream.llm.router import LLMRouter
@@ -424,6 +424,9 @@ class AgentCore(AgentDeliveryMixin):
             batch = await self._plugins.filter_inbound(batch)
             if not batch:
                 return Decision(action="silence", reason="消息已由插件处理")
+        batch = self._drop_stray_commands(batch)
+        if not batch:
+            return Decision(action="silence", reason="只有没登记的指令，本轮不处理")
         groups: dict[SessionKey, list[MessageEvent]] = {}
         for event in batch:
             groups.setdefault(self._key_for(event), []).append(event)
@@ -473,7 +476,33 @@ class AgentCore(AgentDeliveryMixin):
             if not remaining:
                 return Decision(action="silence", reason="消息已由插件处理")
             events = list(remaining)
+        events = self._drop_stray_commands(events)
+        if not events:
+            return Decision(action="silence", reason="这条没登记的指令不交给模型")
         return await self._run_group(key, events, set())
+
+    def _drop_stray_commands(self, events: list[MessageEvent]) -> list[MessageEvent]:
+        """没登记的 ``/指令``（@ 的不是忆梦）不交给模型：直接放掉，不回复。
+
+        群里给别的机器人 / 群友发的 ``/指令`` 交给模型只会编出错误内容（用户实际
+        遇到的是假抽卡结果）。已登记但过滤器不匹配的指令（AstrBot 平台 / 权限谓词）
+        不算「没登记」，照旧交给模型，避免把消息静默吞掉。
+        """
+        strays = unknown_commands(events, self._config.wake)
+        if not strays:
+            return events
+        strays = [
+            event
+            for event in strays
+            if self._plugins is None or self._plugins.match_command(event) is None
+        ]
+        if not strays:
+            return events
+        stray_ids = {event.event_id for event in strays}
+        for event in strays:
+            logger.info("未登记的指令，本轮不交给模型: reason=unknown_command")
+            self._release_target(event)
+        return [event for event in events if event.event_id not in stray_ids]
 
     def _absorb_asleep(self, events: list[MessageEvent]) -> list[MessageEvent]:
         """唤醒门控：没叫到忆梦的消息只进短期上下文，返回被唤醒的消息（保持原顺序）。
@@ -578,6 +607,9 @@ class AgentCore(AgentDeliveryMixin):
             remaining = await self._plugins.filter_inbound(remaining)
             if not remaining:
                 return Decision(action="silence", reason="消息已由插件处理")
+        remaining = self._drop_stray_commands(remaining)
+        if not remaining:
+            return Decision(action="silence", reason="只有没登记的指令，本轮不处理")
         memory_context = await self._recall_legacy(remaining)
         staged = AttentionQueue(maxsize=max(1, len(remaining)))
         for event in remaining:

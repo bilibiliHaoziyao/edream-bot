@@ -37,6 +37,27 @@ def is_command(text: str) -> bool:
     return (text or "").lstrip().startswith(COMMAND_PREFIX)
 
 
+def unknown_commands(events: Iterable[MessageEvent], wake: Any) -> list[MessageEvent]:
+    """没登记的 ``/指令``（@ 的不是忆梦时）：返回它们，不交给模型自由发挥。
+
+    群里的 ``/指令`` 大多是发给别的机器人或别的群友的；没登记的指令交给模型只会
+    编出错误内容（用户实际遇到的是假抽卡结果）。@ 了忆梦自己、或点名后省略斜杠
+    的裸指令不在此列——那些照常交给模型判断。
+    """
+    if not getattr(wake, "enabled", True):
+        return []
+    strays: list[MessageEvent] = []
+    for event in events:
+        if event.platform == CONSOLE_PLATFORM:
+            continue
+        if event.is_at or not is_command(event.content):
+            continue
+        if leading_wake_word(event.content, getattr(wake, "words", ()) or ()):
+            continue
+        strays.append(event)
+    return strays
+
+
 def leading_wake_word(text: str, words: Iterable[str]) -> str | None:
     """句首命中的唤醒词（大小写不敏感，多个同时命中取最长）；没命中返回 None。"""
     body = (text or "").lstrip(_LEADING_NOISE).lower()
