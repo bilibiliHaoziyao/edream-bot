@@ -19,7 +19,8 @@
     { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" },
     { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" },
     { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" },
-    { "key": "search", "label": "联网搜索", "desc": "内置 web_search / web_fetch 的搜索后端与抓取参数" }
+    { "key": "search", "label": "联网搜索", "desc": "内置 web_search / web_fetch 的搜索后端与抓取参数" },
+    { "key": "ops", "label": "核心运维", "desc": "定时重启服务（固定间隔或每天固定时刻）" }
   ],
   "groups": {
     "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
@@ -359,7 +360,19 @@
     "search.extra_headers": { "label": "额外请求头", "type": "text", "hint": "每行一条「Key: Value」；值里可用 {api_key} 引用上面的密钥" },
     "search.fetch_enabled": { "label": "启用网页抓取", "type": "bool", "hint": "开启后模型可用 web_fetch 读取公开网页正文（不能访问内网地址）" },
     "search.fetch_timeout": { "label": "网页抓取超时", "type": "float", "min": 1, "max": 120, "hint": "单位：秒" },
-    "search.max_fetch_chars": { "label": "网页正文最大字符数", "type": "int", "min": 500, "max": 50000, "hint": "抓取结果回喂模型前截断到该长度" }
+    "search.max_fetch_chars": { "label": "网页正文最大字符数", "type": "int", "min": 500, "max": 50000, "hint": "抓取结果回喂模型前截断到该长度" },
+
+    "ops.restart_interval_hours": {
+      "label": "定时重启间隔",
+      "type": "float",
+      "min": 0,
+      "hint": "单位：小时，≤ 0 表示关闭固定间隔重启；与「每天重启时刻」任一先到即触发"
+    },
+    "ops.restart_at": {
+      "label": "每天重启时刻",
+      "type": "str",
+      "hint": "24 小时制 HH:MM（例如 04:30）；留空表示不按时刻重启"
+    }
   },
   "key_labels": {
     "isolated": "本群独立会话",

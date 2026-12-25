@@ -516,3 +516,71 @@ class CoreManager:
                 _remove_tree(self.core_dir)
         finally:
             self._busy.release()
+
+    # ---------- 本地安装（离线 / 手动下载的核心包） ----------
+
+    def install_local(self, path: Path, *, report: StatusCallback | None = None) -> dict:
+        """从本地的核心 zip 或已解压目录安装核心。
+
+        校验与在线安装一致：清单版本必须存在、核心要求的启动器版本不能比当前新；
+        同样走「旧核心挪开 → 新核心就位」的原子切换，失败回滚。
+        """
+        source = Path(path).expanduser()
+        if not source.exists():
+            raise BootstrapError(f"本地核心包不存在: {source}")
+        if not self._busy.acquire(blocking=False):
+            raise BootstrapError("核心包正在安装或卸载中，请等待当前操作结束")
+        try:
+            return self._install_local(source, report=report)
+        finally:
+            self._busy.release()
+
+    def _install_local(self, source: Path, *, report: StatusCallback | None) -> dict:
+        say = report or (lambda _message: None)
+        suffix = f"{os.getpid()}-{secrets.token_hex(4)}"
+        staging = self._root / f"core.new-{suffix}"
+        self._root.mkdir(parents=True, exist_ok=True)
+        archive: Path | None = None
+        try:
+            if source.is_dir():
+                say("正在读取本地核心目录…")
+                shutil.copytree(source, staging)
+            elif source.suffix.lower() == ".zip":
+                say("正在解压本地核心包…")
+                archive = source
+                _extract(archive, staging)
+            else:
+                raise BootstrapError("本地核心包必须是 .zip 或已解压的核心目录")
+            manifest = _read_manifest(staging)
+            version = str(manifest.get("version") or "")
+            if not version:
+                raise BootstrapError("核心包缺少 version 字段")
+            _check_manifest(manifest, f"v{version}")
+            say("正在切换到新核心…")
+            previous = self._root / (
+                f"core.old-{int(time.time())}-{os.getpid()}-{secrets.token_hex(2)}"
+            )
+            had_old = self.core_dir.exists()
+            try:
+                if had_old:
+                    self.core_dir.replace(previous)
+                staging.replace(self.core_dir)
+            except OSError as exc:
+                if had_old and previous.exists() and not self.core_dir.exists():
+                    try:
+                        previous.replace(self.core_dir)
+                    except OSError:
+                        logger.warning("回滚旧核心失败: %s", previous)
+                raise BootstrapError(f"切换核心目录失败: {exc}") from exc
+            if had_old and not _remove_tree(previous):
+                say("旧核心目录清理失败，已挪开，不影响后续使用")
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return {
+            "tag": f"v{version}",
+            "version": version,
+            "url": str(source),
+            "bytes": 0,
+            "verified": True,
+            "local": True,
+        }

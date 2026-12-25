@@ -108,6 +108,7 @@ class AgentCore(AgentDeliveryMixin):
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._reply_handlers: dict[str, ReplyHandler] = {}
         self._adapter_supervisor: Any | None = None
+        self.runtime_control: Any | None = None  # RuntimeControl：/restart 等指令或后台任务请求重启
         self._group_failures: dict[SessionKey, int] = {}  # 会话键 -> 连续处理失败轮数
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles

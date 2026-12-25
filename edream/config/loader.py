@@ -589,6 +589,39 @@ class AlertsConfig:
 SEARCH_BACKENDS = ("off", "bocha", "tavily", "deepseek", "custom")
 
 
+def _valid_hhmm(text: str) -> bool:
+    raw = str(text or "").strip()
+    if raw == "":
+        return True
+    match = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", raw)
+    return match is not None
+
+
+@dataclass
+class OpsConfig:
+    """运维配置：定时重启与运行控制。
+
+    restart_interval_hours:
+        每隔多少小时自动重启一次服务；<= 0 表示关闭固定间隔重启。
+    restart_at:
+        每天固定时刻重启，格式 ``HH:MM``（24 小时制）；留空表示关闭。
+        两条规则同时配置时任一先到就触发。
+    """
+
+    restart_interval_hours: float = 0.0
+    restart_at: str = ""
+
+    def validate(self) -> None:
+        _require_number(self.restart_interval_hours, "ops.restart_interval_hours", 0.0, 24.0 * 365)
+        if not _valid_hhmm(self.restart_at):
+            raise ValueError("ops.restart_at 必须是 HH:MM（24 小时制）或留空")
+
+    @property
+    def restart_enabled(self) -> bool:
+        return self.restart_interval_hours > 0 or bool(self.restart_at.strip())
+
+
+
 @dataclass
 class SearchConfig:
     """联网搜索配置（内置 web_search / web_fetch 工具）。
@@ -782,6 +815,7 @@ class AppConfig:
     admin: AdminConfig = field(default_factory=AdminConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
+    ops: OpsConfig = field(default_factory=OpsConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -912,6 +946,8 @@ class AppConfig:
             cfg.alerts = build(AlertsConfig, data["alerts"], "alerts")
         if "search" in data:
             cfg.search = build(SearchConfig, data["search"], "search")
+        if "ops" in data:
+            cfg.ops = build(OpsConfig, data["ops"], "ops")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -976,6 +1012,7 @@ class AppConfig:
         self.admin.validate()
         self.alerts.validate()
         self.search.validate()
+        self.ops.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"
