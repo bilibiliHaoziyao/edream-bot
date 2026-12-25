@@ -134,6 +134,7 @@ async def test_add_provider_activates_without_restart(tmp_path):
                 "models": ["deepseek-chat", "deepseek-reasoner"],
                 "headers": {},
                 "native_search": False,
+                "thinking_effort": "",
                 "active": True,
             }
         ]

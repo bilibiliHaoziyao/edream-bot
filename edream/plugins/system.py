@@ -286,6 +286,54 @@ def setup(ctx: Any) -> Any:
         ctx.agent.reset_conversation(session_key_of(event, ctx.config.conversation))
         return "（好，开个新话题吧；上一段对话的短期上下文已清空）"
 
+    async def _model(_c: Any, _event: Any, args: str) -> str:
+        """查看或切换当前模型服务 / 模型：/model、/model <服务id>、/model <服务id> <模型>。"""
+        import dataclasses
+
+        config = ctx.config
+        providers = list(config.llm.providers)
+        active = config.llm.active_provider()
+        parts = args.split()
+        if not parts:
+            if not providers:
+                return f"当前使用旧配置：{active.model or '（未选）'}（{active.type}）\n添加模型服务后可用 /model 切换"
+            lines = [f"当前模型服务：{active.id}（{active.model or '未选模型'}）", "可选服务："]
+            for item in providers:
+                mark = " ← 当前" if item.id == active.id else ""
+                models = "、".join(item.models[:8]) if item.models else item.model or "未选"
+                lines.append(f"  {item.id}（{item.name or item.id}）：{models}{mark}")
+            lines.append("切换：/model <服务id> [模型名]")
+            return "\n".join(lines)
+        if not providers:
+            return "（当前使用旧配置，暂不支持 /model 切换；请在面板「模型服务」里添加服务）"
+        target = parts[0]
+        provider = next((item for item in providers if item.id == target), None)
+        model = parts[1] if len(parts) > 1 else ""
+        if provider is None:
+            # 只给模型名：改当前服务的模型
+            current = active
+            if not model and current.type == "openai_compat":
+                provider, model = current, target
+            else:
+                return f"没有叫 {target} 的模型服务；可用 /model 查看列表"
+        updated = dataclasses.replace(provider, model=model or provider.model)
+        patch = {
+            "llm": {
+                "providers": [
+                    dataclasses.asdict(updated if item.id == updated.id else item)
+                    for item in providers
+                ],
+                "active": updated.id,
+            }
+        }
+        try:
+            result = config.apply_runtime_patch(patch)
+        except (ValueError, TypeError) as exc:
+            return f"（切换失败：{exc}）"
+        saved = _save(result)
+        note = "" if saved else "（配置文件落盘失败，重启后失效）"
+        return f"已切换到模型服务 {updated.id}（{updated.model or '未选模型'}）{note}"
+
     command(
         "new",
         _new,
@@ -313,6 +361,14 @@ def setup(ctx: Any) -> Any:
         description="查看全服好感度排行",
         usage="/relations [数量]",
         aliases=("好感", "好感度"),
+        admin_only=True,
+    )
+    command(
+        "model",
+        _model,
+        description="查看或切换模型服务 / 模型",
+        usage="/model [服务id] [模型名]",
+        aliases=("模型",),
         admin_only=True,
     )
 

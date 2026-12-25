@@ -97,6 +97,62 @@ def parse_onebot_message(message: Any, self_id: str = "") -> tuple[str, bool]:
     return "", False
 
 
+# CQ 串形态里的图片 / 视频段：``[CQ:image,file=xxx,url=https://...]``
+_CQ_MEDIA_RE = re.compile(r"\[CQ:(image|video),([^\]]*)\]")
+# 媒体地址白名单：只接受 http/https 与 data URI（传给模型时不读本地文件）
+_MEDIA_URL_PREFIXES = ("http://", "https://", "data:image/", "data:video/")
+
+
+def _cq_media_url(kind: str, params: str) -> str:
+    """从 CQ 码参数串里取可访问地址：优先 url，其次 file（只认 http/https）。"""
+    values: dict[str, str] = {}
+    for item in params.split(","):
+        key, _, value = item.partition("=")
+        values[key.strip()] = value.strip()
+    for field in ("url", "file"):
+        candidate = values.get(field, "")
+        if candidate.lower().startswith(("http://", "https://")):
+            return candidate
+    return ""
+
+
+def _segment_media_url(data: dict[str, Any]) -> str:
+    """消息段里的媒体地址：优先 url，其次 file；file 可能是 base64:// 前缀。"""
+    for field in ("url", "file"):
+        candidate = str(data.get(field) or "").strip()
+        if not candidate:
+            continue
+        if candidate.lower().startswith(("http://", "https://")):
+            return candidate
+        if candidate.startswith("base64://"):
+            return "data:application/octet-stream;base64," + candidate[len("base64://"):]
+    return ""
+
+
+def extract_onebot_media(message: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """从 OneBot message 里取出图片 / 视频地址（消息段数组与 CQ 串两种形态）。"""
+    images: list[str] = []
+    videos: list[str] = []
+    if isinstance(message, str):
+        for match in _CQ_MEDIA_RE.finditer(message):
+            url = _cq_media_url(match.group(1), match.group(2))
+            if not url:
+                continue
+            (images if match.group(1) == "image" else videos).append(url)
+    elif isinstance(message, list):
+        for segment in message:
+            if not isinstance(segment, dict):
+                continue
+            kind = segment.get("type")
+            if kind not in ("image", "video"):
+                continue
+            data = segment.get("data") or {}
+            url = _segment_media_url(data)
+            if url:
+                (images if kind == "image" else videos).append(url)
+    return tuple(images), tuple(videos)
+
+
 def parse_onebot_event(data: dict) -> ParsedInbound | None:
     """解析 OneBot v11 上报事件（message_private / message_group）。"""
     if not isinstance(data, dict) or data.get("post_type") != "message":
@@ -105,9 +161,11 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
     if sender_id is None:
         return None
     self_id = str(data.get("self_id") or "")
-    body, is_at = parse_onebot_message(data.get("message", ""), self_id)
+    raw_message = data.get("message", "")
+    images, videos = extract_onebot_media(raw_message)
+    body, is_at = parse_onebot_message(raw_message, self_id)
     text = clamp_inbound(body.strip())
-    if not text:
+    if not text and not images and not videos:
         return None
     sender = str(sender_id)
     sender_info = data.get("sender")
@@ -118,7 +176,15 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
     message_type = data.get("message_type")
     if message_type == "private":
         return ParsedInbound(
-            "private", sender, sender, text, sender_name=sender_name, avatar=avatar, is_at=is_at
+            "private",
+            sender,
+            sender,
+            text,
+            sender_name=sender_name,
+            avatar=avatar,
+            is_at=is_at,
+            images=images,
+            videos=videos,
         )
     if message_type == "group":
         group_id = data.get("group_id")
@@ -132,6 +198,8 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
             sender_name=sender_name,
             avatar=avatar,
             is_at=is_at,
+            images=images,
+            videos=videos,
         )
     return None
 
@@ -148,6 +216,30 @@ def build_send_group_msg(group_id: str, text: str, echo: str) -> dict:
     return {
         "action": "send_group_msg",
         "params": {"group_id": int(group_id), "message": text},
+        "echo": echo,
+    }
+
+
+def build_voice_segment(audio: bytes) -> list[dict]:
+    """语音消息段：record 段用 base64:// 携带音频（OneBot v11 协议端通用）。"""
+    import base64
+
+    encoded = base64.b64encode(audio).decode("ascii")
+    return [{"type": "record", "data": {"file": f"base64://{encoded}"}}]
+
+
+def build_send_voice_msg(target_chat_type: str, chat_id: str, audio: bytes, echo: str) -> dict:
+    """构造语音出站帧：私聊 send_private_msg / 群聊 send_group_msg。"""
+    segment = build_voice_segment(audio)
+    if target_chat_type == "group":
+        return {
+            "action": "send_group_msg",
+            "params": {"group_id": int(chat_id), "message": segment},
+            "echo": echo,
+        }
+    return {
+        "action": "send_private_msg",
+        "params": {"user_id": int(chat_id), "message": segment},
         "echo": echo,
     }
 
@@ -284,6 +376,26 @@ class OneBotAdapter(QQAdapter):
             payload = build_send_group_msg(target.chat_id, text, echo)
         else:
             payload = build_send_private_msg(target.chat_id, text, echo)
+        await self._send_frame(ws, payload, echo, "OneBot 消息发送失败")
+
+    async def send_voice(self, event: MessageEvent, audio: bytes, fmt: str = "wav") -> bool:
+        """语音消息：record 段以 base64:// 发给协议端；未连接时返回 False 由上层降级。"""
+        ws = self._ws
+        if ws is None or not audio:
+            return False
+        target = self._reply_target_for(event)
+        echo = f"edream-{next(self._echo_counter)}"
+        payload = build_send_voice_msg(target.chat_type, target.chat_id, audio, echo)
+        try:
+            await self._send_frame(ws, payload, echo, "OneBot 语音发送失败")
+        except Exception as exc:  # noqa: BLE001 — 语音失败只记一行，上层已有文本兜底
+            logger.warning("OneBot 语音发送失败: %s", type(exc).__name__)
+            return False
+        return True
+
+    async def _send_frame(
+        self, ws: Any, payload: dict, echo: str, error_prefix: str
+    ) -> None:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[echo] = future
         try:
@@ -294,7 +406,7 @@ class OneBotAdapter(QQAdapter):
         status = result.get("status")
         if status not in (None, "ok", "async"):
             wording = result.get("wording") or status
-            raise RuntimeError(f"OneBot 消息发送失败: {wording}")
+            raise RuntimeError(f"{error_prefix}: {wording}")
 
 
 def _build_onebot(instance_id: str, config: dict[str, Any], agent: AgentCore) -> QQAdapter:

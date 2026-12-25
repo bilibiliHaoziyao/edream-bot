@@ -42,6 +42,17 @@ class MessageEvent:
     chat_type: str = ""  # "private" | "group"；空表示未知（M0-M2 构造点）
     is_at: bool = False  # 这条消息是否 @ 了机器人自己（唤醒门控用）
     platform_type: str = ""  # 适配器类型（如 qq_onebot）；platform 是实例 id
+    images: tuple[str, ...] = ()  # 图片地址 / data URI（多模态输入）
+    videos: tuple[str, ...] = ()  # 视频地址（多模态输入）
+
+    def media_placeholders(self) -> str:
+        """只有媒体、没有文字时的占位说明（进 prompt 用）。"""
+        parts: list[str] = []
+        if self.images:
+            parts.append(f"[图片×{len(self.images)}]")
+        if self.videos:
+            parts.append(f"[视频×{len(self.videos)}]")
+        return " ".join(parts)
 
     def describe(self) -> str:
         """身份标注只进内部 prompt；无身份字段时保持 M0-M2 的原格式。
@@ -53,7 +64,7 @@ class MessageEvent:
         user_id = one_line(self.user_id)
         group_id = one_line(self.group_id)
         sender_name = one_line(self.sender_name)
-        content = one_line(self.content)
+        content = one_line(self.content) or self.media_placeholders()
         if not sender_name and not group_id:
             return f"[{platform}:{user_id}] {content}"
         if self.chat_type == "group" and group_id:
