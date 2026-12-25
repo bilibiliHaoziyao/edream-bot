@@ -245,15 +245,37 @@ class PersonaConfig:
     """人格设定（自我进化的起点，后续由反思任务动态更新）。
 
     旧版出厂人设（群友玩梗角色卡）在加载时自动迁移为新默认；用户自定义内容不动。
+
+    private_prompt / group_prompt:
+        额外追加的私聊 / 群聊专属设定（留空不追加）；用于让同一人格在不同场景有不同语气。
+    timezone:
+        注入提示词的时区（如 Asia/Shanghai）；留空用系统本地时区。
+    show_time:
+        是否在每次决策时把当前时间注入系统提示词。
     """
 
     name: str = "忆梦"
     prompt: str = DEFAULT_PERSONA_PROMPT
+    private_prompt: str = ""
+    group_prompt: str = ""
+    show_time: bool = True
+    timezone: str = ""
 
     def __post_init__(self) -> None:
         migrated = migrate_persona_prompt(self.prompt)
         if migrated is not None:
             self.prompt = migrated
+
+    def validate(self) -> None:
+        if not self.name.strip():
+            raise ValueError("persona.name 不能为空")
+        if self.timezone.strip():
+            try:
+                from zoneinfo import ZoneInfo
+
+                ZoneInfo(self.timezone.strip())
+            except Exception as exc:  # noqa: BLE001 — 时区名非法要尽早拒绝
+                raise ValueError(f"persona.timezone 不是合法时区: {self.timezone!r}") from exc
 
 
 @dataclass
@@ -998,6 +1020,7 @@ class AppConfig:
         self.reply.validate()
         self.memory.validate()
         self.emotion.validate()
+        self.persona.validate()
         self.adapters.validate()
         self.feed.validate()
         self.agent.validate()

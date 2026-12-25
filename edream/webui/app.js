@@ -1073,7 +1073,8 @@ function configEntriesHTML(schema, basePath, obj) {
 function configSectionHTML(schema, section, obj) {
   const resetBtn = section.key === 'persona'
     ? `<div class="panel-body"><button type="button" class="ba-button ba-button--secondary ba-button--sm" id="persona-reset-btn">恢复默认人设</button>
-       <span class="label-hint">把「人格设定」恢复为出厂默认文本（会覆盖当前人设，保存后生效）</span></div>`
+       <button type="button" class="ba-button ba-button--secondary ba-button--sm" id="persona-tune-btn">人设微调</button>
+       <span class="label-hint">「恢复默认人设」把「人格设定」恢复为出厂默认文本；「人设微调」按 5–10 条示例生成人设补充</span></div>`
     : '';
   return `<section class="ba-options-panel config-section" data-section="${esc(section.key)}" role="tabpanel" hidden>
     <div class="ba-option-group">
@@ -1265,6 +1266,106 @@ function restartNotice(schema, paths) {
   return { kind: 'warn', text: `已保存，以下设置重启服务后生效：${head}${tail}` };
 }
 
+/* 人设微调弹窗：填 5–10 条他人消息 + 期望输出，生成人设补充并追加进「人格设定」 */
+function personaTuneFormHTML() {
+  const rows = Array.from({ length: 5 }, (_, index) => `<div class="list-row">
+    <input class="ba-input" type="text" data-tune-msg aria-label="他人消息第 ${index + 1} 条">
+    <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-tune-remove>删除</button>
+  </div>`).join('');
+  return `<form class="adapter-form" id="persona-tune-form" onsubmit="return false">
+    <p class="ba-help">填写 5–10 条他人说过的话，再写一句期望忆梦怎么回的（语气 / 用词 / 态度），模型会总结一段人设补充，追加到「人格设定」里。</p>
+    <div class="list-editor" data-tune-messages>${rows}
+      <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-tune-add>添加一条消息</button>
+    </div>
+    <label class="field field-wide"><span class="field-label"><span class="label-text">期望输出</span>
+      <span class="label-hint">描述你希望忆梦在这类对话里的做法或回复风格</span></span>
+      <span class="field-control"><textarea class="ba-input" id="persona-tune-expected" rows="3" placeholder="例如：先接住对方的情绪，再用轻松的语气回应，不要长篇大论"></textarea></span></label>
+    <div class="form-row">
+      <button type="button" class="ba-button ba-button--secondary" id="persona-tune-cancel">取消</button>
+      <button type="button" class="ba-button" id="persona-tune-save">生成并应用</button>
+    </div>
+    <div id="persona-tune-error"></div>
+  </form>`;
+}
+
+function openPersonaTune(onDone) {
+  const modal = openConfigModal({ title: '人设微调', size: 'md', html: personaTuneFormHTML() });
+  const form = $('#persona-tune-form', modal.body);
+  const errorBox = $('#persona-tune-error', form);
+  const saveBtn = $('#persona-tune-save', form);
+  const collectMessages = () => $$('[data-tune-msg]', form)
+    .map((input) => input.value.trim()).filter(Boolean);
+  const problems = () => {
+    const messages = collectMessages();
+    const list = [];
+    if (messages.length < 5) list.push(`至少填写 5 条他人消息（当前 ${messages.length} 条）`);
+    if (messages.length > 10) list.push(`最多填写 10 条他人消息（当前 ${messages.length} 条）`);
+    if (!$('#persona-tune-expected', form).value.trim()) list.push('「期望输出」不能为空');
+    return list;
+  };
+  const guard = bindFormGuard(form, problems, saveBtn, errorBox);
+  form.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    if (btn.id === 'persona-tune-cancel') { modal.close(); return; }
+    if (btn.hasAttribute('data-tune-add')) {
+      if ($$('[data-tune-msg]', form).length >= 10) {
+        errorBox.innerHTML = '<div class="inline-error">最多填写 10 条他人消息</div>';
+        return;
+      }
+      btn.insertAdjacentHTML('beforebegin', `<div class="list-row">
+        <input class="ba-input" type="text" data-tune-msg aria-label="他人消息">
+        <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-tune-remove>删除</button>
+      </div>`);
+      guard();
+      return;
+    }
+    if (btn.hasAttribute('data-tune-remove')) {
+      const row = btn.closest('.list-row');
+      const list = $('[data-tune-messages]', form);
+      if (row && list && $$('.list-row', list).length > 5) {
+        row.remove();
+      } else {
+        const input = row ? $('[data-tune-msg]', row) : null;
+        if (input) input.value = '';
+      }
+      guard();
+      return;
+    }
+    if (btn.id === 'persona-tune-save') {
+      const errors = problems();
+      if (errors.length) {
+        errorBox.innerHTML = `<div class="inline-error"><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>`;
+        return;
+      }
+      btn.disabled = true;
+      errorBox.innerHTML = '';
+      try {
+        const resp = await sendJSON('POST', '/api/persona/tune', {
+          messages: collectMessages(),
+          expected: $('#persona-tune-expected', form).value.trim(),
+        }, 180000);
+        if (!resp || !resp.suggestion) {
+          errorBox.innerHTML = '<div class="inline-error">模型没有给出可用的人设补充，请换个说法再试</div>';
+          btn.disabled = false;
+          return;
+        }
+        if (resp.applied) {
+          toast(resp.saved === false ? '已应用人设微调，但写入配置文件失败' : '人设微调已应用');
+          modal.close();
+          if (onDone) await onDone();
+        } else {
+          errorBox.innerHTML = `<div class="notice notice-warn">${icon('i-alert')}<span>生成的建议未能应用</span></div>`;
+          btn.disabled = false;
+        }
+      } catch (e) {
+        errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+        btn.disabled = false;
+      }
+    }
+  });
+}
+
 async function renderConfig(view) {
   const load = async () => {
     const [config, schema, presets] = await Promise.all([
@@ -1408,6 +1509,7 @@ async function renderConfig(view) {
           .catch((err) => { target.disabled = false; toast(`恢复默认人设失败：${err.message}`, 'error'); });
         return;
       }
+      if (target.id === 'persona-tune-btn') { openPersonaTune(load); return; }
       if (target.id === 'config-reload-btn') {
         if (configDirty && !window.confirm('有未保存的修改，重新载入会丢弃它们。确定继续吗？')) return;
         load().catch((err) => toast(`重新载入失败：${err.message}`, 'error'));

@@ -164,6 +164,8 @@ class SessionDecisionInput:
     history: tuple[Message, ...]
     memory_hits: tuple[MemoryHit, ...] | None
     relation_directive: str
+    # 身份 / 时间 / 场景人设等额外指引段（按顺序拼在 system 段里）
+    extra_directives: tuple[str, ...] = ()
 
 
 class DecisionEngine:
@@ -257,6 +259,7 @@ class DecisionEngine:
         history: list[Message],
         batch_size: int,
         memory_context: list[str] | None = None,
+        extra_directives: Sequence[str] | None = None,
     ) -> tuple[Decision, list[MessageEvent]]:
         """兼容入口：内部 drain 一次后委托 decide_batch；返回二元组不变。"""
         events = queue.drain(limit=batch_size)
@@ -268,6 +271,7 @@ class DecisionEngine:
             history=tuple(history),
             memory_hits=None,
             relation_directive="",
+            extra_directives=tuple(extra_directives or ()),
         )
         decision = await self._assemble_and_call(inp, memory_context or None)
         return decision, events
@@ -302,6 +306,10 @@ class DecisionEngine:
         legacy_memory_context: list[str] | None,
     ) -> Decision:
         sections: list[str] = []
+        for directive in inp.extra_directives:
+            text = (directive or "").strip()
+            if text:
+                sections.append(text)
         if legacy_memory_context is not None:
             # 旧测试断言的记忆文本原样进 system 段，不走来源格式化
             sections.append(

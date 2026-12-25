@@ -18,6 +18,11 @@ from edream.core.conversation import (
 )
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
 from edream.core.events import AttentionQueue, MessageEvent
+from edream.core.prompt_context import (
+    build_identity_lines,
+    build_scene_directive,
+    format_current_time,
+)
 from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef, mask_identifiers
 from edream.core.proactive import ProactiveEngine, ProactiveSession
 from edream.core.relation import (
@@ -329,6 +334,7 @@ class AgentCore(AgentDeliveryMixin):
     def submit(self, event: MessageEvent) -> None:
         """唯一入站收口：先刷新静默状态，再入注意力队列。"""
         key = self._key_for(event)
+        self._remember_identity(event)
         if self.proactive is not None:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
@@ -391,6 +397,7 @@ class AgentCore(AgentDeliveryMixin):
         自己处理这一条则结果确定。指令与钩子照常先跑。
         """
         key = self._key_for(event)
+        self._remember_identity(event)
         if self.proactive is not None:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
@@ -424,6 +431,49 @@ class AgentCore(AgentDeliveryMixin):
             self._release_target(event)
         return woken
 
+    def _remember_identity(self, event: MessageEvent) -> None:
+        """把平台给的昵称 / 头像记进用户画像（只在有变化时写盘）。"""
+        if self.profiles is None:
+            return
+        if not event.sender_name and not event.avatar:
+            return
+        try:
+            self.profiles.remember_identity(
+                event.user_id, nickname=event.sender_name, avatar=event.avatar
+            )
+        except Exception:  # noqa: BLE001 — 身份写入失败只记原因，不记昵称 / 头像
+            logger.warning("用户身份写入失败: reason=profile_write_error")
+
+    def _prompt_directives(self, events: Sequence[MessageEvent]) -> tuple[str, ...]:
+        """本轮 system 段的额外指引：时间、对话对象昵称 / 头像、私聊 / 群聊场景人设。"""
+        persona = self._config.persona
+        directives: list[str] = []
+        if persona.show_time:
+            try:
+                directives.append(format_current_time(persona.timezone))
+            except Exception:  # noqa: BLE001 — 时区异常只跳过时间注入
+                logger.warning("当前时间注入失败: 时区配置不可用")
+        speakers: list[tuple[str, str, str]] = []
+        for event in events:
+            nickname = event.sender_name
+            avatar = event.avatar
+            if self.profiles is not None:
+                try:
+                    profile = self.profiles.get(event.user_id)
+                except Exception:  # noqa: BLE001 — 画像读取失败时退回事件自带身份
+                    profile = {}
+                nickname = nickname or str(profile.get("nickname") or "")
+                avatar = avatar or str(profile.get("avatar") or "")
+            speakers.append((event.user_id, nickname, avatar))
+        directives.extend(build_identity_lines(speakers))
+        chat_type = "group" if any(
+            event.chat_type == "group" or event.group_id for event in events
+        ) else "private"
+        scene = build_scene_directive(chat_type, persona.private_prompt, persona.group_prompt)
+        if scene:
+            directives.append(scene)
+        return tuple(directives)
+
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""
         history = self.conversation_store.get_history(LEGACY_KEY)
@@ -447,6 +497,7 @@ class AgentCore(AgentDeliveryMixin):
             history=history,
             batch_size=batch_size,
             memory_context=memory_context or None,
+            extra_directives=self._prompt_directives(remaining),
         )
         if decision.action == "reply" and decision.reply and events:
             for event in events:
@@ -492,6 +543,7 @@ class AgentCore(AgentDeliveryMixin):
                 history=tuple(history),
                 memory_hits=tuple(hits) or None,
                 relation_directive=directive,
+                extra_directives=self._prompt_directives(events),
             )
         )
         if decision.action != "reply" or not decision.reply:

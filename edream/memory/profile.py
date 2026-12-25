@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
 # 画像默认结构（M2 反思任务在此基础上蒸馏更新）
 DEFAULT_PROFILE: dict = {
     "nickname": "",
+    "avatar": "",
     "preferences": [],
     "interactions": 0,
     "relation": "",
@@ -127,6 +128,21 @@ class UserProfileStore:
         profile["interactions"] = int(profile.get("interactions", 0)) + step
         self.update(user_id, profile)
         return int(profile["interactions"])
+
+    def remember_identity(self, user_id: str, nickname: str = "", avatar: str = "") -> None:
+        """记录平台里看到的昵称 / 头像（只在有变化时写盘，避免每条消息都落库）。"""
+        if not user_id:
+            return
+        patch: dict = {}
+        current = self.get(user_id)
+        clean_name = str(nickname or "").strip()
+        clean_avatar = str(avatar or "").strip()
+        if clean_name and clean_name != current.get("nickname"):
+            patch["nickname"] = clean_name
+        if clean_avatar and clean_avatar != current.get("avatar"):
+            patch["avatar"] = clean_avatar
+        if patch:
+            self.update(user_id, patch)
 
     def all_user_ids(self, limit: int | None = None) -> list[str]:
         """全部已建画像的用户 id（自动投喂遍历用）；limit 给定时在 SQL 层截断。"""

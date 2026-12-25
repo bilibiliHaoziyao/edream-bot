@@ -76,6 +76,10 @@ segment_min_chars = 4              # 短于该字数的片段并入相邻消息�
 [persona]
 name = "忆梦"
 prompt = "你是忆梦……"              # 不写这一行就用内置默认人格
+private_prompt = ""              # 私聊专属人设补充（留空不追加）
+group_prompt = ""                # 群聊专属人设补充（留空不追加）
+show_time = true                 # 每次决策把当前时间写进提示词
+timezone = ""                    # 注入时间的时区（如 Asia/Shanghai），留空用系统本地时区
 
 [search]                          # 联网搜索（内置 web_search / web_fetch）
 backend = "off"                   # off / bocha / tavily / deepseek / custom
@@ -310,6 +314,26 @@ WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置�
 
 `persona.prompt` 的出厂值是自然、真诚、简洁的陪伴型人格：清楚自己是 AI、像朋友一样说话、查资料时先用工具、不编造事实、不冒充真人。默认文本在 `edream/config/persona_default.py`，可在 WebUI「配置 → 人格」里随时改；「恢复默认人设」按钮可一键还原。反思任务只往后追加建议，不会截断这份原文。
 旧版（0.5.x 群友玩梗角色卡）的出厂人设会在加载时自动迁移为新默认；用户自己改过的人设、或已追加的进化记录不会被覆盖。
+
+### 提示词里的身份信息
+
+每次决策时，系统提示词会按需追加几段上下文（见 `edream/core/prompt_context.py`）：
+
+| 片段 | 来源 | 说明 |
+|---|---|---|
+| 当前时间 | `persona.show_time` + `persona.timezone` | 形如「当前时间：2026-12-25 14:30（周五）」；关掉 `show_time` 不注入 |
+| 对话对象 | 事件里的昵称 / 头像，回落到用户画像 | 形如「正在和你对话的人：昵称「小明」（user_id: u1），头像：…」；记忆键仍用 user_id |
+| 私聊 / 群聊人设 | `persona.private_prompt` / `persona.group_prompt` | 按本轮场景只追加对应那一条，留空不追加 |
+
+平台给的昵称与头像会顺手记进用户画像（`UserProfileStore.remember_identity`，只在有变化时写盘）。
+
+### 人设微调
+
+在 WebUI「配置 → 人格」点「人设微调」：填 5–10 条他人说过的话 + 一句期望输出，模型会总结一段 1–3 句的人设补充，追加到「人格设定」末尾的「反思进化记录」区（不覆盖基础人格）。
+
+- 后端接口：`POST /api/persona/tune`，入参 `{"messages": [...], "expected": "..."}`；成功返回 `suggestion` / `persona_prompt` / `applied` / `saved`，并热更 + 落盘。
+- 条数不在 5–10 之间或期望输出为空时返回 400；模型输出经防注入清洗（与反思任务共用规则），解析失败返回空建议不写入。
+
 
 ## 联网搜索
 

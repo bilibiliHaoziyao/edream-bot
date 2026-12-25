@@ -380,6 +380,13 @@ class PresetIn(BaseModel):
     mode: str
 
 
+class PersonaTuneIn(BaseModel):
+    """人设微调入参：5–10 条他人消息 + 期望输出。"""
+
+    messages: list[str] = Field(default_factory=list)
+    expected: str = ""
+
+
 class AdminsIn(BaseModel):
     """管理员名单入参：每项一个用户 id（OneBot 填 QQ 号，官方机器人填 openid）。"""
 
@@ -722,6 +729,40 @@ def create_webui_app(
             "restart_required": result.restart_required,
             "persona": {"name": config.persona.name, "prompt": config.persona.prompt},
         }
+
+    @app.post("/api/persona/tune", dependencies=[Depends(auth)])
+    async def persona_tune(body: PersonaTuneIn) -> dict[str, Any]:
+        """人设微调：5–10 条他人消息 + 期望输出 → 生成人设补充建议，可选直接应用。"""
+        from edream.memory.persona_tune import tune_persona
+
+        llm = agent._llm  # noqa: SLF001 — WebUI 与 Agent 共用当前模型
+        try:
+            result = await tune_persona(
+                llm, config.persona.prompt, list(body.messages), body.expected
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        response: dict[str, Any] = {
+            "suggestion": result.suggestion,
+            "persona_prompt": result.persona_prompt,
+            "applied": False,
+            "saved": False,
+        }
+        if result.persona_prompt:
+            async with config_lock:
+                try:
+                    patch = config.apply_runtime_patch(
+                        {"persona": {"prompt": result.persona_prompt}}
+                    )
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise HTTPException(status_code=400, detail=f"应用人设微调失败: {exc}")
+                if patch.reloaded:
+                    agent.sync_runtime_config(patch.reloaded)
+                response["saved"] = save_config_file(
+                    patch.saved_config, resolve_config_path(config_path)
+                )
+                response["applied"] = True
+        return response
 
     @app.get("/api/presets", dependencies=[Depends(auth)])
     async def presets_get() -> dict[str, Any]:

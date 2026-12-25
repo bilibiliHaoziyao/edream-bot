@@ -114,15 +114,24 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
     if not isinstance(sender_info, dict):
         sender_info = {}
     sender_name = str(sender_info.get("card") or sender_info.get("nickname") or "")
+    avatar = str(sender_info.get("avatar") or data.get("avatar") or "")
     message_type = data.get("message_type")
     if message_type == "private":
-        return ParsedInbound("private", sender, sender, text, sender_name=sender_name, is_at=is_at)
+        return ParsedInbound(
+            "private", sender, sender, text, sender_name=sender_name, avatar=avatar, is_at=is_at
+        )
     if message_type == "group":
         group_id = data.get("group_id")
         if group_id is None:
             return None
         return ParsedInbound(
-            "group", str(group_id), sender, text, sender_name=sender_name, is_at=is_at
+            "group",
+            str(group_id),
+            sender,
+            text,
+            sender_name=sender_name,
+            avatar=avatar,
+            is_at=is_at,
         )
     return None
 

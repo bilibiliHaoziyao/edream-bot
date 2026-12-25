@@ -84,6 +84,26 @@
       "type": "text",
       "hint": "忆梦的自我设定，会作为系统提示词参与每次回复"
     },
+    "persona.private_prompt": {
+      "label": "私聊专属人设",
+      "type": "text",
+      "hint": "私聊场景额外追加的人格补充，留空不追加"
+    },
+    "persona.group_prompt": {
+      "label": "群聊专属人设",
+      "type": "text",
+      "hint": "群聊场景额外追加的人格补充，留空不追加"
+    },
+    "persona.show_time": {
+      "label": "注入当前时间",
+      "type": "bool",
+      "hint": "每次决策时把当前时间写进提示词"
+    },
+    "persona.timezone": {
+      "label": "提示词时区",
+      "type": "str",
+      "hint": "注入时间使用的时区名（如 Asia/Shanghai），留空用系统本地时区"
+    },
 
     "memory.enabled": { "label": "启用长期记忆", "type": "bool", "restart": true },
     "memory.top_k": { "label": "每次检索条数", "type": "int", "min": 1, "hint": "每次召回取最相关的几条记忆" },
