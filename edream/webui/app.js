@@ -235,6 +235,79 @@ function bindRetry(root, fn) {
   if (btn) btn.addEventListener('click', fn);
 }
 
+/* ---------------- 配置弹窗（可复用） ---------------- */
+
+let activeModal = null;
+
+function closeModal() {
+  if (!activeModal) return;
+  const modal = activeModal;
+  activeModal = null;
+  document.removeEventListener('keydown', modal.onKey, true);
+  modal.wrap.remove();
+  if (modal.onClose) modal.onClose();
+}
+
+/* 打开配置弹窗：标题 + 内容 + 关闭；Esc / 点遮罩 / 关闭按钮都能关。
+   返回 { wrap, body, setTitle, setHTML, close }，调用方可复用同一个弹窗切换阶段
+   （例如「先选预设 → 再填配置」）。 */
+function openConfigModal({ title, html = '', size = 'md', onClose = null }) {
+  closeModal();
+  const host = document.querySelector('.ba-theme') || document.body;
+  const wrap = document.createElement('div');
+  wrap.className = 'ed-modal';
+  wrap.innerHTML = `<div class="ba-panel panel ed-modal__box ed-modal__box--${esc(size)}" role="dialog" aria-modal="true" aria-labelledby="ed-modal-title">
+    <header class="panel-head">${icon('i-config', 'panel-icon')}<h3 id="ed-modal-title">${esc(title)}</h3>
+      <div class="head-side"><button type="button" class="ba-button ba-button--secondary ba-button--sm" data-modal-close aria-label="关闭弹窗">关闭</button></div>
+    </header>
+    <div class="panel-body ed-modal__body">${html}</div>
+  </div>`;
+  const body = $('.ed-modal__body', wrap);
+  const titleEl = $('#ed-modal-title', wrap);
+  const modal = { wrap, body, setTitle };
+  modal.onClose = onClose;
+  modal.setHTML = (content) => { body.innerHTML = content; body.scrollTop = 0; };
+  modal.onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
+  };
+  function setTitle(next) { titleEl.textContent = next; }
+  modal.close = closeModal;
+  wrap.addEventListener('mousedown', (e) => {
+    if (e.target === wrap) closeModal();
+  });
+  wrap.addEventListener('click', (e) => {
+    if (e.target.closest('[data-modal-close]')) closeModal();
+  });
+  document.addEventListener('keydown', modal.onKey, true);
+  host.appendChild(wrap);
+  activeModal = modal;
+  return modal;
+}
+
+/* 必填校验：checks() 返回错误文本数组；有错误时禁用保存并提示，改过字段后实时更新 */
+function bindFormGuard(root, checks, saveBtn, errorBox) {
+  let touched = false;
+  const render = () => {
+    const errors = checks();
+    if (errorBox) {
+      if (errors.length && !touched) {
+        errorBox.innerHTML = '<span class="label-hint">填写必填项后才能保存</span>';
+      } else {
+        errorBox.innerHTML = errors.length
+          ? `<div class="inline-error"><ul>${errors.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>`
+          : '';
+      }
+    }
+    if (saveBtn) saveBtn.disabled = errors.length > 0;
+    return errors;
+  };
+  const onEdit = () => { touched = true; render(); };
+  root.addEventListener('input', onEdit);
+  root.addEventListener('change', onEdit);
+  render();
+  return render;
+}
+
 /* ---------------- 数据格式化 ---------------- */
 
 function fmtUptime(sec) {
@@ -396,6 +469,7 @@ function route() {
     configDirty = false;
   }
   clearTimers();
+  closeModal();
   routeSeq += 1;
   activeRoute = name;
   activeSettingsTab = name === 'settings' ? tab : '';
@@ -1476,10 +1550,10 @@ function adapterFieldHTML(field, value, masked) {
 function adapterFormHTML(type, inst) {
   const config = inst ? (inst.config || {}) : {};
   const fields = (type.fields || []).map((field) => adapterFieldHTML(
-    field, config[field.name], field.type === 'secret' && config[field.name] === SECRET_MASK,
+    field, config[field.name] == null && field.default != null ? field.default : config[field.name],
+    field.type === 'secret' && config[field.name] === SECRET_MASK,
   )).join('');
   return `<div class="adapter-form" id="adapter-form" data-type="${esc(type.type)}"${inst ? ` data-id="${esc(inst.id)}"` : ''}>
-    <h4>${inst ? `编辑「${esc(inst.name)}」` : `添加「${esc(type.label)}」`}</h4>
     ${type.description ? `<p class="ba-help">${esc(type.description)}</p>` : ''}
     ${riskNoticeHTML(type.risk)}
     ${fields}
@@ -1529,6 +1603,89 @@ function readAdapterForm(root, type) {
   return config;
 }
 
+/* 必填校验：空文本 / 未选的必填项 / 非法数字 / 非法实例 id 都拦在保存前 */
+function adapterProblems(root, type, inst) {
+  const problems = [];
+  (type.fields || []).forEach((field) => {
+    const el = $(`[data-afield="${field.name}"]`, root);
+    if (!el) return;
+    if (field.type === 'bool' || field.type === 'select') return;
+    const raw = String(el.value == null ? '' : el.value).trim();
+    const masked = field.type === 'secret' && el.dataset.masked === '1';
+    if (field.type === 'int' || field.type === 'float') {
+      if (raw === '') {
+        if (field.required) problems.push(`「${field.label}」不能为空`);
+        return;
+      }
+      const num = Number(raw);
+      if (!Number.isFinite(num) || (field.type === 'int' && !Number.isInteger(num))) {
+        problems.push(`「${field.label}」需要填写${field.type === 'int' ? '整数' : '数字'}`);
+      }
+      return;
+    }
+    if (field.required && !masked && raw === '') problems.push(`「${field.label}」不能为空`);
+  });
+  if (!inst) {
+    const id = $('#af-id', root).value.trim();
+    if (id && !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) {
+      problems.push('实例 id 只能包含小写字母、数字、下划线、连字符，以字母或数字开头，最长 32 位');
+    }
+  }
+  return problems;
+}
+
+/* 在当前位置渲染平台配置表单（弹窗里用）：绑定必填校验与保存；返回 { form, modal } */
+function mountAdapterForm(type, inst, modal, onSaved) {
+  const form = $('#adapter-form', modal.body);
+  const errorBox = $('#adapter-form-error', form);
+  const saveBtn = $('#adapter-save', form);
+  bindFormGuard(form, () => adapterProblems(form, type, inst), saveBtn, errorBox);
+  form.addEventListener('input', (event) => {
+    const el = event.target;
+    if (el.dataset && el.dataset.ftype === 'secret') el.dataset.masked = '0';
+  });
+  form.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    if (btn.id === 'adapter-cancel') { modal.close(); return; }
+    if (btn.dataset.clearSecret) {
+      const input = $(`[data-afield="${btn.dataset.clearSecret}"]`, form);
+      input.dataset.masked = '0';
+      input.value = '';
+      input.placeholder = '保存后清空';
+      btn.remove();
+      return;
+    }
+    if (btn.id !== 'adapter-save') return;
+    const problems = adapterProblems(form, type, inst);
+    if (problems.length) {
+      errorBox.innerHTML = `<div class="inline-error"><ul>${problems.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>`;
+      return;
+    }
+    const payload = {
+      type: type.type,
+      name: $('#af-name', form).value.trim(),
+      enabled: $('#af-enabled', form).checked,
+      config: readAdapterForm(form, type),
+    };
+    if (!inst) {
+      const id = $('#af-id', form).value.trim();
+      if (id) payload.id = id;
+    }
+    btn.disabled = true;
+    try {
+      await sendJSON(inst ? 'PUT' : 'POST', inst ? `/api/adapters/${encodeURIComponent(inst.id)}` : '/api/adapters', payload);
+      toast(inst ? `已更新「${payload.name || inst.name}」` : `平台「${payload.name || type.label}」已添加`);
+      modal.close();
+      await onSaved();
+    } catch (e) {
+      errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+      btn.disabled = false;
+    }
+  });
+  return form;
+}
+
 async function renderPlatforms(view) {
   let data = { types: [], instances: [] };
   const typeOf = (type) => (data.types || []).find((item) => item.type === type);
@@ -1542,77 +1699,65 @@ async function renderPlatforms(view) {
     view.innerHTML = `
       <section class="ba-panel panel">
         <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>已添加的平台</h3>
-          <div class="head-side"><button class="ba-button ba-button--secondary ba-button--sm" id="adapters-refresh">${icon('i-refresh')}刷新</button></div>
+          <div class="head-side">
+            <button class="ba-button ba-button--sm" id="adapters-add-btn">${icon('i-plugin')}添加平台</button>
+            <button class="ba-button ba-button--secondary ba-button--sm" id="adapters-refresh">${icon('i-refresh')}刷新</button>
+          </div>
         </header>
         <div class="panel-body">
           <p class="ba-help">添加、修改、停用、删除都即时生效，不用重启服务；同一种平台可以添加多个实例。</p>
-          <div id="adapter-form-host"></div>
-          ${instances.length ? `<div class="grid-plugins">${instances.map(adapterCardHTML).join('')}</div>` : emptyBox('还没有添加任何平台接入')}
-        </div>
-      </section>
-      <section class="ba-panel panel">
-        <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>可添加的平台</h3></header>
-        <div class="panel-body">
-          <p class="ba-help">内置平台与插件注册的平台都在这里；插件提供的平台会标出插件名，卸载插件后它的实例会自动停掉。</p>
-          <div class="grid-plugins">${types.map(adapterTypeCardHTML).join('')}</div>
+          ${instances.length ? `<div class="grid-plugins">${instances.map(adapterCardHTML).join('')}</div>` : emptyBox('还没有添加任何平台接入，点右上角「添加平台」开始')}
         </div>
       </section>`;
   };
-
   const openForm = (type, inst) => {
-    const host = $('#adapter-form-host', view);
-    if (!host) return;
     if (!type) { toast('该平台类型不可用（插件未加载或已卸载）', 'error'); return; }
-    host.innerHTML = adapterFormHTML(type, inst);
-    host.scrollIntoView({ block: 'nearest' });
+    const modal = openConfigModal({
+      title: inst ? `编辑「${inst.name}」` : `添加平台「${type.label}」`,
+      size: 'md',
+      html: adapterFormHTML(type, inst),
+    });
+    mountAdapterForm(type, inst, modal, load);
   };
 
-  const save = async (btn) => {
-    const form = $('#adapter-form', view);
-    if (!form) return;
-    const type = typeOf(form.dataset.type);
-    const inst = form.dataset.id ? instanceOf(form.dataset.id) : null;
-    const errorBox = $('#adapter-form-error', form);
-    let config;
-    try {
-      config = readAdapterForm(form, type);
-    } catch (e) {
-      errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
-      return;
-    }
-    const payload = {
-      type: type.type,
-      name: $('#af-name', form).value.trim(),
-      enabled: $('#af-enabled', form).checked,
-      config,
-    };
-    if (!inst) payload.id = $('#af-id', form).value.trim();
-    btn.disabled = true;
-    try {
-      await sendJSON(inst ? 'PUT' : 'POST', inst ? `/api/adapters/${encodeURIComponent(inst.id)}` : '/api/adapters', payload);
-      toast(inst ? `已更新「${payload.name || inst.name}」` : '平台已添加');
-      await load();
-    } catch (e) {
-      errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
-      btn.disabled = false;
-    }
+  /* 选择平台类型弹窗：列出全部可用类型，选一个进入配置；已有实例的页面也可从这里继续加 */
+  const openPicker = () => {
+    const types = Array.isArray(data.types) ? data.types : [];
+    const modal = openConfigModal({
+      title: '选择要添加的平台',
+      size: 'lg',
+      html: types.length
+        ? `<p class="ba-help">选一种平台，接着填写它的配置；填好必填项才能保存。</p>
+           <div class="grid-plugins">${types.map(adapterTypeCardHTML).join('')}</div>`
+        : emptyBox('没有可添加的平台类型（插件未加载或已卸载）'),
+    });
+    modal.body.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-adapter-add]');
+      if (!btn) return;
+      const type = typeOf(btn.dataset.adapterAdd);
+      if (!type) return;
+      /* 先关掉选择弹窗，再开配置弹窗 */
+      modal.close();
+      openForm(type, null);
+    });
   };
 
   view.addEventListener('click', async (event) => {
     const btn = event.target.closest('button');
     if (!btn || !view.contains(btn)) return;
     if (btn.id === 'adapters-refresh') { load().catch(showError); return; }
-    if (btn.id === 'adapter-cancel') { $('#adapter-form-host', view).innerHTML = ''; return; }
-    if (btn.id === 'adapter-save') { save(btn); return; }
+    if (btn.id === 'adapters-add-btn') { openPicker(); return; }
+    if (btn.id === 'adapter-cancel') { closeModal(); return; }
+    if (btn.id === 'adapter-save') { return; /* 表单在弹窗里，由弹窗自己的监听处理 */ }
     if (btn.dataset.clearSecret) {
       const input = $(`[data-afield="${btn.dataset.clearSecret}"]`, view);
+      if (!input) return;
       input.dataset.masked = '0';
       input.value = '';
       input.placeholder = '保存后清空';
       btn.remove();
       return;
     }
-    if (btn.dataset.adapterAdd) { openForm(typeOf(btn.dataset.adapterAdd), null); return; }
     const act = btn.dataset.adapterAct;
     if (!act) return;
     const inst = instanceOf(btn.dataset.id);
@@ -1637,12 +1782,6 @@ async function renderPlatforms(view) {
       showError(e);
       btn.disabled = false;
     }
-  });
-
-  /* 动过掩码框就按真实输入提交（清空即清除），不再原样回传掩码 */
-  view.addEventListener('input', (event) => {
-    const el = event.target;
-    if (el.dataset && el.dataset.ftype === 'secret') el.dataset.masked = '0';
   });
 
   try {
@@ -1697,7 +1836,6 @@ function providerFormHTML(data, presetKey, provider) {
   const isMock = type === 'mock';
   const masked = isEdit && provider.api_key === SECRET_MASK;
   const models = isEdit ? (provider.models || []) : [];
-  const title = isEdit ? `编辑「${provider.name}」` : `添加「${preset ? preset.label : '模型服务'}」`;
   const connection = isMock
     ? '<p class="ba-help">离线 Mock：不联网，按固定规则回话，用于演示与自检。</p>'
     : `<div class="field">
@@ -1719,7 +1857,6 @@ function providerFormHTML(data, presetKey, provider) {
       </div><datalist id="pf-models">${models.map((model) => `<option value="${esc(model)}"></option>`).join('')}</datalist></div>
     </div>`;
   return `<div class="adapter-form" id="provider-form" data-preset="${esc(isEdit ? '' : presetKey)}"${isEdit ? ` data-id="${esc(provider.id)}"` : ''}>
-    <h4>${esc(title)}</h4>
     ${preset && preset.note ? `<p class="ba-help">${esc(preset.note)}</p>` : ''}
     ${connection}
     <div class="field">
@@ -1758,39 +1895,25 @@ async function renderModels(view) {
   const load = async () => {
     data = await getJSON('/api/providers');
     const providers = Array.isArray(data.providers) ? data.providers : [];
-    const presets = Array.isArray(data.presets) ? data.presets : [];
     view.innerHTML = `
       ${data.legacy ? `<div class="notice notice-warn">${icon('i-alert')}<span>当前仍在使用旧配置（llm.provider / base_url / api_key / model）。在下面添加第一个模型服务后，它会自动成为当前服务，旧字段跟着当前服务走。</span></div>` : ''}
       <section class="ba-panel panel">
         <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>已添加的模型服务</h3>
-          <div class="head-side"><button class="ba-button ba-button--secondary ba-button--sm" id="providers-refresh">${icon('i-refresh')}刷新</button></div>
+          <div class="head-side">
+            <button class="ba-button ba-button--sm" id="providers-add-btn">${icon('i-zap')}添加模型服务</button>
+            <button class="ba-button ba-button--secondary ba-button--sm" id="providers-refresh">${icon('i-refresh')}刷新</button>
+          </div>
         </header>
         <div class="panel-body">
           <p class="ba-help">切换当前服务即时生效，不用重启；决策、情绪、关系、反思等所有组件一起跟着换。</p>
-          <div id="provider-form-host"></div>
-          ${providers.length ? `<div class="grid-plugins">${providers.map(providerCardHTML).join('')}</div>` : emptyBox('还没有添加模型服务')}
-        </div>
-      </section>
-      <section class="ba-panel panel">
-        <header class="panel-head">${icon('i-zap', 'panel-icon')}<h3>可添加的模型服务</h3></header>
-        <div class="panel-body">
-          <p class="ba-help">选一个预设就只需要填 API Key；接口地址自动填好，模型可以从列表里选。</p>
-          <div class="grid-plugins">${presets.map(providerPresetCardHTML).join('')}</div>
+          ${providers.length ? `<div class="grid-plugins">${providers.map(providerCardHTML).join('')}</div>` : emptyBox('还没有添加模型服务，点右上角「添加模型服务」开始')}
         </div>
       </section>`;
   };
 
-  const openForm = (presetKey, provider) => {
-    const host = $('#provider-form-host', view);
-    if (!host) return;
-    fetchedModels = provider ? (provider.models || []) : [];
-    host.innerHTML = providerFormHTML(data, presetKey, provider);
-    host.scrollIntoView({ block: 'nearest' });
-  };
-
   /* 表单当前值；已保存的密钥没动过时仍提交掩码（后端按 id 换回原值） */
-  const formValues = () => {
-    const form = $('#provider-form', view);
+  const formValues = (modal) => {
+    const form = $('#provider-form', modal.body);
     const isEdit = !!form.dataset.id;
     const preset = presetOf(form.dataset.preset);
     const provider = isEdit ? providerOf(form.dataset.id) : null;
@@ -1802,6 +1925,7 @@ async function renderModels(view) {
       form,
       isEdit,
       provider,
+      preset,
       payload: {
         preset: isEdit ? '' : form.dataset.preset,
         type,
@@ -1824,8 +1948,27 @@ async function renderModels(view) {
     headers: values.payload.headers,
   });
 
-  const fetchModels = async (btn) => {
-    const values = formValues();
+  /* 必填校验：接口地址 / 模型 / 新服务的 id 规则；已保存的密钥用掩码不算空 */
+  const providerProblems = (modal) => {
+    const { form, isEdit, preset, payload } = formValues(modal);
+    const problems = [];
+    if (payload.type !== 'mock') {
+      if (!payload.base_url) problems.push('「接口地址」不能为空');
+      else if (!/^https?:\/\//i.test(payload.base_url)) problems.push('「接口地址」必须以 http:// 或 https:// 开头');
+      if (!payload.model) problems.push('「模型」不能为空');
+    }
+    if (!isEdit) {
+      const id = $('#pf-id', form).value.trim();
+      const baseId = id || (payload.preset || '').trim();
+      if (baseId && !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(baseId)) {
+        problems.push('服务 id 只能包含小写字母、数字、下划线、连字符，以字母或数字开头，最长 32 位');
+      }
+    }
+    return problems;
+  };
+
+  const fetchModels = async (btn, modal) => {
+    const values = formValues(modal);
     const result = $('#pf-result', values.form);
     if (!values.payload.base_url) { result.innerHTML = '<div class="inline-error">请先填写接口地址</div>'; return; }
     btn.disabled = true;
@@ -1840,8 +1983,8 @@ async function renderModels(view) {
     btn.disabled = false;
   };
 
-  const test = async (btn) => {
-    const values = formValues();
+  const test = async (btn, modal) => {
+    const values = formValues(modal);
     const result = $('#pf-result', values.form);
     if (!values.payload.base_url || !values.payload.model) { result.innerHTML = '<div class="inline-error">接口地址与模型名都要填</div>'; return; }
     btn.disabled = true;
@@ -1857,15 +2000,24 @@ async function renderModels(view) {
     btn.disabled = false;
   };
 
-  const save = async (btn) => {
-    const values = formValues();
+  const save = async (btn, modal) => {
+    const values = formValues(modal);
     const errorBox = $('#pf-error', values.form);
-    if (!values.isEdit) values.payload.id = $('#pf-id', values.form).value.trim();
+    const problems = providerProblems(modal);
+    if (problems.length) {
+      errorBox.innerHTML = `<div class="inline-error"><ul>${problems.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>`;
+      return;
+    }
+    if (!values.isEdit) {
+      const typedId = $('#pf-id', values.form).value.trim();
+      if (typedId) values.payload.id = typedId;
+    }
     btn.disabled = true;
     try {
       const path = values.isEdit ? `/api/providers/${encodeURIComponent(values.provider.id)}` : '/api/providers';
       await sendJSON(values.isEdit ? 'PUT' : 'POST', path, values.payload);
       toast(values.isEdit ? `已更新「${values.payload.name || values.provider.name}」` : '模型服务已添加');
+      modal.close();
       await load();
     } catch (e) {
       errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
@@ -1873,23 +2025,64 @@ async function renderModels(view) {
     }
   };
 
+  const openForm = (presetKey, provider) => {
+    fetchedModels = provider ? (provider.models || []) : [];
+    const modal = openConfigModal({
+      title: provider ? `编辑「${provider.name}」` : '添加模型服务',
+      size: 'md',
+      html: providerFormHTML(data, presetKey, provider),
+    });
+    const form = $('#provider-form', modal.body);
+    const errorBox = $('#pf-error', form);
+    const guard = bindFormGuard(form, () => providerProblems(modal), $('#pf-save', form), errorBox);
+    form.addEventListener('input', (event) => {
+      if (event.target.id === 'pf-api-key') event.target.dataset.masked = '0';
+    });
+    form.addEventListener('click', async (event) => {
+      const btn = event.target.closest('button');
+      if (!btn) return;
+      if (btn.id === 'pf-cancel') { modal.close(); return; }
+      if (btn.id === 'pf-clear-key') {
+        const input = $('#pf-api-key', form);
+        input.dataset.masked = '0';
+        input.value = '';
+        input.placeholder = '保存后清空';
+        btn.remove();
+        guard();
+        return;
+      }
+      if (btn.id === 'pf-fetch') { fetchModels(btn, modal); return; }
+      if (btn.id === 'pf-test') { test(btn, modal); return; }
+      if (btn.id === 'pf-save') { save(btn, modal); return; }
+    });
+    guard();
+  };
+
+  /* 选择预设弹窗（步骤一）：选好后进入配置表单（步骤二） */
+  const openPicker = () => {
+    const presets = Array.isArray(data.presets) ? data.presets : [];
+    const modal = openConfigModal({
+      title: '选择模型服务预设',
+      size: 'lg',
+      html: presets.length
+        ? `<p class="ba-help">选一个预设，接口地址会自动填好，你只需要补密钥与模型名。</p>
+           <div class="grid-plugins">${presets.map(providerPresetCardHTML).join('')}</div>`
+        : emptyBox('没有可用的模型服务预设'),
+    });
+    modal.body.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-provider-add]');
+      if (!btn) return;
+      /* 预设卡片里的「获取密钥」是外链，不是 button，不会走到这里 */
+      modal.close();
+      openForm(btn.dataset.providerAdd, null);
+    });
+  };
+
   view.addEventListener('click', async (event) => {
     const btn = event.target.closest('button');
     if (!btn || !view.contains(btn)) return;
     if (btn.id === 'providers-refresh') { load().catch(showError); return; }
-    if (btn.id === 'pf-cancel') { $('#provider-form-host', view).innerHTML = ''; return; }
-    if (btn.id === 'pf-save') { save(btn); return; }
-    if (btn.id === 'pf-fetch') { fetchModels(btn); return; }
-    if (btn.id === 'pf-test') { test(btn); return; }
-    if (btn.id === 'pf-clear-key') {
-      const input = $('#pf-api-key', view);
-      input.dataset.masked = '0';
-      input.value = '';
-      input.placeholder = '保存后清空';
-      btn.remove();
-      return;
-    }
-    if (btn.dataset.providerAdd) { openForm(btn.dataset.providerAdd, null); return; }
+    if (btn.id === 'providers-add-btn') { openPicker(); return; }
     const act = btn.dataset.providerAct;
     if (!act) return;
     const provider = providerOf(btn.dataset.id);
@@ -1910,11 +2103,6 @@ async function renderModels(view) {
       showError(e);
       btn.disabled = false;
     }
-  });
-
-  /* 动过掩码框就按真实输入提交（清空即清除），不再原样回传掩码 */
-  view.addEventListener('input', (event) => {
-    if (event.target.id === 'pf-api-key') event.target.dataset.masked = '0';
   });
 
   try {
