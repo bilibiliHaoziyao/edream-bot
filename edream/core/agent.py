@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Sequence
 
 from edream.config import AppConfig
+from edream.config.persona_default import migrate_persona_prompt
 from edream.core.agent_delivery import AgentDeliveryMixin
 from edream.core.conversation import (
     LEGACY_KEY,
@@ -16,7 +18,12 @@ from edream.core.conversation import (
     session_key_of,
 )
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
-from edream.core.events import AttentionQueue, MessageEvent
+from edream.core.events import AttentionQueue, MessageEvent, one_line
+from edream.core.prompt_context import (
+    build_identity_lines,
+    build_scene_directive,
+    format_current_time,
+)
 from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef, mask_identifiers
 from edream.core.proactive import ProactiveEngine, ProactiveSession
 from edream.core.relation import (
@@ -99,6 +106,7 @@ class AgentCore(AgentDeliveryMixin):
             segmented_reply=config.reply.segmented,
             max_segments=config.reply.max_segments,
             segment_min_chars=config.reply.segment_min_chars,
+            vision=config.llm.vision,
         )
         self.conversation_store = ConversationStore(config.core.short_term_window)
         self.conversation_store.bind_config(config.conversation)
@@ -107,6 +115,7 @@ class AgentCore(AgentDeliveryMixin):
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._reply_handlers: dict[str, ReplyHandler] = {}
         self._adapter_supervisor: Any | None = None
+        self.runtime_control: Any | None = None  # RuntimeControl：/restart 等指令或后台任务请求重启
         self._group_failures: dict[SessionKey, int] = {}  # 会话键 -> 连续处理失败轮数
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
@@ -129,7 +138,14 @@ class AgentCore(AgentDeliveryMixin):
         if persona_store is not None:
             restored = persona_store.get()
             if restored:
-                self.set_persona_prompt(restored)
+                # 人格库里的旧版出厂人设（群友玩梗角色卡）也一并迁移到新默认
+                migrated = migrate_persona_prompt(restored)
+                self.set_persona_prompt(migrated or restored)
+                if migrated and migrated != restored:
+                    try:
+                        persona_store.save(migrated)
+                    except Exception:  # noqa: BLE001 — 迁移落库失败不影响本次运行
+                        logger.exception("旧版默认人格迁移落库失败")
         self.reflection: ReflectionTask | None = None
         if (
             config.memory.enabled
@@ -137,14 +153,68 @@ class AgentCore(AgentDeliveryMixin):
             and self.memory is not None
             and profiles is not None
         ):
-            self.reflection = ReflectionTask(
-                memory=self.memory, profiles=profiles, llm=llm, agent=self,
-                persona_store=persona_store,
-                interval=config.memory.reflect_interval_hours * 3600.0,
-                recent_count=config.memory.reflect_recent_count,
-            )
+            self.reflection = self._build_reflection()
+        # 反思要点注入缓存：记忆库版本号变化时重新生成
+        self._insights_version = -1
+        self._insights_body = ""
+        self._tts: Any | None = None
+        self._tts_config: Any | None = None
+        self._sticker_store_cache: Any | None = None
+        self._sticker_config: Any | None = None
 
     # ---------- 装配 ----------
+
+    def _build_reflection(self) -> ReflectionTask | None:
+        """按当前配置构建反思任务（未启用长期记忆 / 无画像时返回 None）。"""
+        if self.memory is None or self.profiles is None:
+            return None
+        return ReflectionTask(
+            memory=self.memory,
+            profiles=self.profiles,
+            llm=self._llm,
+            agent=self,
+            persona_store=self.persona_store,
+            interval=self._config.memory.reflect_interval_hours * 3600.0,
+            recent_count=self._config.memory.reflect_recent_count,
+        )
+
+    def _sync_reflection(self) -> None:
+        """反思周期 / 条数热更：启用时按新间隔重新计时，关闭时停掉循环。"""
+        memory = self._config.memory
+        if not memory.enabled or self.memory is None or self.profiles is None:
+            return
+        if memory.reflect_interval_hours <= 0:
+            if self.reflection is not None and self.reflection.running:
+                if self._running:
+                    self._spawn(self.reflection.stop())
+                else:
+                    self.reflection.cancel()
+            return
+        if self.reflection is None:
+            self.reflection = self._build_reflection()
+            if self.reflection is not None and self._running:
+                self.reflection.start()
+            return
+        self.reflection.configure(
+            interval=memory.reflect_interval_hours * 3600.0,
+            recent_count=memory.reflect_recent_count,
+        )
+        if self._running and not self.reflection.running:
+            self.reflection.start()
+
+    async def reflect_now(self) -> Any:
+        """立即执行一次反思（WebUI 手动触发）；仅启用长期记忆与画像时可用。"""
+        if not self._config.memory.enabled or self.memory is None or self.profiles is None:
+            raise ValueError("长期记忆或用户画像未启用，无法执行反思")
+        task = self.reflection or self._build_reflection()
+        if task is None:
+            raise ValueError("无法构建反思任务")
+        # 用当前配置刷新一次，避免不重启时仍按旧条数反思
+        task.configure(
+            interval=self._config.memory.reflect_interval_hours * 3600.0,
+            recent_count=self._config.memory.reflect_recent_count,
+        )
+        return await task.reflect()
 
     def _build_system_prompt(self) -> str:
         persona = self._config.persona
@@ -190,6 +260,8 @@ class AgentCore(AgentDeliveryMixin):
         if any(key.startswith("llm.") for key in keys) and self._llm_router is not None:
             # 模型服务热切换：重建失败时路由器保持原服务不动，只记日志
             self._spawn(self.reload_llm())
+        if any(key.startswith("llm.") for key in keys):
+            self.decision_engine.set_vision(self._config.llm.vision)
         if any(key.startswith("emotion.") for key in keys):
             if self._config.emotion.enabled:
                 fallback = (
@@ -202,7 +274,23 @@ class AgentCore(AgentDeliveryMixin):
                 self.decision_engine.set_emotion_engine(None)
         if "relation.tier_boundaries" in keys and self.relation_engine is not None:
             self.relation_engine.set_tier_boundaries(self._config.relation.tier_boundaries)
+        if any(key.startswith("search.") for key in keys) and self._plugins is not None:
+            # 搜索后端开 / 关会增删 web_search 工具：重载内置搜索插件让工具表跟着变
+            self._spawn(self._reload_builtin_plugin("web_search"))
+        reflect_keys = {"memory.reflect_interval_hours", "memory.reflect_recent_count"}
+        if reflect_keys & keys:
+            self._sync_reflection()
         logger.info("运行时配置已热更: %s", ",".join(sorted(keys)))
+
+    async def _reload_builtin_plugin(self, name: str) -> None:
+        """重载指定内置插件；插件不存在或未注册时静默跳过。"""
+        reload = getattr(self._plugins, "reload", None)
+        if not callable(reload):
+            return
+        try:
+            await reload(name)
+        except Exception as exc:  # noqa: BLE001 — 内置插件不存在（未注册）或重载失败只记日志
+            logger.info("内置插件 %s 未重载: %s", name, exc)
 
     def _spawn(self, coro: Any) -> None:
         """把热更产生的异步收尾挂到当前事件循环；没有循环时只记日志，不阻塞调用方。"""
@@ -307,6 +395,7 @@ class AgentCore(AgentDeliveryMixin):
     def submit(self, event: MessageEvent) -> None:
         """唯一入站收口：先刷新静默状态，再入注意力队列。"""
         key = self._key_for(event)
+        self._remember_identity(event)
         if self.proactive is not None:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
@@ -369,6 +458,7 @@ class AgentCore(AgentDeliveryMixin):
         自己处理这一条则结果确定。指令与钩子照常先跑。
         """
         key = self._key_for(event)
+        self._remember_identity(event)
         if self.proactive is not None:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
@@ -402,6 +492,78 @@ class AgentCore(AgentDeliveryMixin):
             self._release_target(event)
         return woken
 
+    def _remember_identity(self, event: MessageEvent) -> None:
+        """把平台给的昵称 / 头像记进用户画像（只在有变化时写盘）。"""
+        if self.profiles is None:
+            return
+        if not event.sender_name and not event.avatar:
+            return
+        try:
+            self.profiles.remember_identity(
+                event.user_id, nickname=event.sender_name, avatar=event.avatar
+            )
+        except Exception:  # noqa: BLE001 — 身份写入失败只记原因，不记昵称 / 头像
+            logger.warning("用户身份写入失败: reason=profile_write_error")
+
+    def _prompt_directives(self, events: Sequence[MessageEvent]) -> tuple[str, ...]:
+        """本轮 system 段的额外指引：时间、对话对象昵称 / 头像、私聊 / 群聊场景人设。"""
+        persona = self._config.persona
+        directives: list[str] = []
+        if persona.show_time:
+            try:
+                directives.append(format_current_time(persona.timezone))
+            except Exception:  # noqa: BLE001 — 时区异常只跳过时间注入
+                logger.warning("当前时间注入失败: 时区配置不可用")
+        speakers: list[tuple[str, str, str]] = []
+        for event in events:
+            nickname = event.sender_name
+            avatar = event.avatar
+            if self.profiles is not None:
+                try:
+                    profile = self.profiles.get(event.user_id)
+                except Exception:  # noqa: BLE001 — 画像读取失败时退回事件自带身份
+                    profile = {}
+                nickname = nickname or str(profile.get("nickname") or "")
+                avatar = avatar or str(profile.get("avatar") or "")
+            speakers.append((event.user_id, nickname, avatar))
+        directives.extend(build_identity_lines(speakers))
+        chat_type = "group" if any(
+            event.chat_type == "group" or event.group_id for event in events
+        ) else "private"
+        scene = build_scene_directive(chat_type, persona.private_prompt, persona.group_prompt)
+        if scene:
+            directives.append(scene)
+        insights = self._insights_directive()
+        if insights:
+            directives.append(insights)
+        return tuple(directives)
+
+    def _insights_directive(self) -> str:
+        """反思要点常驻段：记忆库版本号变化时才重新读取（有更新就重注入）。"""
+        memory = self.memory
+        if memory is None or not self._config.memory.enabled:
+            return ""
+        try:
+            version = memory.version()
+        except Exception:  # noqa: BLE001 — 版本号读失败就不注入，不阻塞决策
+            logger.warning("记忆库版本号读取失败，本轮跳过反思要点注入")
+            return ""
+        if version != self._insights_version:
+            try:
+                texts = memory.list_insights()
+            except Exception:  # noqa: BLE001 — 要点读失败不清空旧缓存，下轮重试
+                logger.warning("反思要点读取失败，本轮跳过注入")
+                return self._insights_body
+            lines = [f"- {one_line(item)}" for item in texts if str(item).strip()]
+            self._insights_version = version
+            self._insights_body = "\n".join(lines)
+        if not self._insights_body:
+            return ""
+        return (
+            f"以下是对身边人的稳定了解（记忆库版本 v{version}，有更新时会重新注入）：\n"
+            f"{self._insights_body}"
+        )
+
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""
         history = self.conversation_store.get_history(LEGACY_KEY)
@@ -425,6 +587,7 @@ class AgentCore(AgentDeliveryMixin):
             history=history,
             batch_size=batch_size,
             memory_context=memory_context or None,
+            extra_directives=self._prompt_directives(remaining),
         )
         if decision.action == "reply" and decision.reply and events:
             for event in events:
@@ -470,6 +633,7 @@ class AgentCore(AgentDeliveryMixin):
                 history=tuple(history),
                 memory_hits=tuple(hits) or None,
                 relation_directive=directive,
+                extra_directives=self._prompt_directives(events),
             )
         )
         if decision.action != "reply" or not decision.reply:
@@ -507,7 +671,9 @@ class AgentCore(AgentDeliveryMixin):
         if not delivered:
             return decision  # 未送达不写记忆；决策结果仍按 M0-M2 语义返回
         self.conversation_store.append_pair(
-            key, "\n".join(event.content for event in events), reply
+            key,
+            "\n".join(event.content or event.media_placeholders() for event in events),
+            reply,
         )
         for event in events:
             self._bump_profile(event)
@@ -595,15 +761,110 @@ class AgentCore(AgentDeliveryMixin):
         """分段回复：段与段之间按上一段字数停顿；单条走原路径，不引入等待。"""
         if not segments:
             return False
-        if len(segments) == 1:
-            return await self._dispatch_reply(event, segments[0])
-        return await send_segments(
-            self._dispatch_reply,
-            event,
-            segments,
-            base=self._config.reply.segment_delay,
-            cap=self._config.reply.segment_delay_max,
-        )
+        if await self._try_voice(event, segments):
+            return True
+        texts, sticker = self._prepare_stickers(event, segments)
+        if len(texts) == 1:
+            delivered = await self._dispatch_reply(event, texts[0])
+        else:
+            delivered = await send_segments(
+                self._dispatch_reply,
+                event,
+                texts,
+                base=self._config.reply.segment_delay,
+                cap=self._config.reply.segment_delay_max,
+            )
+        if delivered and sticker is not None:
+            await self._send_sticker(event, sticker)
+        return delivered
+
+    def _sticker_store(self) -> Any | None:
+        stickers = self._config.stickers
+        if not stickers.enabled:
+            return None
+        from edream.stickers import StickerStore
+
+        if self._sticker_store_cache is None or self._sticker_config != stickers:
+            self._sticker_store_cache = StickerStore(stickers)
+            self._sticker_config = copy.copy(stickers)
+        return self._sticker_store_cache
+
+    def _prepare_stickers(
+        self, event: MessageEvent, segments: Sequence[str]
+    ) -> tuple[list[str], dict | None]:
+        """剥掉回复里的 [表情:名字] 占位，并挑一张要附带的表情（没有就 None）。"""
+        from edream.stickers import choose_sticker, strip_marks
+
+        texts = [strip_marks(part) for part in segments if part]
+        texts = [part for part in texts if part.strip()]
+        if not texts:
+            texts = [part for part in segments if part]
+        store = self._sticker_store()
+        if store is None:
+            return texts, None
+        chosen = choose_sticker(store, "\n".join(segments))
+        if chosen is None and self._config.stickers.auto_probability > 0:
+            import random
+
+            if random.random() < self._config.stickers.auto_probability:
+                chosen = store.random_pick()
+        return texts, chosen
+
+    async def _send_sticker(self, event: MessageEvent, sticker: dict) -> bool:
+        """附带表情：适配器支持发图就发，否则静默跳过（文字照常送达）。"""
+        handler = self._reply_handlers.get(event.platform)
+        adapter = getattr(handler, "__self__", None)
+        send_sticker = getattr(adapter, "send_sticker", None)
+        if not callable(send_sticker):
+            return False
+        try:
+            return bool(await send_sticker(event, sticker.get("path", "")))
+        except Exception as exc:  # noqa: BLE001 — 表情发送失败不影响文字送达
+            logger.warning("表情发送失败: %s", type(exc).__name__)
+            return False
+
+    def _tts_client(self) -> Any | None:
+        """按当前配置构建 TTS 客户端（关闭时返回 None）。"""
+        tts = self._config.tts
+        if not tts.enabled:
+            return None
+        from edream.tts import TtsClient
+
+        if self._tts is None or self._tts_config != tts:
+            self._tts = TtsClient(tts)
+            self._tts_config = copy.copy(tts)
+        return self._tts
+
+    async def _try_voice(self, event: MessageEvent, segments: Sequence[str]) -> bool:
+        """TTS 语音发送：条件满足且平台支持时用语音代替文本；任何失败都降级为文本。"""
+        from edream.tts import TtsError, should_synthesize
+
+        config = self._config.tts
+        if not should_synthesize(config):
+            return False
+        handler = self._reply_handlers.get(event.platform)
+        adapter = getattr(handler, "__self__", None)
+        send_voice = getattr(adapter, "send_voice", None)
+        if not callable(send_voice):
+            return False
+        from edream.stickers import strip_marks
+
+        text = " ".join(strip_marks(part) for part in segments if part).strip()
+        if not text:
+            return False
+        client = self._tts_client()
+        if client is None:
+            return False
+        try:
+            audio, fmt = await client.synthesize(text)
+            sent = await send_voice(event, audio, fmt)
+        except TtsError as exc:
+            logger.warning("语音合成失败，降级为文本：%s", exc)
+            return False
+        except Exception as exc:  # noqa: BLE001 — 语音链路异常一律降级文本
+            logger.warning("语音发送失败，降级为文本：%s", type(exc).__name__)
+            return False
+        return bool(sent)
 
     async def deliver_reply(
         self, event: MessageEvent, reply: str, *, remember: bool = True
@@ -667,6 +928,13 @@ class AgentCore(AgentDeliveryMixin):
         if self._bg_tasks:
             await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
             self._bg_tasks.clear()
+        if self._tts is not None:
+            try:
+                await self._tts.close()
+            except Exception:  # noqa: BLE001 — 关闭 TTS 连接失败不影响停机
+                logger.warning("关闭 TTS 连接失败")
+            self._tts = None
+            self._tts_config = None
         logger.info("忆梦大脑已停止")
 
     async def _heartbeat_loop(self) -> None:

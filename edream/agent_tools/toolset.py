@@ -175,7 +175,8 @@ class AgentToolset:
         except (WorkspaceError, DocumentError) as exc:
             return f"错误：{exc}"
         except Exception as exc:  # noqa: BLE001 — 工具异常不能让心跳中断
-            return f"错误：工具 {call.name} 执行失败: {exc}"
+            # 异常原文可能带宿主机路径：只回喂类型
+            return f"错误：工具 {call.name} 执行失败（{type(exc).__name__}）"
 
     # ---------- 分发 ----------
 

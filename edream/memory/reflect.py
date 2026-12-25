@@ -154,9 +154,31 @@ class ReflectionTask:
         self._llm = llm
         self._agent = agent
         self._persona_store = persona_store
-        self._interval = interval
-        self._recent_count = recent_count
+        self._interval = float(interval)
+        self._recent_count = int(recent_count)
         self._task: asyncio.Task[None] | None = None
+        self._wake = asyncio.Event()
+
+    @property
+    def interval(self) -> float:
+        return self._interval
+
+    @property
+    def recent_count(self) -> int:
+        return self._recent_count
+
+    def configure(
+        self, *, interval: float | None = None, recent_count: int | None = None
+    ) -> None:
+        """热更反思周期 / 取用条数；周期变化时按新间隔重新计时。"""
+        changed = False
+        if interval is not None:
+            self._interval = float(interval)
+            changed = True
+        if recent_count is not None:
+            self._recent_count = int(recent_count)
+        if changed:
+            self._wake.set()
 
     # ---------- 蒸馏 ----------
 
@@ -223,6 +245,14 @@ class ReflectionTask:
             for item in (raw_insights if isinstance(raw_insights, list) else [])
             if str(item).strip()
         ]
+        # 稳定事实结论写进记忆库的反思要点表：常驻 system prompt，重复结论不重复写入
+        stored_insights: list[str] = []
+        for item in insights:
+            try:
+                if self._memory.add_insight(item):
+                    stored_insights.append(item)
+            except Exception:  # noqa: BLE001 — 单条要点写入失败不影响本轮其余结果
+                logger.warning("反思要点写入失败: reason=memory_write_error")
         return ReflectionResult(insights=insights, profile_updates=applied, persona_prompt=persona_prompt)
 
     def _current_persona(self) -> str | None:
@@ -236,12 +266,37 @@ class ReflectionTask:
 
     async def run_loop(self) -> None:
         """反思主循环，按 interval 周期执行，永不因单轮异常中断。"""
+        reschedule = False
         while True:
-            try:
-                await self.reflect()
-            except Exception:  # noqa: BLE001 — 反思失败不影响主循环
-                logger.exception("反思任务异常，将在下一周期重试")
-            await asyncio.sleep(self._interval)
+            if not reschedule:
+                try:
+                    await self.reflect()
+                except Exception:  # noqa: BLE001 — 反思失败不影响主循环
+                    logger.exception("反思任务异常，将在下一周期重试")
+            reschedule = await self._wait_next()
+
+    async def _wait_next(self) -> bool:
+        """等到下一轮；周期被热更时立刻醒来并按新间隔重新计时（返回 True，不立即反思）。"""
+        self._wake.clear()
+        if self._interval <= 0:
+            await self._wake.wait()
+            return True
+        try:
+            await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
+        except asyncio.TimeoutError:
+            return False
+        return True
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def cancel(self) -> None:
+        """同步取消后台循环（热更关闭反思用，不等循环退出）。"""
+        if self._task is None:
+            return
+        self._task.cancel()
+        self._task = None
 
     def start(self) -> None:
         """启动后台反思循环（幂等）。"""

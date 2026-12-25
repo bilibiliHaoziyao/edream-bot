@@ -65,10 +65,10 @@ from launcher.core.config_editor import (
 )
 from launcher.core.log_buffer import LogBuffer
 from launcher.core.paths import config_path
-from launcher.core.process import ServiceProcess
+from launcher.core.process import RESTART_EXIT_CODE, ServiceProcess
 from launcher.core.settings import LauncherSettings
-from launcher.gui import ba, style
-from launcher.gui.ba import BaCheckBox, ElidedLabel, SectionTitle, SkewButton
+from launcher.gui import fluent, style
+from launcher.gui.fluent import ElidedLabel, FluentCheckBox, FluentButton
 from launcher.gui.widgets import TOOLBAR_BUTTON_HEIGHT, ConfigForm, LogView, StatusCard
 
 PAGE_CONSOLE = 0
@@ -180,17 +180,25 @@ class _LogBridge(QObject):
 
 
 class _CoreWorker(QThread):
-    """在后台执行核心包的检查 / 下载 / 更新，避免阻塞 GUI 线程。"""
+    """在后台执行核心包的检查 / 下载 / 更新 / 本地安装，避免阻塞 GUI 线程。"""
 
     progress = Signal(int, int)  # 已下载字节, 总字节（未知为 0）
     message = Signal(str)
     done = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, manager: CoreManager, mode: str, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        manager: CoreManager,
+        mode: str,
+        parent: QObject | None = None,
+        *,
+        local_path: str = "",
+    ) -> None:
         super().__init__(parent)
         self._manager = manager
         self._mode = mode
+        self._local_path = local_path
 
     def run(self) -> None:
         try:
@@ -208,6 +216,14 @@ class _CoreWorker(QThread):
                         "error": status.error,
                     }
                 )
+                return
+            if self._mode == "local":
+                from pathlib import Path as _Path
+
+                result = self._manager.install_local(
+                    _Path(self._local_path), report=self.message.emit
+                )
+                self.done.emit(result)
                 return
             result = self._manager.install(
                 progress=lambda done, total: self.progress.emit(done, total),
@@ -277,6 +293,7 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._stop_intentional = False
         self._was_crashed = False
+        self._restarting = False
         self._init_error: str | None = None
         self._panel_url: str | None = None
         self._panel_reason = "stopped"
@@ -315,6 +332,7 @@ class MainWindow(QMainWindow):
         self._core_version = ""
         self._core_updating = False
         self._core_unverified = False
+        self._auto_update_pending = False
         self._autostart = Autostart()
         self._state_cache: dict[str, object] = {}
 
@@ -376,8 +394,7 @@ class MainWindow(QMainWindow):
         self._config_form.load(view)
 
     def _build_ui(self) -> None:
-        central = ba.BaBackground(self)
-        central.setObjectName("contentRoot")
+        central = fluent.FluentBackground(self)
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
@@ -385,15 +402,25 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         # 顶栏：全程序唯一的主标题标志（现场绘制），右侧是服务状态与最近一条消息
-        self._topbar = ba.TopBar(central)
+        self._topbar = fluent.FluentTopBar(central)
         top = QHBoxLayout(self._topbar)
-        top.setContentsMargins(36, 10, 36, 10)
-        top.setSpacing(18)
+        top.setContentsMargins(24, 10, 24, 10)
+        top.setSpacing(12)
         top.addWidget(
-            ba.brand_logo_label("慕寒", "忆梦", 72, self._topbar),
+            fluent.brand_mark_label(self._topbar),
             0,
             Qt.AlignmentFlag.AlignVCenter,
         )
+        brand_text = QVBoxLayout()
+        brand_text.setContentsMargins(0, 0, 0, 0)
+        brand_text.setSpacing(0)
+        brand_name = QLabel("慕寒忆梦", self._topbar)
+        brand_name.setObjectName("panelTitle")
+        brand_caption = QLabel("EDREAM · LAUNCHER", self._topbar)
+        brand_caption.setObjectName("cardLabel")
+        brand_text.addWidget(brand_name)
+        brand_text.addWidget(brand_caption)
+        top.addLayout(brand_text)
         top.addStretch(1)
 
         # 最近一条消息右对齐贴在状态胶囊左侧，过长时省略并放进 tooltip
@@ -446,7 +473,7 @@ class MainWindow(QMainWindow):
         root.addWidget(content, 1)
 
         # 主功能导航：底部图标栏；管理面板页自带 WebUI 外壳，隐藏启动器的顶栏与底栏
-        self._nav = ba.BottomNav(central)
+        self._nav = fluent.NavigationBar(central)
         for text, icon_name, page in (
             ("控制台", "console", PAGE_CONSOLE),
             ("配置", "config", PAGE_CONFIG),
@@ -475,7 +502,7 @@ class MainWindow(QMainWindow):
         self.show_page(PAGE_CONSOLE)
 
     def _page_header(self, page: QWidget, title: str, subtitle: str) -> None:
-        page.layout().addWidget(SectionTitle(title, page))
+        page.layout().addWidget(fluent.TitleLabel(title, page))
         subtitle_label = QLabel(subtitle, page)
         subtitle_label.setObjectName("pageSubtitle")
         subtitle_label.setWordWrap(True)
@@ -502,16 +529,12 @@ class MainWindow(QMainWindow):
         action_row = QHBoxLayout()
         action_row.setSpacing(10)
 
-        self._start_button = SkewButton(
-            "启动服务", fill=style.BTN_CYAN, angle=style.ANGLE_CARD
-        )
+        self._start_button = FluentButton("启动服务", variant="primary")
         self._start_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._start_button.setMinimumWidth(150)
         self._start_button.clicked.connect(self._start_service)
 
-        self._stop_button = SkewButton(
-            "停止服务", fill=style.BTN_WHITE, angle=style.ANGLE_CARD, danger=True
-        )
+        self._stop_button = FluentButton("停止服务", variant="secondary", danger=True)
         self._stop_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._stop_button.setMinimumWidth(150)
         self._stop_button.clicked.connect(self._stop_service)
@@ -520,9 +543,7 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self._stop_button)
         actions.addLayout(action_row)
 
-        self._panel_button = SkewButton(
-            "打开管理面板", fill=style.BTN_PALE, angle=style.ANGLE_CARD
-        )
+        self._panel_button = FluentButton("打开管理面板", variant="secondary")
         self._panel_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._panel_button.clicked.connect(self._open_panel)
         actions.addWidget(self._panel_button)
@@ -559,9 +580,7 @@ class MainWindow(QMainWindow):
             ("刷新", self._refresh_panel),
             ("在浏览器打开", self._open_panel_external),
         ):
-            button = SkewButton(
-                text, fill=style.BTN_PALE, angle=0, min_height=TOOLBAR_BUTTON_HEIGHT
-            )
+            button = FluentButton(text, variant="secondary", compact=True)
             button.clicked.connect(slot)
             bar.addWidget(button)
         bar.addStretch(1)
@@ -592,7 +611,7 @@ class MainWindow(QMainWindow):
         self._overlay_detail.setMaximumWidth(420)
         self._overlay_detail.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        overlay_back = SkewButton("返回控制台", fill=style.BTN_PALE)
+        overlay_back = FluentButton("返回控制台", variant="secondary")
         overlay_back.clicked.connect(lambda _checked=False: self._show_page(PAGE_CONSOLE))
         overlay_back.setFixedWidth(170)
 
@@ -658,7 +677,7 @@ class MainWindow(QMainWindow):
         hint.setWordWrap(True)
         footer.addWidget(hint, 1)
 
-        self._save_button = SkewButton("保存配置", fill=style.BTN_CYAN)
+        self._save_button = FluentButton("保存配置", variant="primary")
         self._save_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._save_button.setMinimumWidth(150)
         self._save_button.clicked.connect(self._save_config)
@@ -726,16 +745,27 @@ class MainWindow(QMainWindow):
 
         action_row = QHBoxLayout()
         action_row.setSpacing(12)
-        self._core_install_button = SkewButton("下载核心", fill=style.BTN_CYAN)
+        self._core_install_button = FluentButton("下载核心", variant="primary")
         self._core_install_button.clicked.connect(self._install_core)
 
-        self._core_check_button = SkewButton("检查更新", fill=style.BTN_PALE)
+        self._core_check_button = FluentButton("检查更新", variant="secondary")
         self._core_check_button.clicked.connect(self._check_core_update)
 
         action_row.addWidget(self._core_install_button, 1)
         action_row.addWidget(self._core_check_button, 1)
         card_layout.addLayout(action_row)
         layout.addWidget(card)
+
+        local_row = QHBoxLayout()
+        local_row.setSpacing(12)
+        self._core_local_button = FluentButton("本地安装核心…", variant="secondary")
+        self._core_local_button.clicked.connect(self._install_core_local)
+        local_row.addWidget(self._core_local_button)
+        local_hint = QLabel("离线或手动下载了核心包？选本地 .zip 或已解压目录安装。", page)
+        local_hint.setObjectName("fieldHint")
+        local_hint.setWordWrap(True)
+        local_row.addWidget(local_hint, 1)
+        layout.addLayout(local_row)
 
         mirror_title = QLabel("下载源（每行一个 GitHub 加速前缀）", page)
         mirror_title.setObjectName("groupTitle")
@@ -751,12 +781,12 @@ class MainWindow(QMainWindow):
 
         options = QHBoxLayout()
         options.setSpacing(16)
-        self._direct_first_check = BaCheckBox("优先直连 GitHub", page)
-        self._auto_update_check = BaCheckBox("启动时自动检查更新（核心与启动器）", page)
+        self._direct_first_check = FluentCheckBox("优先直连 GitHub", page)
+        self._auto_update_check = FluentCheckBox("启动时自动检查更新（核心与启动器）", page)
         options.addWidget(self._direct_first_check)
         options.addWidget(self._auto_update_check)
         options.addStretch(1)
-        self._save_settings_button = SkewButton("保存下载源设置", fill=style.BTN_PALE)
+        self._save_settings_button = FluentButton("保存下载源设置", variant="secondary")
         self._save_settings_button.clicked.connect(self._save_core_settings)
         options.addWidget(self._save_settings_button)
         layout.addLayout(options)
@@ -817,10 +847,10 @@ class MainWindow(QMainWindow):
         update_row = QHBoxLayout()
         update_row.setContentsMargins(0, 4, 0, 0)
         update_row.setSpacing(12)
-        self._launcher_check_button = SkewButton("检查启动器更新", fill=style.BTN_PALE)
+        self._launcher_check_button = FluentButton("检查启动器更新", variant="secondary")
         self._launcher_check_button.setMinimumWidth(170)
         self._launcher_check_button.clicked.connect(self._check_launcher_update)
-        self._launcher_download_button = SkewButton("下载新版本", fill=style.BTN_CYAN)
+        self._launcher_download_button = FluentButton("下载新版本", variant="primary")
         self._launcher_download_button.setMinimumWidth(170)
         self._launcher_download_button.clicked.connect(self._open_launcher_download)
         self._launcher_download_button.hide()  # 有新版本时才出现
@@ -832,10 +862,10 @@ class MainWindow(QMainWindow):
         links = QHBoxLayout()
         links.setContentsMargins(0, 6, 0, 0)
         links.setSpacing(12)
-        bilibili = SkewButton("打开 B站主页", fill=style.BTN_CYAN)
+        bilibili = FluentButton("打开 B站主页", variant="primary")
         bilibili.setMinimumWidth(170)
         bilibili.clicked.connect(lambda _checked=False: self._open_url(BILIBILI_URL))
-        github = SkewButton("打开 GitHub 仓库", fill=style.BTN_PALE)
+        github = FluentButton("打开 GitHub 仓库", variant="secondary")
         github.setMinimumWidth(170)
         github.clicked.connect(lambda _checked=False: self._open_url(GITHUB_URL))
         links.addWidget(bilibili)
@@ -852,7 +882,7 @@ class MainWindow(QMainWindow):
         for caption_text, value_text in (
             ("作者", "B站 UP 主 慕寒_Official"),
             ("许可证", "GPL-3.0-or-later"),
-            ("界面", "蔚蓝档案（Blue Archive）风格 · 素材与图标来自 ba-frontend-style（MIT）"),
+            ("界面", "Microsoft Fluent 2 设计 · 图标来自 Fluent System Icons（MIT）"),
         ):
             row = QHBoxLayout()
             row.setSpacing(16)
@@ -1335,19 +1365,33 @@ class MainWindow(QMainWindow):
         else:
             self._core_install_button.setText("下载核心")
 
-    def _start_core_worker(self, mode: str) -> None:
+    def _can_auto_update_core(self) -> bool:
+        """自动更新前提：核心已装、服务没在跑、当前没有别的核心操作在跑。"""
+        return (
+            paths.is_bundled()
+            and self._core.settings.auto_update
+            and paths.core_ready()
+            and not self._service.running
+            and not self._busy
+            and self._core_worker is None
+        )
+
+    def _start_core_worker(self, mode: str, *, local_path: str = "") -> None:
         if self._core_worker is not None:
             return
-        worker = _CoreWorker(self._core, mode, self)
+        worker = _CoreWorker(self._core, mode, self, local_path=local_path)
         worker.progress.connect(self._on_core_progress)
         worker.message.connect(self._on_core_message)
         worker.done.connect(lambda payload, mode=mode: self._on_core_done(mode, payload))
         worker.failed.connect(self._on_core_failed)
         worker.finished.connect(self._on_core_worker_finished)
         self._core_worker = worker
-        self._core_updating = mode == "install"
+        self._core_updating = mode in ("install", "local")
         self._core_progress.show()
-        self._core_message.setText("正在检查更新…" if mode == "check" else "正在准备下载…")
+        label = {"check": "正在检查更新…", "local": "正在安装本地核心…"}.get(
+            mode, "正在准备下载…"
+        )
+        self._core_message.setText(label)
         self._refresh_core_page()
         self._refresh_state()
         worker.start()
@@ -1360,6 +1404,26 @@ class MainWindow(QMainWindow):
             self._set_status("请先停止服务，再更新核心", error=True)
             return
         self._start_core_worker("install")
+
+    def _install_core_local(self) -> None:
+        """本地安装核心：选本地 .zip 或已解压目录，校验后切换到 runtime/core。"""
+        if not paths.is_bundled():
+            self._set_status("源码模式直接用本机 Python 运行，无需安装核心")
+            return
+        if self._service.running:
+            self._set_status("请先停止服务，再安装核心", error=True)
+            return
+        from PySide6.QtWidgets import QFileDialog
+
+        selected, _filter = QFileDialog.getOpenFileName(
+            self,
+            "选择本地核心包",
+            str(Path.home()),
+            "核心包 (*.zip);;所有文件 (*)",
+        )
+        if not selected:
+            return
+        self._start_core_worker("local", local_path=selected)
 
     def _check_core_update(self) -> None:
         if not paths.is_bundled():
@@ -1390,6 +1454,11 @@ class MainWindow(QMainWindow):
                 self._set_status(
                     f"发现新核心 v{self._core_latest}（当前 v{payload.get('version')}）"
                 )
+                if self._can_auto_update_core():
+                    # 自动更新核心：服务没在跑就后台直接下载安装，不用等用户点「更新」
+                    self._auto_update_pending = True
+                    self._set_status(f"发现新核心 v{self._core_latest}，正在自动更新…")
+                    QTimer.singleShot(0, lambda: self._start_core_worker("install"))
             elif self._core_error:
                 # 查不到最新版本时不能显示「已是最新」，否则用户会一直停在旧核心
                 self._set_status(f"无法查询最新核心版本：{self._core_error}", error=True)
@@ -1398,6 +1467,8 @@ class MainWindow(QMainWindow):
             else:
                 self._set_status("尚未下载核心，请点击「下载核心」", error=True)
             return
+        auto_updated = self._auto_update_pending
+        self._auto_update_pending = False
         self._core_latest = ""
         self._core_error = ""
         self._core_unverified = not bool(payload.get("verified"))
@@ -1406,7 +1477,10 @@ class MainWindow(QMainWindow):
         if self._core_unverified:
             message += "；未通过 sha256 校验（取不到官方校验值），建议联网后重新下载"
         self._core_message.setText(message)
-        self._set_status(message, error=self._core_unverified)
+        if auto_updated:
+            self._set_status(f"核心已自动更新到 v{payload.get('version')}")
+        else:
+            self._set_status(message, error=self._core_unverified)
         self._toast(
             "核心已就绪，但未通过 sha256 校验" if self._core_unverified else "核心已就绪，可以启动服务",
             error=self._core_unverified,
@@ -1430,12 +1504,26 @@ class MainWindow(QMainWindow):
         self._refresh_state()
 
     # ---------- 刷新与提示 ----------
+    def _restart_after_exit(self) -> None:
+        """服务因重启退出后拉起：先等服务进程收尾，再按正常启动流程重启。"""
+        self._restarting = False
+        if self._closing or self._service.running or self._busy:
+            return
+        self._stop_intentional = False
+        self._start_service()
+
     def _refresh_state(self) -> None:
         running = self._service.running
         returncode = self._service.returncode
+        restarting = returncode == RESTART_EXIT_CODE and not running
+        if restarting and not self._restarting and not self._stop_intentional:
+            # 服务通过 /restart 或定时重启退出：自动把服务重新拉起来
+            self._restarting = True
+            self._set_status("服务正在重启，稍后自动恢复…")
+            QTimer.singleShot(600, self._restart_after_exit)
         crashed = (
             not running
-            and returncode not in (None, 0)
+            and returncode not in (None, 0, RESTART_EXIT_CODE)
             and not self._stop_intentional
         )
         if crashed and not self._was_crashed:
@@ -1444,6 +1532,8 @@ class MainWindow(QMainWindow):
 
         if running:
             state = "运行中"
+        elif restarting:
+            state = "重启中"
         elif crashed:
             state = f"异常退出（代码 {returncode}）"
         else:

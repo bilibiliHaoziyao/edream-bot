@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "edream"
-version = "0.5.1"
+version = "0.6.0"
 description = "慕寒忆梦 (EDream) — 主动式跨平台 AI 陪伴伙伴"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,6 +25,8 @@ dependencies = [
     "uvicorn>=0.29",
     "websockets>=14.0",
     "cryptography>=42.0",
+    # Windows 没有系统 IANA 时区库，zoneinfo 需要它才能解析 Asia/Shanghai 等时区名
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]

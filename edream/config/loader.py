@@ -17,13 +17,17 @@ from edream.config.m3 import (
     ProactiveConfig,
     RelationConfig,
     _check_types,
+    _require_bool,
     _require_int,
     _require_number,
 )
-from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
+from edream.config.persona_default import DEFAULT_PERSONA_PROMPT, migrate_persona_prompt
 from edream.config.presets import PRESET_KEYS
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
+# 思考强度可选值：default 不发字段；off 关闭思考；low/medium/high/xhigh 对应服务商档位；
+# custom 用 thinking_effort_custom 里的自定义文本原样发送
+THINKING_EFFORT_OPTIONS = ("default", "off", "low", "medium", "high", "xhigh", "custom")
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 # 平台实例 / 模型服务的 id：小写字母、数字、下划线、连字符
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -97,6 +101,11 @@ class ProviderConfig:
     model: str = ""
     models: list[str] = field(default_factory=list)  # 最近一次拉取到的模型列表（面板下拉用）
     headers: dict[str, str] = field(default_factory=dict)  # 额外请求头（个别服务需要，如 anthropic-version）
+    # 模型原生联网：由服务端工具完成搜索（MiMo web_search / DeepSeek deepseek_web_search），
+    # 默认关闭——只有明确支持的服务才由用户打开，其它服务收到非 function 工具会 400
+    native_search: bool = False
+    # 思考强度：留空跟随 llm.thinking_effort；填了就用本服务自己的值
+    thinking_effort: str = ""
 
     def validate(self) -> None:
         label = f"llm.providers[{self.id}]"
@@ -125,6 +134,11 @@ class LLMConfig:
     temperature: float = 0.8
     max_tokens: int = 1024
     timeout: float = 60.0
+    # 思考强度：default（不发）/ off / low / medium / high / xhigh / custom（填自定义文本）
+    thinking_effort: str = "default"
+    thinking_effort_custom: str = ""
+    # 图片 / 视频识别（多模态输入）：开启后带媒体的消息按 image_url / video_url 发给模型
+    vision: bool = True
     providers: list[ProviderConfig] = field(default_factory=list)
     active: str = ""
 
@@ -183,6 +197,11 @@ class LLMConfig:
             raise ValueError("llm.max_tokens 必须大于 0")
         if self.timeout <= 0:
             raise ValueError("llm.timeout 必须大于 0")
+        if self.thinking_effort not in THINKING_EFFORT_OPTIONS:
+            raise ValueError(
+                f"未知的 llm.thinking_effort: {self.thinking_effort!r}，"
+                f"可选: {' / '.join(THINKING_EFFORT_OPTIONS)}"
+            )
 
 
 @dataclass
@@ -239,10 +258,40 @@ class ReplyConfig:
 
 @dataclass
 class PersonaConfig:
-    """人格设定（自我进化的起点，后续由反思任务动态更新）。"""
+    """人格设定（自我进化的起点，后续由反思任务动态更新）。
+
+    旧版出厂人设（群友玩梗角色卡）在加载时自动迁移为新默认；用户自定义内容不动。
+
+    private_prompt / group_prompt:
+        额外追加的私聊 / 群聊专属设定（留空不追加）；用于让同一人格在不同场景有不同语气。
+    timezone:
+        注入提示词的时区（如 Asia/Shanghai）；留空用系统本地时区。
+    show_time:
+        是否在每次决策时把当前时间注入系统提示词。
+    """
 
     name: str = "忆梦"
     prompt: str = DEFAULT_PERSONA_PROMPT
+    private_prompt: str = ""
+    group_prompt: str = ""
+    show_time: bool = True
+    timezone: str = ""
+
+    def __post_init__(self) -> None:
+        migrated = migrate_persona_prompt(self.prompt)
+        if migrated is not None:
+            self.prompt = migrated
+
+    def validate(self) -> None:
+        if not self.name.strip():
+            raise ValueError("persona.name 不能为空")
+        if self.timezone.strip():
+            try:
+                from zoneinfo import ZoneInfo
+
+                ZoneInfo(self.timezone.strip())
+            except Exception as exc:  # noqa: BLE001 — 时区名非法要尽早拒绝
+                raise ValueError(f"persona.timezone 不是合法时区: {self.timezone!r}") from exc
 
 
 @dataclass
@@ -327,6 +376,7 @@ class QQOneBotConfig:
     ws_url: str = "ws://127.0.0.1:3001"
     access_token: str = ""
     reconnect_interval: float = 5.0
+    auto_accept_friend: bool = False  # 收到好友请求时自动同意（默认关闭）
 
     def validate(self) -> None:
         if not self.ws_url:
@@ -575,6 +625,105 @@ class AlertsConfig:
         _require_email(sender, "alerts.from_addr")
 
 
+SEARCH_BACKENDS = ("off", "bocha", "tavily", "deepseek", "custom")
+
+
+def _valid_hhmm(text: str) -> bool:
+    raw = str(text or "").strip()
+    if raw == "":
+        return True
+    match = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", raw)
+    return match is not None
+
+
+@dataclass
+class OpsConfig:
+    """运维配置：定时重启与运行控制。
+
+    restart_interval_hours:
+        每隔多少小时自动重启一次服务；<= 0 表示关闭固定间隔重启。
+    restart_at:
+        每天固定时刻重启，格式 ``HH:MM``（24 小时制）；留空表示关闭。
+        两条规则同时配置时任一先到就触发。
+    """
+
+    restart_interval_hours: float = 0.0
+    restart_at: str = ""
+
+    def validate(self) -> None:
+        _require_number(self.restart_interval_hours, "ops.restart_interval_hours", 0.0, 24.0 * 365)
+        if not _valid_hhmm(self.restart_at):
+            raise ValueError("ops.restart_at 必须是 HH:MM（24 小时制）或留空")
+
+    @property
+    def restart_enabled(self) -> bool:
+        return self.restart_interval_hours > 0 or bool(self.restart_at.strip())
+
+
+
+@dataclass
+class SearchConfig:
+    """联网搜索配置（内置 web_search / web_fetch 工具）。
+
+    backend:
+        - ``off``      : 不注册 web_search（web_fetch 仍可按 fetch_enabled 使用）
+        - ``bocha``    : 博查 Web Search API
+        - ``tavily``   : Tavily Search API
+        - ``deepseek`` : DeepSeek 网页搜索接口（复用当前 DeepSeek 模型服务的密钥）
+        - ``custom``   : 用户自填的任意搜索端点（地址、路径、字段名可配）
+    """
+
+    backend: str = "off"
+    api_key: str = ""
+    base_url: str = ""
+    max_results: int = 5
+    timeout: float = 20.0
+    # 自定义后端（backend=custom）：请求方式、路径、鉴权头、结果数组与字段映射
+    method: str = "POST"
+    path: str = ""
+    auth_header: str = "Authorization"
+    auth_prefix: str = "Bearer "
+    query_field: str = "query"
+    count_field: str = "count"
+    results_path: str = ""
+    title_field: str = "title"
+    url_field: str = "url"
+    snippet_field: str = "snippet"
+    # 额外请求头：每行一条 "Key: Value"
+    extra_headers: str = ""
+    # web_fetch：抓取公开网页正文
+    fetch_enabled: bool = True
+    fetch_timeout: float = 15.0
+    max_fetch_chars: int = 6000
+
+    def validate(self) -> None:
+        if self.backend not in SEARCH_BACKENDS:
+            raise ValueError(
+                f"search.backend 必须是 {' / '.join(SEARCH_BACKENDS)} 之一，实际 {self.backend!r}"
+            )
+        _require_int(self.max_results, "search.max_results", 1, 50)
+        _require_number(self.timeout, "search.timeout", 1.0, 120.0)
+        _require_number(self.fetch_timeout, "search.fetch_timeout", 1.0, 120.0)
+        _require_int(self.max_fetch_chars, "search.max_fetch_chars", 500, 50000)
+        if self.method.upper() not in ("GET", "POST"):
+            raise ValueError("search.method 只能是 GET 或 POST")
+        if self.base_url and any(ch.isspace() for ch in self.base_url):
+            raise ValueError("search.base_url 不能含空白")
+        if self.backend != "custom":
+            return
+        if not self.base_url.lower().startswith(("http://", "https://")):
+            raise ValueError("search.backend=custom 时必须填写 search.base_url（http/https 地址）")
+        for label, value in (
+            ("search.results_path", self.results_path),
+            ("search.title_field", self.title_field),
+            ("search.url_field", self.url_field),
+        ):
+            if not value.strip():
+                raise ValueError(f"使用自定义搜索后端时必须填写 {label}")
+        if not self.query_field.strip():
+            raise ValueError("使用自定义搜索后端时必须填写 search.query_field")
+
+
 @dataclass
 class AstrBotCompatConfig:
     """AstrBot 插件转译层配置。
@@ -598,6 +747,76 @@ class PluginsConfig:
 
     def validate(self) -> None:
         self.astrbot.validate()
+
+
+@dataclass
+class TtsConfig:
+    """语音播报（TTS）：把忆梦的回复转成语音发出去。
+
+    mode:
+        - ``off``         : 始终只发文本
+        - ``always``      : 每次回复都合成语音
+        - ``probability`` : 按 probability 的概率合成
+    api_style:
+        - ``auto``         : 按接口地址识别（小米 MiMo 走 chat/completions 音频模式，其它走 /audio/speech）
+        - ``openai_speech``: OpenAI 兼容 POST {base_url}/audio/speech
+        - ``mimo_chat``    : 小米 MiMo 的 chat/completions + audio 参数（返回 base64 音频）
+    """
+
+    mode: str = "off"
+    probability: float = 0.3
+    api_style: str = "auto"
+    base_url: str = "https://api.xiaomimimo.com/v1"
+    api_key: str = ""
+    model: str = "mimo-v2.5-tts"
+    voice: str = "mimo_default"
+    format: str = "wav"
+    style_prompt: str = ""
+    max_chars: int = 200
+    timeout: float = 30.0
+
+    def validate(self) -> None:
+        if self.mode not in TTS_MODES:
+            raise ValueError(f"tts.mode 必须是 {' / '.join(TTS_MODES)} 之一，实际 {self.mode!r}")
+        _require_number(self.probability, "tts.probability", 0.0, 1.0)
+        if self.api_style not in TTS_API_STYLES:
+            raise ValueError(
+                f"tts.api_style 必须是 {' / '.join(TTS_API_STYLES)} 之一，实际 {self.api_style!r}"
+            )
+        _require_http_url(self.base_url, "tts.base_url", ("http://", "https://"))
+        if self.format not in TTS_FORMATS:
+            raise ValueError(f"tts.format 必须是 {' / '.join(TTS_FORMATS)} 之一，实际 {self.format!r}")
+        _require_int(self.max_chars, "tts.max_chars", 1, 4000)
+        _require_number(self.timeout, "tts.timeout", 1.0, 300.0)
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "off"
+
+
+TTS_MODES = ("off", "always", "probability")
+TTS_API_STYLES = ("auto", "openai_speech", "mimo_chat")
+TTS_FORMATS = ("wav", "mp3", "opus")
+
+
+@dataclass
+class StickersConfig:
+    """表情包系统：本地表情包库 + 回复附带。
+
+    dir: 表情包目录（png / jpg / jpeg / gif / webp）；文件名（不含后缀）就是表情名，
+        文件名里用 _ - , 空格分隔的关键词会被当作触发词。
+    auto_probability: 模型没有点名表情时，按该概率随机附一张；0 表示只按模型点名附带。
+    """
+
+    enabled: bool = False
+    dir: str = "~/.edream/stickers"
+    auto_probability: float = 0.0
+    max_size_kb: int = 1024
+
+    def validate(self) -> None:
+        _require_bool(self.enabled, "stickers.enabled")
+        _require_number(self.auto_probability, "stickers.auto_probability", 0.0, 1.0)
+        _require_int(self.max_size_kb, "stickers.max_size_kb", 16, 8192)
 
 
 @dataclass
@@ -704,6 +923,10 @@ class AppConfig:
     wake: WakeConfig = field(default_factory=WakeConfig)
     admin: AdminConfig = field(default_factory=AdminConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
+    ops: OpsConfig = field(default_factory=OpsConfig)
+    tts: TtsConfig = field(default_factory=TtsConfig)
+    stickers: StickersConfig = field(default_factory=StickersConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -832,6 +1055,14 @@ class AppConfig:
             cfg.admin = build(AdminConfig, data["admin"], "admin")
         if "alerts" in data:
             cfg.alerts = build(AlertsConfig, data["alerts"], "alerts")
+        if "search" in data:
+            cfg.search = build(SearchConfig, data["search"], "search")
+        if "ops" in data:
+            cfg.ops = build(OpsConfig, data["ops"], "ops")
+        if "tts" in data:
+            cfg.tts = build(TtsConfig, data["tts"], "tts")
+        if "stickers" in data:
+            cfg.stickers = build(StickersConfig, data["stickers"], "stickers")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -882,6 +1113,7 @@ class AppConfig:
         self.reply.validate()
         self.memory.validate()
         self.emotion.validate()
+        self.persona.validate()
         self.adapters.validate()
         self.feed.validate()
         self.agent.validate()
@@ -895,6 +1127,10 @@ class AppConfig:
         self.wake.validate()
         self.admin.validate()
         self.alerts.validate()
+        self.search.validate()
+        self.ops.validate()
+        self.tts.validate()
+        self.stickers.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

@@ -1,4 +1,4 @@
-from edream.core.decision import DecisionEngine
+from edream.core.decision import DecisionEngine, SessionDecisionInput
 from edream.core.events import AttentionQueue, MessageEvent
 from edream.llm import MockProvider
 
@@ -126,3 +126,218 @@ async def test_shared_group_multi_speaker_batch_gets_no_tools():
         )
     )
     assert spy.tool_calls == 1
+
+
+# ---------- 工具循环：并行 / 超时 / 重复截断 / 标记剥离 ----------
+
+
+def _input_event(text: str = "查一下") -> SessionDecisionInput:
+    return SessionDecisionInput(
+        session_key="private:u1",
+        events=(MessageEvent(platform="qq", user_id="u1", content=text),),
+        history=(),
+        memory_hits=None,
+        relation_directive="",
+    )
+
+
+_TOOL_SCHEMA = [
+    {"type": "function", "function": {"name": "lookup", "description": "查", "parameters": {}}},
+    {"type": "function", "function": {"name": "fetch", "description": "取", "parameters": {}}},
+]
+
+
+async def test_multiple_tool_calls_run_in_parallel_and_keep_order():
+    import asyncio
+
+    from edream.llm.base import ChatResult, ToolCall
+
+    active = {"count": 0, "peak": 0}
+
+    class Provider:
+        name = "parallel"
+
+        def __init__(self):
+            self.calls = 0
+            self.seen_tool_order: list[str] = []
+
+        async def chat(self, messages, **kwargs):
+            return ""
+
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return ChatResult(
+                    content="",
+                    tool_calls=(
+                        ToolCall(id="c1", name="lookup", arguments={"q": "a"}),
+                        ToolCall(id="c2", name="fetch", arguments={"q": "b"}),
+                        ToolCall(id="c3", name="lookup", arguments={"q": "c"}),
+                    ),
+                )
+            self.seen_tool_order = [
+                m["tool_call_id"] for m in messages if m.get("role") == "tool"
+            ]
+            return ChatResult(content="都查完了")
+
+    async def runner(call, event):
+        active["count"] += 1
+        active["peak"] = max(active["peak"], active["count"])
+        await asyncio.sleep(0.05)
+        active["count"] -= 1
+        return f"{call.name}:{call.arguments.get('q')}"
+
+    engine = DecisionEngine(llm=Provider(), system_prompt=SYSTEM)
+    engine.set_tool_source(lambda: list(_TOOL_SCHEMA), runner)
+    decision = await engine.decide_batch(_input_event())
+
+    assert active["peak"] >= 2  # 真的并行执行，不是串行逐个等
+    assert decision.reply == "都查完了"
+    assert engine._llm.seen_tool_order == ["c1", "c2", "c3"]  # tool 消息顺序与调用一致
+
+
+async def test_tool_call_timeout_returns_error_text_without_hanging():
+    import asyncio
+
+    from edream.llm.base import ChatResult, ToolCall
+
+    class Provider:
+        name = "slow"
+
+        def __init__(self):
+            self.calls = 0
+            self.tool_text = ""
+
+        async def chat(self, messages, **kwargs):
+            return ""
+
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return ChatResult(
+                    content="",
+                    tool_calls=(ToolCall(id="c1", name="lookup", arguments={"q": "x"}),),
+                )
+            self.tool_text = [m for m in messages if m.get("role") == "tool"][-1]["content"]
+            return ChatResult(content="超时就超时")
+
+    async def runner(call, event):
+        await asyncio.sleep(5)
+        return "never"
+
+    engine = DecisionEngine(llm=Provider(), system_prompt=SYSTEM, tool_call_timeout=0.05)
+    engine.set_tool_source(lambda: list(_TOOL_SCHEMA), runner)
+    decision = await engine.decide_batch(_input_event())
+
+    assert decision.reply == "超时就超时"
+    assert "超时" in engine._llm.tool_text
+
+
+async def test_repeated_identical_tool_call_is_truncated():
+    from edream.llm.base import ChatResult, ToolCall
+
+    class Provider:
+        name = "loop"
+
+        def __init__(self):
+            self.calls = 0
+            self.tools_per_round: list[list[str]] = []
+
+        async def chat(self, messages, **kwargs):
+            return ""
+
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            self.calls += 1
+            self.tools_per_round.append([t["function"]["name"] for t in tools])
+            # 每一轮都请求同一工具同一参数
+            return ChatResult(
+                content="",
+                tool_calls=(ToolCall(id=f"c{self.calls}", name="lookup", arguments={"q": "same"}),),
+            )
+
+    async def runner(call, event):
+        return "结果"
+
+    engine = DecisionEngine(llm=Provider(), system_prompt=SYSTEM, max_tool_rounds=10)
+    engine.set_tool_source(lambda: list(_TOOL_SCHEMA), runner)
+    decision = await engine.decide_batch(_input_event())
+
+    assert decision.action == "reply"
+    assert decision.reply == "（这个工具已经反复查过了，先不重复了。）"
+    # 截断后最后一轮不再给工具，让模型收尾
+    assert engine._llm.tools_per_round[-1] == []
+    assert engine._llm.calls == 5  # 3 次执行 + 第 4 次同参数被截断 + 1 次无工具收尾
+
+
+async def test_over_tool_rounds_does_not_leak_model_content():
+    from edream.llm.base import ChatResult, ToolCall
+
+    class Provider:
+        name = "endless"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, messages, **kwargs):
+            return ""
+
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            self.calls += 1
+            return ChatResult(
+                content="<tool_call>{\"name\": \"lookup\"}</tool_call>",
+                tool_calls=(
+                    ToolCall(id=f"c{self.calls}", name="lookup", arguments={"q": str(self.calls)}),
+                ),
+            )
+
+    async def runner(call, event):
+        return "ok"
+
+    engine = DecisionEngine(llm=Provider(), system_prompt=SYSTEM, max_tool_rounds=2)
+    engine.set_tool_source(lambda: list(_TOOL_SCHEMA), runner)
+    decision = await engine.decide_batch(_input_event())
+
+    assert decision.action == "reply"
+    assert decision.reply == "（工具调用次数过多，先歇一下。）"
+    assert "tool_call" not in decision.reply
+
+
+async def test_tool_markup_is_stripped_from_final_reply():
+    from edream.llm.base import ChatResult
+
+    class Provider:
+        name = "leaky"
+
+        async def chat(self, messages, **kwargs):
+            return ""
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            return ChatResult(
+                content=(
+                    "先查一下。\n"
+                    "<tool_call>{\"name\": \"lookup\", \"arguments\": {\"q\": \"x\"}}</tool_call>\n"
+                    "```json\n{\"name\": \"lookup\", \"arguments\": {}}\n```\n"
+                    "查完了，结果是 42。"
+                ),
+                tool_calls=(),
+            )
+
+    engine = DecisionEngine(llm=Provider(), system_prompt=SYSTEM)
+    engine.set_tool_source(lambda: [_TOOL_SCHEMA[0]], lambda call, event: None)
+    decision = await engine.decide_batch(_input_event())
+
+    assert decision.action == "reply"
+    assert "lookup" not in decision.reply
+    assert "tool_call" not in decision.reply
+    assert "查完了，结果是 42。" in decision.reply
+
+
+def test_strip_tool_markup_handles_plain_text_and_dsml():
+    from edream.core.decision import strip_tool_markup
+
+    assert strip_tool_markup("正常回复，不提工具。") == "正常回复，不提工具。"
+    assert strip_tool_markup('{"name": "web_search", "arguments": {"query": "x"}}') == ""
+    dsml = "<｜DSML｜function_calls><｜DSML｜invoke name=\"web_search\">x</｜DSML｜invoke></｜DSML｜function_calls>实际回答"
+    cleaned = strip_tool_markup(dsml)
+    assert "DSML" not in cleaned and "实际回答" in cleaned
+    # 未闭合的标记直接截掉，不把半截标记发给用户
+    assert strip_tool_markup("前面的话<｜DSML｜invoke name=\"web_search\">参数") == "前面的话"

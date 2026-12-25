@@ -90,7 +90,10 @@ def _result_text(result: Any) -> str:
         parts.append(text if isinstance(text, str) else str(block))
     if parts:
         return "\n".join(parts)
+    # MCP SDK 不同版本字段名不同：structured_content（snake）与 structuredContent（camel）
     structured = getattr(result, "structured_content", None)
+    if structured is None:
+        structured = getattr(result, "structuredContent", None)
     return "" if structured is None else str(structured)
 
 
@@ -259,9 +262,9 @@ class MCPManager:
             return f"MCP 工具 {call.name} 执行超时"
         except Exception as exc:  # noqa: BLE001 — 失败信息回喂模型
             logger.exception("MCP 工具 %s 调用失败", call.name)
-            return f"MCP 工具 {call.name} 执行失败: {exc}"
+            return f"MCP 工具 {call.name} 执行失败（{type(exc).__name__}）"
         text = _result_text(result)
-        if getattr(result, "is_error", False):
+        if getattr(result, "is_error", False) or getattr(result, "isError", False):
             return f"MCP 工具 {call.name} 返回错误: {text or '（无详情）'}"
         return text or "（工具没有返回内容）"
 

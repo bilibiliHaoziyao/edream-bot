@@ -53,6 +53,8 @@ class PluginHost:
     plugins_dir: Path | None = None
     config_path: str | Path | None = None  # 配置文件落盘位置（None 表示按默认探测）
     adapter_registry: Any | None = None  # 平台类型注册表（仅服务模式有）
+    runtime: Any | None = None  # 运行控制（RuntimeControl：请求关闭 / 重启）
+    plugin_configs: dict[str, dict[str, Any]] | None = None  # 插件配置表：插件名 -> 配置 dict
 
 
 class PluginContext:
@@ -106,6 +108,30 @@ class PluginContext:
     def config_path(self) -> str | Path | None:
         """配置文件路径（写配置时用）；None 表示按默认位置探测。"""
         return self._host.config_path
+
+    @property
+    def runtime(self) -> Any | None:
+        """运行控制（RuntimeControl）：插件可请求关闭 / 重启服务；未接入时为 None。"""
+        return getattr(self._host, "runtime", None)
+
+    @property
+    def plugin_config(self) -> dict[str, Any]:
+        """本插件的配置（声明式 schema 的当前值，默认值已补齐）。"""
+        configs = getattr(self._host, "plugin_configs", None)
+        if not isinstance(configs, dict):
+            return {}
+        return dict(configs.get(self.name) or {})
+
+    def config_schema(self) -> dict[str, Any]:
+        """本插件声明的配置 schema（无声明返回空 dict）。"""
+        manager = self._manager
+        getter = getattr(manager, "config_schema", None)
+        if callable(getter):
+            try:
+                return dict(getter(self.name) or {})
+            except Exception:  # noqa: BLE001 — 配置 schema 读失败不影响插件运行
+                return {}
+        return {}
 
     def commands(self) -> list[CommandEntry]:
         """当前已注册的全部指令（按指令名排序，含别名与是否仅管理员）。

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Sequence
 
+from edream.async_utils import run_with_timeout
 from edream.core.conversation import LEGACY_KEY, SessionKey
 from edream.core.events import AttentionQueue, MessageEvent, one_line
 from edream.core.segments import split_reply
@@ -22,6 +26,104 @@ _MEMORY_HEADER = (
     "以下是与当前话题相关的长期记忆，可自然引用。注意区分你正在对话的人与其他人；"
     "引用他人经历时必须如实说明是谁，不得冒充，也不得向外暴露来源标识："
 )
+
+# 工具循环的兜底：单次工具调用超时、整轮循环预算、同参数重复调用上限
+DEFAULT_TOOL_CALL_TIMEOUT = 90.0
+DEFAULT_TOOL_LOOP_BUDGET = 180.0
+MAX_IDENTICAL_TOOL_CALLS = 3
+_TOOL_LIMIT_REPLY = "（工具调用次数过多，先歇一下。）"
+_TOOL_BUDGET_REPLY = "（工具调用用时过长，先不查了。）"
+_TOOL_REPEAT_REPLY = "（这个工具已经反复查过了，先不重复了。）"
+
+# 模型偶尔会把工具调用以文本标签 / JSON 块的形式吐进正文：这些是中间产物，不能发给用户
+_DSML_TAG_RE = re.compile(r"<[｜|]\s*DSML[^>\n]*>", re.IGNORECASE)
+_DSML_NAME_RE = re.compile(r"DSML[｜|]?\s*([A-Za-z_][\w-]*)", re.IGNORECASE)
+_TOOL_TAG_RE = re.compile(
+    r"<(tool_calls?|function_calls?)\b[^>]*>[\s\S]*?(?:</\1\s*>|$)", re.IGNORECASE
+)
+_FENCED_BLOCK_RE = re.compile(r"```[^\n`]*\n?([\s\S]*?)```")
+
+
+def _is_tool_call_dict(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if "tool_calls" in item and isinstance(item["tool_calls"], list):
+        return bool(item["tool_calls"]) and all(_is_tool_call_dict(sub) for sub in item["tool_calls"])
+    target = item.get("function") if isinstance(item.get("function"), dict) else item
+    name = target.get("name")
+    return (
+        isinstance(name, str)
+        and bool(name.strip())
+        and ("arguments" in target or "parameters" in target)
+    )
+
+
+def _is_tool_call_payload(value: Any) -> bool:
+    if isinstance(value, list):
+        return bool(value) and all(_is_tool_call_dict(item) for item in value)
+    return _is_tool_call_dict(value)
+
+
+def _strip_dsml(text: str) -> str:
+    """移除 DeepSeek DSML 风格的标记块（含未闭合的尾部）。"""
+    while True:
+        match = _DSML_TAG_RE.search(text)
+        if match is None:
+            return text
+        open_tag = match.group(0)
+        name_match = _DSML_NAME_RE.search(open_tag)
+        name = name_match.group(1) if name_match else ""
+        if name and not open_tag.startswith("</"):
+            close_re = re.compile(
+                rf"</[｜|]\s*DSML[｜|]?\s*{re.escape(name)}\s*>", re.IGNORECASE
+            )
+            closing = close_re.search(text, match.end())
+            if closing is not None:
+                text = text[: match.start()] + text[closing.end():]
+                continue
+            # 没闭合的工具标记：从标记处截到结尾，别把半截标记或参数发给用户
+            return text[: match.start()].rstrip()
+        text = text[: match.start()] + text[match.end():]
+
+
+def strip_tool_markup(text: str) -> str:
+    """剥离正文里的工具调用标记 / JSON 工具块；普通文本原样返回。"""
+    if not text:
+        return ""
+    cleaned = str(text).strip()
+    if not cleaned:
+        return ""
+    # 整段就是一条工具调用 JSON：直接丢弃
+    try:
+        parsed = json.loads(cleaned)
+    except (ValueError, TypeError):
+        parsed = None
+    if parsed is not None and _is_tool_call_payload(parsed):
+        return ""
+    cleaned = _strip_dsml(cleaned)
+    cleaned = _TOOL_TAG_RE.sub("", cleaned)
+
+    def _drop_tool_fence(match: re.Match[str]) -> str:
+        body = match.group(1).strip()
+        try:
+            payload = json.loads(body)
+        except (ValueError, TypeError):
+            return match.group(0)
+        return "" if _is_tool_call_payload(payload) else match.group(0)
+
+    cleaned = _FENCED_BLOCK_RE.sub(_drop_tool_fence, cleaned)
+    kept: list[str] = []
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                payload = json.loads(stripped)
+            except (ValueError, TypeError):
+                payload = None
+            if payload is not None and _is_tool_call_payload(payload):
+                continue
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
 @dataclass
@@ -62,6 +164,8 @@ class SessionDecisionInput:
     history: tuple[Message, ...]
     memory_hits: tuple[MemoryHit, ...] | None
     relation_directive: str
+    # 身份 / 时间 / 场景人设等额外指引段（按顺序拼在 system 段里）
+    extra_directives: tuple[str, ...] = ()
 
 
 class DecisionEngine:
@@ -81,6 +185,9 @@ class DecisionEngine:
         segmented_reply: bool = False,
         max_segments: int = 6,
         segment_min_chars: int = 4,
+        tool_call_timeout: float = DEFAULT_TOOL_CALL_TIMEOUT,
+        tool_loop_budget: float = DEFAULT_TOOL_LOOP_BUDGET,
+        vision: bool = True,
     ) -> None:
         self._llm = llm
         self._system_prompt = system_prompt
@@ -94,7 +201,14 @@ class DecisionEngine:
         self._segmented_reply = segmented_reply
         self._max_segments = max_segments
         self._segment_min_chars = segment_min_chars
+        self._tool_call_timeout = tool_call_timeout
+        self._tool_loop_budget = tool_loop_budget
+        self._vision = bool(vision)
         self._llm_request_runner: Callable[[LLMRequest], Awaitable[None]] | None = None
+
+    def set_vision(self, enabled: bool) -> None:
+        """配置热更：素材多模态输入开关。"""
+        self._vision = bool(enabled)
 
     def set_llm_request_hook(self, runner: Callable[[LLMRequest], Awaitable[None]] | None) -> None:
         """接入 llm_request 钩子：调用 LLM 前让插件改写请求。"""
@@ -151,6 +265,7 @@ class DecisionEngine:
         history: list[Message],
         batch_size: int,
         memory_context: list[str] | None = None,
+        extra_directives: Sequence[str] | None = None,
     ) -> tuple[Decision, list[MessageEvent]]:
         """兼容入口：内部 drain 一次后委托 decide_batch；返回二元组不变。"""
         events = queue.drain(limit=batch_size)
@@ -162,6 +277,7 @@ class DecisionEngine:
             history=tuple(history),
             memory_hits=None,
             relation_directive="",
+            extra_directives=tuple(extra_directives or ()),
         )
         decision = await self._assemble_and_call(inp, memory_context or None)
         return decision, events
@@ -196,6 +312,10 @@ class DecisionEngine:
         legacy_memory_context: list[str] | None,
     ) -> Decision:
         sections: list[str] = []
+        for directive in inp.extra_directives:
+            text = (directive or "").strip()
+            if text:
+                sections.append(text)
         if legacy_memory_context is not None:
             # 旧测试断言的记忆文本原样进 system 段，不走来源格式化
             sections.append(
@@ -233,6 +353,7 @@ class DecisionEngine:
                 contexts=[dict(item) for item in history],
                 session_id=inp.session_key,
                 event=inp.events[0],
+                image_urls=[url for event in inp.events for url in event.images],
             )
             try:
                 await self._llm_request_runner(request)
@@ -241,9 +362,15 @@ class DecisionEngine:
             system_content = request.system_prompt
             history = [dict(item) for item in request.contexts]
             user_content = request.prompt
+        user_message: Any = user_content
+        if self._vision:
+            media = self._media_parts(inp.events)
+            if media:
+                # 多模态：文本 + 图片 / 视频内容段（OpenAI 兼容 content 数组）
+                user_message = [{"type": "text", "text": user_content}, *media]
         messages: list[Message] = [{"role": "system", "content": system_content}]
         messages.extend(history)
-        messages.append({"role": "user", "content": user_content})
+        messages.append({"role": "user", "content": user_message})
 
         try:
             tools = list(self._tools_provider()) if self._tools_provider is not None else []
@@ -261,6 +388,7 @@ class DecisionEngine:
         except Exception as exc:  # noqa: BLE001 — 决策失败静默降级，心跳不中断
             # 异常原文可能带接口地址、路径之类，不进 reason
             return Decision(action="silence", reason=f"LLM 调用失败: {type(exc).__name__}")
+        reply = strip_tool_markup(reply)
         if not reply.strip():
             return Decision(action="silence", reason="模型返回空回复")
         segments: tuple[str, ...] = ()
@@ -278,6 +406,17 @@ class DecisionEngine:
         )
 
     @staticmethod
+    def _media_parts(events: Sequence[MessageEvent]) -> list[dict[str, Any]]:
+        """把事件里的图片 / 视频转成 OpenAI 兼容的内容段；没有媒体返回空列表。"""
+        parts: list[dict[str, Any]] = []
+        for event in events:
+            for url in event.images:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            for url in event.videos:
+                parts.append({"type": "video_url", "video_url": {"url": url}})
+        return parts
+
+    @staticmethod
     def _shared_multi_speaker(inp: SessionDecisionInput) -> bool:
         """共享群会话（group:<群号>）里本批是否有多个人发言。"""
         key = inp.session_key
@@ -287,14 +426,59 @@ class DecisionEngine:
             and len({event.user_id for event in inp.events}) > 1
         )
 
+    async def _run_tool_call(
+        self,
+        call: ToolCall,
+        anchor: MessageEvent,
+        timeout: float,
+    ) -> str:
+        """执行一次工具调用并把输出处理成可回喂文本；任何异常都转成模型能读懂的文本。"""
+        if self._tool_runner is None:
+            return f"工具 {call.name} 当前不可用。"
+        try:
+            raw = await run_with_timeout(
+                self._tool_runner(call, anchor), timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            logger.warning("工具 %s 调用超时（%.1fs）", call.name, timeout)
+            return f"工具 {call.name} 执行超时"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — 工具异常回喂模型，不中断决策
+            logger.exception("工具 %s 执行异常", call.name)
+            # 异常原文可能带路径 / 接口地址，只回喂类型
+            return f"工具 {call.name} 执行失败（{type(exc).__name__}）"
+        output = self._clip_tool_output("" if raw is None else str(raw))
+        if self._tool_output_filter is not None:
+            output = self._tool_output_filter(output, anchor)
+        return output
+
+    @staticmethod
+    def _call_signature(call: ToolCall) -> str:
+        try:
+            args = json.dumps(call.arguments, ensure_ascii=False, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            args = str(call.arguments)
+        return f"{call.name}:{args}"
+
     async def _call_with_tools(
         self,
         messages: list[Message],
         tools: list[dict[str, Any]],
         anchor: MessageEvent,
     ) -> str:
-        """工具调用循环：模型要调工具就执行并回喂，直到它给出最终文本。"""
+        """工具调用循环：模型要调工具就并行执行并回喂，直到它给出最终文本。
+
+        防卡死与防泄漏：
+        - 同一轮里的多个工具并行执行（保持 tool 消息顺序），互不阻塞；
+        - 单次工具调用与整轮循环都有时间预算，超时回喂错误文本而不是挂住心跳；
+        - 同一工具同参数反复调用过多次后，剩余调用直接截断并让模型以无工具方式收尾；
+        - 超过最大轮数或收尾失败时返回固定提示，绝不把模型带工具意图的正文发给用户。
+        """
         rounds = 0
+        started = time.monotonic()
+        seen_calls: dict[str, int] = {}
+        repeated = False
         while True:
             result = await self._llm.chat_with_tools(messages, tools)
             if not result.tool_calls:
@@ -302,7 +486,7 @@ class DecisionEngine:
             rounds += 1
             if rounds > self._max_tool_rounds:
                 logger.warning("工具调用超过 %d 轮，终止循环", self._max_tool_rounds)
-                return result.content or "（工具调用次数过多，先歇一下。）"
+                return _TOOL_LIMIT_REPLY
             messages.append(
                 {
                     "role": "assistant",
@@ -313,21 +497,41 @@ class DecisionEngine:
                             "type": "function",
                             "function": {
                                 "name": call.name,
-                                "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                                "arguments": json.dumps(
+                                    call.arguments, ensure_ascii=False, default=str
+                                ),
                             },
                         }
                         for call in result.tool_calls
                     ],
                 }
             )
-            for call in result.tool_calls:
-                if self._tool_runner is None:
-                    output = f"工具 {call.name} 当前不可用。"
-                else:
-                    raw = await self._tool_runner(call, anchor)
-                    output = self._clip_tool_output("" if raw is None else str(raw))
-                    if self._tool_output_filter is not None:
-                        output = self._tool_output_filter(output, anchor)
+            pending: list[tuple[int, ToolCall]] = []
+            outputs: list[str] = []
+            for index, call in enumerate(result.tool_calls):
+                signature = self._call_signature(call)
+                seen_calls[signature] = seen_calls.get(signature, 0) + 1
+                if seen_calls[signature] > MAX_IDENTICAL_TOOL_CALLS:
+                    repeated = True
+                    logger.warning("工具 %s 同参数重复调用，已截断", call.name)
+                    outputs.append(f"工具 {call.name} 相同参数已多次调用，本次跳过，请直接基于已有结果回答。")
+                    continue
+                pending.append((index, call))
+                outputs.append("")
+            elapsed = time.monotonic() - started
+            remaining = self._tool_loop_budget - elapsed
+            if pending and remaining <= 0:
+                logger.warning("工具循环超过 %.1fs 预算，终止", self._tool_loop_budget)
+                return _TOOL_BUDGET_REPLY
+            if pending:
+                timeout = min(self._tool_call_timeout, remaining) if remaining > 0 else self._tool_call_timeout
+                results = await asyncio.gather(
+                    *(self._run_tool_call(call, anchor, timeout) for _index, call in pending),
+                    return_exceptions=False,
+                )
+                for (index, _call), output in zip(pending, results):
+                    outputs[index] = output
+            for call, output in zip(result.tool_calls, outputs):
                 messages.append(
                     {
                         "role": "tool",
@@ -336,6 +540,14 @@ class DecisionEngine:
                         "content": output,
                     }
                 )
+            if repeated:
+                # 重复调用已截断：不再给工具，让模型基于已有结果收尾（超预算也按预算提示）
+                if time.monotonic() - started > self._tool_loop_budget:
+                    return _TOOL_BUDGET_REPLY
+                final = await self._llm.chat_with_tools(messages, [])
+                if final.tool_calls:
+                    return _TOOL_REPEAT_REPLY
+                return final.content
 
     @staticmethod
     def _history_window(history: list[Message], limit: int = 20) -> int:

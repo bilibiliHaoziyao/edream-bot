@@ -1,12 +1,3 @@
-<!-- 蔚蓝档案风格底部导航图标。来源：Tommhy0/ba-frontend-style（MIT，见 edream/webui/ba/LICENSE）。
-     由 assets/bottom-nav-icons.svg 的 symbol 拆成独立文件，供 QtSvg 直接渲染。 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-<defs>
-  <linearGradient id="bnBlue" x2=".85" y2="1"><stop stop-color="#a2efff"/><stop offset="1" stop-color="#36b7ed"/></linearGradient>
-  <linearGradient id="bnCyan" x2=".9" y2="1"><stop stop-color="#e7fdff"/><stop offset=".55" stop-color="#8eeaff"/><stop offset="1" stop-color="#49c8f2"/></linearGradient>
-</defs>
-<path d="M10 13h44v38H10z" fill="white" stroke="#467a99" stroke-width="2" stroke-linejoin="round"/>
-  <path d="M15 18h34v25H15z" fill="url(#bnBlue)"/>
-  <path d="M20 22h12v8H20zm16 0h8v8h-8zM20 34h8v5h-8zm12 0h14v5H32z" fill="#ffffff" opacity=".9"/>
-  <path d="M18 51h28M25 56h14" stroke="#467a99" stroke-width="3" stroke-linecap="round"/>
+<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3 6C3 4.34315 4.34315 3 6 3H14C15.6569 3 17 4.34315 17 6V14C17 15.6569 15.6569 17 14 17H6C4.34315 17 3 15.6569 3 14V6ZM6 4C4.89543 4 4 4.89543 4 6V7.05767L9.5 7.00478V4H6ZM10.5 4V12H16V6C16 4.89543 15.1046 4 14 4H10.5ZM16 13H10.5V16H14C15.1046 16 16 15.1046 16 14V13ZM9.5 16V8.00483L4 8.05772V14C4 15.1046 4.89543 16 6 16H9.5Z" fill="#424242"/>
 </svg>

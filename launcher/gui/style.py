@@ -1,11 +1,15 @@
-"""启动器视觉令牌与 QSS：蔚蓝档案风格，色值集中在此处定义。
+"""启动器视觉令牌与 QSS：Microsoft Fluent 2 设计系统，色值集中在此处定义。
 
 其余 GUI 模块只允许引用本文件的常量或样式函数，不写裸色值。
-配色与组件规则对齐 edream/webui/ba/ba.css：按钮只用青蓝 / 浅蓝 / 白 / 黄四种底色，
-藏青与深蓝只做文字、描边、结构；错误与警告只用文字、图标、描边表达；UI 不用紫色。
-QSS 表达不了 CSS 的 skew，斜面部件在 launcher/gui/ba.py 里用 QPainter 自绘。
+令牌取自微软官方 Fluent 2 设计系统与 Fluent UI 仓库：
+- 颜色：@fluentui/tokens 的 webLightTheme（brandWeb 品牌色阶 + 中性色 alias 令牌）
+- 字体：Segoe UI Variable（Windows 官方推荐），简体中文按官方「Typography」回落
+  Microsoft YaHei UI
+- 圆角：控件 4px（ControlCornerRadius）、浮层 8px（OverlayCornerRadius）——
+  https://learn.microsoft.com/en-us/windows/apps/design/style/rounded-corner
+- 控件高度：Fluent Standard 的 40px 网格（按钮 32px 是 Fluent UI Web 的 Medium）
+- 投影：Windows 用描边表达边缘，卡片用 1px stroke + shadow4（Fluent elevation 文档）
 """
-
 from __future__ import annotations
 
 from PySide6.QtGui import QColor, QFont, QPalette
@@ -19,72 +23,110 @@ WINDOW_WIDTH = 1100
 WINDOW_HEIGHT = 720
 MIN_WINDOW_WIDTH = 900
 MIN_WINDOW_HEIGHT = 600
-TOPBAR_HEIGHT = 96
-NAV_HEIGHT = 78
-ACTION_BUTTON_HEIGHT = 52
-BUTTON_MIN_HEIGHT = 44
-CONTENT_MARGIN_X = 28
-CONTENT_MARGIN_Y = 22
+TOPBAR_HEIGHT = 64
+NAV_HEIGHT = 52
+NAV_ITEM_HEIGHT = 40
+CONTROL_HEIGHT = 32
+BUTTON_HEIGHT = 32
+BUTTON_HEIGHT_COMPACT = 28
+BUTTON_MIN_WIDTH = 96
+ACTION_BUTTON_HEIGHT = 40
+CONTENT_MARGIN_X = 24
+CONTENT_MARGIN_Y = 20
+SPACING_XS = 4
+SPACING_S = 8
+SPACING_M = 12
+SPACING_L = 16
 TOAST_MARGIN = 20
 TOAST_DURATION_MS = 2600
 
-# 斜角：通用按钮 10°，入口卡及其主按钮 30°
-ANGLE_GENERAL = 10
-ANGLE_CARD = 30
+# 圆角
+RADIUS_CONTROL = 4.0
+RADIUS_OVERLAY = 8.0
 
-# 色板
-NAVY = "#2d4c72"
-INK = "#2d4664"
-ICON = "#466397"
-CYAN = "#72daff"
-YELLOW = "#ffee00"
-PAPER = "#ffffff"
-MUTED = "#4c5866"
-LINE = "#d4e2eb"
+BRAND_MARK_SIZE = 32
 
-BTN_CYAN = "#72daff"
-BTN_PALE = "#eaf4ff"
-BTN_WHITE = "#ffffff"
-BTN_YELLOW = "#ffd340"
+# 色板（Fluent 2 webLightTheme）
+BRAND = "#0f6cbd"
+BRAND_HOVER = "#115ea3"
+BRAND_PRESSED = "#0c3b5e"
+BRAND_SELECTED = "#0f548c"
+BRAND_BACKGROUND_2 = "#ebf3fc"
+BRAND_BACKGROUND_2_HOVER = "#cfe4fa"
+BRAND_FOREGROUND_1 = "#0f6cbd"
+BRAND_FOREGROUND_2 = "#115ea3"
+ON_BRAND = "#ffffff"
 
-BG = "#eaf4fb"
-PANEL_BORDER = "#dce9f2"
-PANEL_HEAD = "#f8fcfe"
-FIELD_BG = "#f3f8fc"
-FIELD_BORDER = "#a6bfd1"
-RAIL_BG = "#c5eafb"
-RAIL_TEXT = "#24576d"
-INSET_BG = "#eeeeee"
-SUBTLE_BG = "#f6fbfe"
-SUBTLE_BORDER = "#d7e8f2"
+FOREGROUND_1 = "#242424"
+FOREGROUND_2 = "#424242"
+FOREGROUND_3 = "#616161"
+FOREGROUND_DISABLED = "#bdbdbd"
+STROKE_ACCESSIBLE = "#616161"
+STROKE_ACCESSIBLE_HOVER = "#575757"
+STROKE_1 = "#d1d1d1"
+STROKE_1_HOVER = "#c7c7c7"
+STROKE_2 = "#e0e0e0"
+STROKE_3 = "#f0f0f0"
+STROKE_DISABLED = "#e0e0e0"
+STROKE_FOCUS = "#000000"
 
-ERROR = "#913333"
-ERROR_LINE = "#d9a7a7"
-ERROR_STRONG = "#c0504f"
-BADGE_BAD = "#f26b7d"
-WARN_BG = "#fff4c2"
-WARN_FG = "#7a5c00"
-DISABLED_FILL = "#dce3e9"
-DISABLED_FG = "#617386"
+BACKGROUND_1 = "#ffffff"
+BACKGROUND_2 = "#fafafa"
+BACKGROUND_3 = "#f5f5f5"
+BACKGROUND_4 = "#f0f0f0"
+BACKGROUND_5 = "#ebebeb"
+BACKGROUND_6 = "#e6e6e6"
+BACKGROUND_DISABLED = "#f0f0f0"
+BACKGROUND_1_HOVER = "#f5f5f5"
+BACKGROUND_1_PRESSED = "#e0e0e0"
+BACKGROUND_1_SELECTED = "#ebebeb"
 
-DOT_IDLE = "#b8c4cf"
-DOT_RUNNING = "#35b8ee"
+STATUS_DANGER = "#c50f1f"
+STATUS_DANGER_HOVER = "#b10e1c"
+STATUS_DANGER_FG = "#b10e1c"
+STATUS_DANGER_BG = "#fdf3f4"
+STATUS_DANGER_BORDER = "#eeacb2"
+STATUS_SUCCESS = "#107c10"
+STATUS_SUCCESS_BG = "#f1faf1"
+STATUS_SUCCESS_BORDER = "#9fd89f"
+STATUS_WARNING = "#f7630c"
+STATUS_WARNING_FG = "#bc4b09"
+STATUS_WARNING_BG = "#fff9f5"
+STATUS_WARNING_BORDER = "#fdcfb4"
 
-# 入口卡 / 按钮的投影（#2d4c72，alpha≈.15）
-SHADOW = QColor(45, 76, 114, 38)
+OVERLAY_BACKDROP = "#66000000"
 
-# 字体栈：中文桌面应用优先使用系统自带字体
+# 兼容旧调用点：错误 / 提示颜色
+ERROR = STATUS_DANGER_FG
+ERROR_LINE = STATUS_DANGER_BORDER
+ERROR_STRONG = STATUS_DANGER
+MUTED = FOREGROUND_3
+BADGE_BAD = STATUS_DANGER
+WARN_BG = STATUS_WARNING_BG
+WARN_FG = STATUS_WARNING_FG
+DISABLED_FILL = BACKGROUND_DISABLED
+DISABLED_FG = FOREGROUND_DISABLED
+
+DOT_IDLE = FOREGROUND_DISABLED
+DOT_RUNNING = STATUS_SUCCESS
+
+# 投影（Fluent elevation：shadow4 / shadow8）
+SHADOW = QColor(0, 0, 0, 32)
+
+# 字体栈：Windows 官方推荐 Segoe UI Variable；简体中文回落 Microsoft YaHei UI
 FONT_FAMILIES = (
+    "Segoe UI Variable Text",
+    "Segoe UI Variable",
+    "Segoe UI",
     "Microsoft YaHei UI",
     "PingFang SC",
     "Noto Sans SC",
     "Noto Sans CJK SC",
-    "Segoe UI",
 )
 FONT_STACK = ", ".join(f'"{name}"' for name in FONT_FAMILIES) + ", sans-serif"
-MONO_STACK = '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace'
+MONO_STACK = '"Cascadia Mono", Consolas, "Courier New", monospace'
 
-BASE_FONT_PX = 13
+BASE_FONT_PX = 14
 
 
 def ui_font(pixel_size: int = BASE_FONT_PX, *, bold: bool = False) -> QFont:
@@ -92,175 +134,248 @@ def ui_font(pixel_size: int = BASE_FONT_PX, *, bold: bool = False) -> QFont:
     font = QFont()
     font.setFamilies(list(FONT_FAMILIES))
     font.setPixelSize(pixel_size)
-    font.setWeight(QFont.Weight.Bold if bold else QFont.Weight.Normal)
+    font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
     return font
 
 
 def application_palette() -> QPalette:
     """应用调色板：未写 QSS 的控件（提示、占位符、禁用态）也落在主题色上。"""
     palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(BG))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor(INK))
-    palette.setColor(QPalette.ColorRole.Base, QColor(PAPER))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(SUBTLE_BG))
-    palette.setColor(QPalette.ColorRole.Text, QColor(INK))
-    palette.setColor(QPalette.ColorRole.Button, QColor(BTN_PALE))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor(INK))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(CYAN))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(NAVY))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(PAPER))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(INK))
-    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(MUTED))
+    palette.setColor(QPalette.ColorRole.Window, QColor(BACKGROUND_3))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor(FOREGROUND_1))
+    palette.setColor(QPalette.ColorRole.Base, QColor(BACKGROUND_1))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(BACKGROUND_2))
+    palette.setColor(QPalette.ColorRole.Text, QColor(FOREGROUND_1))
+    palette.setColor(QPalette.ColorRole.Button, QColor(BACKGROUND_1))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor(FOREGROUND_1))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(BRAND))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(ON_BRAND))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(BACKGROUND_1))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(FOREGROUND_1))
+    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(FOREGROUND_3))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(FOREGROUND_DISABLED))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(FOREGROUND_DISABLED))
     return palette
+
+
+def button_qss(variant: str, *, danger: bool, compact: bool) -> str:
+    """Fluent 按钮的外观（按 variant / danger / compact 生成）。
+
+    Fluent 的 secondary 与 base 一致；primary 为品牌色实心；subtle 为透明底。
+    禁用态统一为中性灰底 + 禁用前景色（colorNeutralBackgroundDisabled）。
+    """
+    height = BUTTON_HEIGHT_COMPACT if compact else BUTTON_HEIGHT
+    padding = "3px 10px" if compact else "5px 12px"
+    font_size = 12 if compact else 14
+    font_weight = 400 if compact else 600
+
+    if variant == "primary":
+        base, hover, pressed, border, text = BRAND, BRAND_HOVER, BRAND_PRESSED, "transparent", ON_BRAND
+    elif variant == "subtle":
+        base, hover, pressed, border, text = "transparent", BACKGROUND_1_HOVER, BACKGROUND_1_PRESSED, "transparent", FOREGROUND_2
+    else:
+        base, hover, pressed, border, text = BACKGROUND_1, BACKGROUND_1_HOVER, BACKGROUND_1_PRESSED, STROKE_1, FOREGROUND_1
+
+    if danger:
+        text = STATUS_DANGER_FG
+
+    return f"""
+QPushButton#fxButton {{
+    background: {base};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: {int(RADIUS_CONTROL)}px;
+    min-height: {height - 2}px;
+    min-width: 64px;
+    padding: {padding};
+    font-size: {font_size}px;
+    font-weight: {font_weight};
+    text-align: center;
+}}
+QPushButton#fxButton:hover {{
+    background: {hover};
+    color: {STATUS_DANGER_FG if danger else (ON_BRAND if variant == "primary" else FOREGROUND_1)};
+    border-color: {"transparent" if variant != "secondary" else STROKE_1_HOVER};
+}}
+QPushButton#fxButton:pressed {{
+    background: {pressed};
+    border-color: {"transparent" if variant != "secondary" else "#b3b3b3"};
+}}
+QPushButton#fxButton:disabled {{
+    background: {BACKGROUND_DISABLED};
+    color: {FOREGROUND_DISABLED};
+    border-color: {STROKE_DISABLED};
+}}
+QPushButton#fxButton:focus {{
+    border: 1px solid {STROKE_FOCUS};
+    outline: none;
+}}
+"""
 
 
 def application_qss() -> str:
     """全局静态样式：顶栏、页面、面板、表单、日志、设置外壳、菜单、滚动条。
 
-    斜面按钮、斜面标题、入口卡、底部图标栏与背景由 ba.py 自绘，这里不写它们的规则。
+    按钮（FluentButton）按变体各自 setStyleSheet(button_qss(...))，
+    勾选框与导航指示条由 fluent.py 自绘。
     """
     return f"""
 QMainWindow {{
-    background: {BG};
+    background: {BACKGROUND_3};
 }}
 
-/* 启动流程窗口（startup_window）：标题、步骤、失败原因 */
-QWidget#startupWindow, QWidget {{
-    background: {PAPER};
+QWidget#startupWindow {{
+    background: {BACKGROUND_1};
 }}
+
 QLabel#startupTitle {{
-    font-size: 17px;
+    font-size: 20px;
     font-weight: 600;
-    color: {NAVY};
+    color: {FOREGROUND_1};
 }}
 QLabel#startupStep {{
-    font-size: 13px;
-    color: {NAVY};
+    font-size: 14px;
+    color: {FOREGROUND_2};
 }}
 QLabel#startupError {{
-    font-size: 13px;
-    color: #c0392b;
+    font-size: 14px;
+    color: {STATUS_DANGER_FG};
 }}
 
 QWidget#contentRoot, QWidget#page, QFrame#contentArea {{
     background: transparent;
 }}
 
-/* 顶栏：白底 + 左侧渐淡三角拼片（ba.py 绘制） */
+/* 顶栏：Fluent 浅色表面 + 底部 1px 分隔线 */
 QFrame#topbar {{
-    background: {PAPER};
+    background: {BACKGROUND_1};
     border: 0;
-    border-bottom: 1px solid {LINE};
+    border-bottom: 1px solid {STROKE_2};
 }}
 
 QFrame#statusPill {{
-    background: {BTN_PALE};
+    background: {BACKGROUND_3};
     border: 0;
-    border-radius: 13px;
+    border-radius: 12px;
 }}
 
 QLabel#statusText {{
     font-size: 12px;
-    font-weight: 700;
-    color: {NAVY};
+    font-weight: 600;
+    color: {FOREGROUND_2};
     background: transparent;
 }}
 
 /* 页面 */
-QLabel#pageSubtitle {{
-    font-size: 13px;
-    color: {MUTED};
+QLabel#pageTitle {{
+    font-size: 20px;
+    font-weight: 600;
+    color: {FOREGROUND_1};
+    background: transparent;
 }}
 
-/* 面板 */
+QLabel#pageSubtitle {{
+    font-size: 14px;
+    color: {FOREGROUND_3};
+    background: transparent;
+}}
+
+/* 卡片 / 面板：4px 圆角 + 1px 描边（Fluent Card outline 形态） */
 QFrame#panel, QFrame#logFrame {{
-    background: {PAPER};
-    border: 1px solid {PANEL_BORDER};
-    border-radius: 7px;
+    background: {BACKGROUND_1};
+    border: 1px solid {STROKE_2};
+    border-radius: {int(RADIUS_CONTROL)}px;
 }}
 
 QLabel#panelTitle, QLabel#logTitle {{
-    font-size: 15px;
-    font-weight: 700;
-    color: {INK};
+    font-size: 16px;
+    font-weight: 600;
+    color: {FOREGROUND_1};
 }}
 
 QLabel#cardLabel {{
     font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 1px;
-    color: {ICON};
+    font-weight: 600;
+    color: {FOREGROUND_3};
 }}
 
 QLabel#cardValue {{
-    font-size: 15px;
-    font-weight: 700;
-    color: {NAVY};
+    font-size: 14px;
+    font-weight: 600;
+    color: {FOREGROUND_1};
 }}
 
 QLabel#fieldHint {{
     font-size: 12px;
-    color: {MUTED};
+    color: {FOREGROUND_3};
 }}
 
 /* 日志与多行文本 */
 QPlainTextEdit#logView {{
-    background: {FIELD_BG};
-    color: {INK};
-    border: 1px solid {FIELD_BORDER};
-    border-radius: 4px;
+    background: {BACKGROUND_2};
+    color: {FOREGROUND_1};
+    border: 1px solid {STROKE_2};
+    border-radius: {int(RADIUS_CONTROL)}px;
     padding: 8px;
     font-family: {MONO_STACK};
     font-size: 12px;
-    selection-background-color: {CYAN};
-    selection-color: {NAVY};
+    selection-background-color: {BRAND};
+    selection-color: {ON_BRAND};
 }}
 
 QPlainTextEdit#configText {{
-    background: {FIELD_BG};
-    color: {INK};
-    border: 1px solid {FIELD_BORDER};
-    border-radius: 4px;
+    background: {BACKGROUND_1};
+    color: {FOREGROUND_1};
+    border: 1px solid {STROKE_1};
+    border-bottom-color: {STROKE_ACCESSIBLE};
+    border-radius: {int(RADIUS_CONTROL)}px;
     padding: 6px 10px;
 }}
 
 QPlainTextEdit#configText:focus {{
-    border-color: {ICON};
+    border-bottom: 2px solid {BRAND};
 }}
 
-/* 输入 */
+/* 输入：Fluent Input（1px 描边 + 底部可及描边，聚焦 2px 品牌底线） */
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
-    background: {FIELD_BG};
-    color: {INK};
-    border: 1px solid {FIELD_BORDER};
-    border-radius: 4px;
-    padding: 6px 10px;
-    min-height: 22px;
+    background: {BACKGROUND_1};
+    color: {FOREGROUND_1};
+    border: 1px solid {STROKE_1};
+    border-bottom-color: {STROKE_ACCESSIBLE};
+    border-radius: {int(RADIUS_CONTROL)}px;
+    padding: 5px 10px;
+    min-height: 20px;
+}}
+
+QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
+    border-color: {STROKE_1_HOVER};
+    border-bottom-color: {STROKE_ACCESSIBLE_HOVER};
 }}
 
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
-    border-color: {ICON};
+    border-bottom: 2px solid {BRAND};
 }}
 
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{
-    background: {DISABLED_FILL};
-    color: {DISABLED_FG};
+    background: {BACKGROUND_DISABLED};
+    color: {FOREGROUND_DISABLED};
+    border-color: {STROKE_DISABLED};
 }}
 
 QComboBox::drop-down {{
     border: 0;
-    width: 22px;
+    width: 24px;
 }}
 
 QComboBox QAbstractItemView {{
-    background: {PAPER};
-    color: {INK};
-    border: 1px solid {FIELD_BORDER};
-    selection-background-color: {CYAN};
-    selection-color: {NAVY};
+    background: {BACKGROUND_1};
+    color: {FOREGROUND_1};
+    border: 1px solid {STROKE_2};
+    selection-background-color: {BACKGROUND_1_SELECTED};
+    selection-color: {FOREGROUND_1};
 }}
 
-/* 配置页：浅青分类侧栏 + 白色选中 + 浅灰内框 */
+/* 配置页：Fluent 垂直 Pivot 侧栏 + 内容区 */
 QScrollArea#configScroll {{
     background: transparent;
     border: 0;
@@ -271,85 +386,125 @@ QWidget#configHost {{
 }}
 
 QFrame#optionsShell {{
-    background: {PAPER};
-    border: 1px solid #a9c3d2;
-    border-radius: 3px;
+    background: {BACKGROUND_1};
+    border: 1px solid {STROKE_2};
+    border-radius: {int(RADIUS_OVERLAY)}px;
 }}
 
 QScrollArea#optionsNav {{
-    background: {RAIL_BG};
+    background: {BACKGROUND_2};
     border: 0;
-    border-right: 1px solid {PANEL_BORDER};
+    border-right: 1px solid {STROKE_2};
 }}
 
 QPushButton#optionsTab {{
     background: transparent;
-    color: {RAIL_TEXT};
+    color: {FOREGROUND_2};
     border: 0;
-    border-bottom: 1px solid rgba(140, 189, 205, 0.4);
-    min-height: 44px;
-    padding: 6px 14px;
-    font-size: 13px;
-    font-weight: 700;
+    border-radius: {int(RADIUS_CONTROL)}px;
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 14px;
+    font-weight: 400;
     text-align: left;
 }}
 
 QPushButton#optionsTab:hover {{
-    background: rgba(255, 255, 255, 0.45);
+    background: {BACKGROUND_1_HOVER};
+    color: {FOREGROUND_1};
 }}
 
 QPushButton#optionsTab:checked {{
-    background: {PAPER};
-    color: {INK};
+    background: {BACKGROUND_1_SELECTED};
+    color: {FOREGROUND_1};
+    font-weight: 600;
 }}
 
 QPushButton#optionsTab:focus {{
     outline: none;
-    border-bottom: 2px solid {NAVY};
+    border: 1px solid {STROKE_FOCUS};
 }}
 
 QWidget#optionsPane {{
-    background: {PAPER};
+    background: {BACKGROUND_1};
 }}
 
 QFrame#optionsPanel {{
-    background: {INSET_BG};
+    background: transparent;
     border: 0;
 }}
 
 QFrame#optionGroup {{
-    background: {PAPER};
+    background: {BACKGROUND_1};
     border: 0;
 }}
 
 QFrame#optionBar {{
-    background: #75d1e6;
+    background: {BRAND};
     border: 0;
 }}
 
 QLabel#groupTitle {{
     font-size: 16px;
-    font-weight: 500;
-    color: {INK};
+    font-weight: 600;
+    color: {FOREGROUND_1};
 }}
 
 QFrame#serverCard {{
-    background: {SUBTLE_BG};
-    border: 1px solid {SUBTLE_BORDER};
-    border-radius: 6px;
+    background: {BACKGROUND_2};
+    border: 1px solid {STROKE_2};
+    border-radius: {int(RADIUS_CONTROL)}px;
 }}
 
 QLabel#serverTitle {{
-    font-size: 13px;
-    font-weight: 700;
-    color: {NAVY};
+    font-size: 14px;
+    font-weight: 600;
+    color: {FOREGROUND_1};
 }}
 
-/* WebView 面板页 */
-QFrame#panelToolbar {{
-    background: {PAPER};
+/* 导航：Fluent NavigationView Top 模式 */
+QFrame#bottomNav {{
+    background: {BACKGROUND_1};
     border: 0;
-    border-bottom: 1px solid {LINE};
+    border-top: 1px solid {STROKE_2};
+}}
+
+QPushButton#navItem {{
+    background: transparent;
+    color: {FOREGROUND_2};
+    border: 0;
+    border-radius: {int(RADIUS_CONTROL)}px;
+    padding: 8px 12px;
+    font-size: 14px;
+    font-weight: 400;
+    text-align: center;
+}}
+
+QPushButton#navItem:hover {{
+    background: {BACKGROUND_1_HOVER};
+    color: {FOREGROUND_1};
+}}
+
+QPushButton#navItem:pressed {{
+    background: {BACKGROUND_1_PRESSED};
+}}
+
+QPushButton#navItem:checked {{
+    background: {BACKGROUND_1_SELECTED};
+    color: {FOREGROUND_1};
+    font-weight: 600;
+}}
+
+QPushButton#navItem:focus {{
+    outline: none;
+    border: 1px solid {STROKE_FOCUS};
+}}
+
+/* 管理面板页 */
+QFrame#panelToolbar {{
+    background: {BACKGROUND_1};
+    border: 0;
+    border-bottom: 1px solid {STROKE_2};
 }}
 
 QStackedWidget#pageStack, QStackedWidget#panelStack {{
@@ -363,46 +518,47 @@ QWidget#panelOverlay {{
 
 QLabel#overlayTitle {{
     font-size: 20px;
-    font-weight: 700;
-    color: {NAVY};
+    font-weight: 600;
+    color: {FOREGROUND_1};
 }}
 
 QLabel#overlayDetail {{
-    font-size: 13px;
-    color: {MUTED};
+    font-size: 14px;
+    color: {FOREGROUND_3};
 }}
 
-/* 进度 */
+/* 进度：Fluent ProgressBar（6px、4px 圆角、品牌色） */
 QProgressBar {{
-    background: #e2eaf0;
+    background: {BACKGROUND_5};
     border: 0;
-    border-radius: 0;
+    border-radius: 3px;
     height: 6px;
     text-align: center;
 }}
 
 QProgressBar::chunk {{
-    background: {CYAN};
+    background: {BRAND};
+    border-radius: 3px;
 }}
 
 /* 菜单与滚动条 */
 QMenu {{
-    background: #f3f6f7;
-    color: {INK};
-    border: 1px solid #bdd4e1;
-    border-radius: 6px;
-    padding: 6px;
+    background: {BACKGROUND_1};
+    color: {FOREGROUND_1};
+    border: 1px solid {STROKE_2};
+    border-radius: {int(RADIUS_OVERLAY)}px;
+    padding: 4px;
 }}
 
 QMenu::item {{
-    min-height: 30px;
-    padding: 4px 14px;
-    border-radius: 3px;
+    min-height: 32px;
+    padding: 4px 12px;
+    border-radius: {int(RADIUS_CONTROL)}px;
 }}
 
 QMenu::item:selected {{
-    background: #cff0fc;
-    color: {INK};
+    background: {BACKGROUND_1_SELECTED};
+    color: {FOREGROUND_1};
 }}
 
 QScrollBar:vertical {{
@@ -411,13 +567,13 @@ QScrollBar:vertical {{
 }}
 
 QScrollBar::handle:vertical {{
-    background: #a9cfe2;
+    background: #c7c7c7;
     border-radius: 5px;
     min-height: 24px;
 }}
 
 QScrollBar::handle:vertical:hover {{
-    background: {CYAN};
+    background: {FOREGROUND_3};
 }}
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
@@ -430,13 +586,13 @@ QScrollBar:horizontal {{
 }}
 
 QScrollBar::handle:horizontal {{
-    background: #a9cfe2;
+    background: #c7c7c7;
     border-radius: 5px;
     min-width: 24px;
 }}
 
 QScrollBar::handle:horizontal:hover {{
-    background: {CYAN};
+    background: {FOREGROUND_3};
 }}
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
@@ -451,21 +607,22 @@ def status_dot_qss(color: str) -> str:
 QFrame#statusDot {{
     background: {color};
     border: 0;
-    border-radius: 5px;
+    border-radius: 4px;
 }}
 """
 
 
 def toast_qss(*, error: bool) -> str:
-    """浮动提示：藏青底 + 青色左边线；错误只把左边线换成红色。"""
-    accent = BADGE_BAD if error else CYAN
+    """浮动提示：Fluent 通知条（浅色表面 + 品牌/错误左边线 + shadow8）。"""
+    accent = STATUS_DANGER if error else BRAND
     return f"""
 QLabel#toastLabel {{
-    background: {NAVY};
-    color: {PAPER};
-    border-left: 5px solid {accent};
-    border-radius: 3px;
-    padding: 10px 18px;
-    font-size: 13px;
+    background: {BACKGROUND_1};
+    color: {FOREGROUND_1};
+    border: 1px solid {STROKE_2};
+    border-left: 4px solid {accent};
+    border-radius: {int(RADIUS_CONTROL)}px;
+    padding: 10px 16px;
+    font-size: 14px;
 }}
 """

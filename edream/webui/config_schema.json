@@ -18,7 +18,11 @@
     { "key": "adapters", "label": "平台接入", "desc": "添加式平台实例，在「设置 → 平台接入」里管理", "hidden": true },
     { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" },
     { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" },
-    { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" }
+    { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" },
+    { "key": "search", "label": "联网搜索", "desc": "内置 web_search / web_fetch 的搜索后端与抓取参数" },
+    { "key": "ops", "label": "核心运维", "desc": "定时重启服务（固定间隔或每天固定时刻）" },
+    { "key": "tts", "label": "语音播报", "desc": "把回复合成语音发出去（TTS）" },
+    { "key": "stickers", "label": "表情包", "desc": "本地表情包库 + 回复附带" }
   ],
   "groups": {
     "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
@@ -75,12 +79,52 @@
     },
     "llm.max_tokens": { "label": "单次最大生成长度", "type": "int", "min": 1, "hint": "单位：Token" },
     "llm.timeout": { "label": "请求超时", "type": "float", "min": 0, "hint": "单位：秒" },
+    "llm.thinking_effort": {
+      "label": "思考强度",
+      "type": "select",
+      "hint": "default 不发送；off 关闭思考；low/medium/high/xhigh 按服务商档位发送；custom 用下方自定义值",
+      "options": [
+        { "value": "default", "label": "默认（不发送）" },
+        { "value": "off", "label": "关闭" },
+        { "value": "low", "label": "低" },
+        { "value": "medium", "label": "中" },
+        { "value": "high", "label": "高" },
+        { "value": "xhigh", "label": "极致" },
+        { "value": "custom", "label": "自定义" }
+      ]
+    },
+    "llm.thinking_effort_custom": {
+      "label": "思考强度自定义值",
+      "type": "str",
+      "hint": "思考强度选「自定义」时原样发送给模型的 reasoning_effort 值"
+    },
+    "llm.vision": { "label": "识别图片与视频", "type": "bool", "hint": "开启后带图片 / 视频的消息按多模态内容发给模型；模型不支持时请关闭" },
 
     "persona.name": { "label": "人格名称", "type": "str", "hint": "忆梦对外使用的名字" },
     "persona.prompt": {
       "label": "人格设定",
       "type": "text",
       "hint": "忆梦的自我设定，会作为系统提示词参与每次回复"
+    },
+    "persona.private_prompt": {
+      "label": "私聊专属人设",
+      "type": "text",
+      "hint": "私聊场景额外追加的人格补充，留空不追加"
+    },
+    "persona.group_prompt": {
+      "label": "群聊专属人设",
+      "type": "text",
+      "hint": "群聊场景额外追加的人格补充，留空不追加"
+    },
+    "persona.show_time": {
+      "label": "注入当前时间",
+      "type": "bool",
+      "hint": "每次决策时把当前时间写进提示词"
+    },
+    "persona.timezone": {
+      "label": "提示词时区",
+      "type": "str",
+      "hint": "注入时间使用的时区名（如 Asia/Shanghai），留空用系统本地时区"
     },
 
     "memory.enabled": { "label": "启用长期记忆", "type": "bool", "restart": true },
@@ -105,14 +149,12 @@
     "memory.reflect_interval_hours": {
       "label": "反思间隔",
       "type": "float",
-      "restart": true,
-      "hint": "单位：小时，≤ 0 表示关闭反思任务"
+      "hint": "单位：小时，≤ 0 表示关闭反思任务（热更即时生效）"
     },
     "memory.reflect_recent_count": {
       "label": "每轮反思取用条数",
       "type": "int",
       "min": 1,
-      "restart": true,
       "hint": "每次反思回顾的近期记忆条数"
     },
     "memory.max_recall_rows": {
@@ -195,6 +237,7 @@
     },
     "proactive.min_gap_seconds": { "label": "最小投递间隔", "type": "float", "min": 0, "hint": "单位：秒，两次主动消息的最小间隔" },
     "proactive.compose_timeout_seconds": { "label": "主动内容生成超时", "type": "float", "min": 0, "max": 30, "hint": "单位：秒" },
+    "proactive.group_reply_enabled": { "label": "启用群聊主动回复", "type": "bool", "hint": "默认关闭；打开后忆梦才会在群里主动搭话（群间隔倍率、群免打扰、群未回应退避照常生效）" },
     "proactive.allow_official_group_push": { "label": "允许官方群推送", "type": "bool" },
     "proactive.tiers.stranger": { "label": "陌生档间隔", "type": "int", "min": 0, "hint": "必须为 0，陌生档不主动" },
     "proactive.tiers.familiar": { "label": "熟悉档间隔", "type": "int", "min": 0 },
@@ -327,7 +370,99 @@
 
     "plugins.astrbot.admins": { "label": "AstrBot 管理员", "type": "strlist", "hint": "AstrBot 插件里标了「仅管理员」的指令只对这些用户 id 生效；控制台（对话页 / CLI）始终算管理员" },
 
-    "preset.mode": { "label": "当前预设", "type": "select", "hint": "改这个值等于切换预设，会把该模式对应的字段一并覆盖；推荐在「预设」页切换，能看到会改哪些项", "options": [{"value": "aggressive", "label": "激进模式（功能全开，最费词元）"}, {"value": "balanced", "label": "均衡模式（功能与词元平衡）"}, {"value": "economy", "label": "经济模式（最省词元）"}] }
+    "preset.mode": { "label": "当前预设", "type": "select", "hint": "改这个值等于切换预设，会把该模式对应的字段一并覆盖；推荐在「预设」页切换，能看到会改哪些项", "options": [{"value": "aggressive", "label": "激进模式（功能全开，最费词元）"}, {"value": "balanced", "label": "均衡模式（功能与词元平衡）"}, {"value": "economy", "label": "经济模式（最省词元）"}] },
+
+    "search.backend": {
+      "label": "搜索后端",
+      "type": "select",
+      "hint": "选择联网搜索服务；选「关闭」时不注册 web_search 工具，web_fetch 仍可用",
+      "options": [
+        { "value": "off", "label": "关闭" },
+        { "value": "bocha", "label": "博查（Bocha）" },
+        { "value": "tavily", "label": "Tavily" },
+        { "value": "deepseek", "label": "DeepSeek 网页搜索" },
+        { "value": "custom", "label": "自定义端点" }
+      ]
+    },
+    "search.api_key": { "label": "搜索 API 密钥", "type": "secret", "hint": "所选后端的 API Key；DeepSeek 后端可留空（复用当前模型服务密钥）" },
+    "search.base_url": { "label": "自定义端点地址", "type": "str", "hint": "仅 backend=custom 时使用，例如 https://api.example.com" },
+    "search.max_results": { "label": "默认返回条数", "type": "int", "min": 1, "max": 50, "hint": "模型未指定条数时使用" },
+    "search.timeout": { "label": "搜索超时", "type": "float", "min": 1, "max": 120, "hint": "单位：秒" },
+    "search.method": { "label": "自定义请求方法", "type": "select", "hint": "仅 backend=custom 时使用", "options": [{ "value": "POST", "label": "POST" }, { "value": "GET", "label": "GET" }] },
+    "search.path": { "label": "自定义接口路径", "type": "str", "hint": "拼在端点地址之后的路径，例如 /v1/search" },
+    "search.auth_header": { "label": "鉴权头名称", "type": "str", "hint": "例如 Authorization 或 X-API-Key" },
+    "search.auth_prefix": { "label": "鉴权值前缀", "type": "str", "hint": "例如「Bearer 」（带空格）；直接放密钥可留空" },
+    "search.query_field": { "label": "搜索词字段名", "type": "str", "hint": "请求参数 / 请求体里放搜索词的字段名，例如 query" },
+    "search.count_field": { "label": "条数字段名", "type": "str", "hint": "放返回条数的字段名；留空则不传条数" },
+    "search.results_path": { "label": "结果数组路径", "type": "str", "hint": "响应 JSON 里结果数组的点路径，例如 data.webPages.value 或 results" },
+    "search.title_field": { "label": "标题字段名", "type": "str", "hint": "每条结果里标题的字段名，例如 name 或 title" },
+    "search.url_field": { "label": "链接字段名", "type": "str", "hint": "每条结果里链接的字段名，例如 url 或 link" },
+    "search.snippet_field": { "label": "摘要字段名", "type": "str", "hint": "每条结果里摘要的字段名，例如 summary 或 snippet；可留空" },
+    "search.extra_headers": { "label": "额外请求头", "type": "text", "hint": "每行一条「Key: Value」；值里可用 {api_key} 引用上面的密钥" },
+    "search.fetch_enabled": { "label": "启用网页抓取", "type": "bool", "hint": "开启后模型可用 web_fetch 读取公开网页正文（不能访问内网地址）" },
+    "search.fetch_timeout": { "label": "网页抓取超时", "type": "float", "min": 1, "max": 120, "hint": "单位：秒" },
+    "search.max_fetch_chars": { "label": "网页正文最大字符数", "type": "int", "min": 500, "max": 50000, "hint": "抓取结果回喂模型前截断到该长度" },
+
+    "ops.restart_interval_hours": {
+      "label": "定时重启间隔",
+      "type": "float",
+      "min": 0,
+      "hint": "单位：小时，≤ 0 表示关闭固定间隔重启；与「每天重启时刻」任一先到即触发"
+    },
+    "ops.restart_at": {
+      "label": "每天重启时刻",
+      "type": "str",
+      "hint": "24 小时制 HH:MM（例如 04:30）；留空表示不按时刻重启"
+    },
+
+    "tts.mode": {
+      "label": "语音播报模式",
+      "type": "select",
+      "hint": "始终关只发文本；始终开每轮都合成语音；概率按下方概率随机合成（OneBot 发语音，其它平台降级文本）",
+      "options": [
+        { "value": "off", "label": "始终关" },
+        { "value": "always", "label": "始终开" },
+        { "value": "probability", "label": "按概率" }
+      ]
+    },
+    "tts.probability": {
+      "label": "合成语音的概率",
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "hint": "0 ~ 1，仅在「按概率」模式生效"
+    },
+    "tts.api_style": {
+      "label": "语音接口风格",
+      "type": "select",
+      "hint": "自动按接口地址识别：小米 MiMo 走 chat/completions 音频模式，其它走 /audio/speech",
+      "options": [
+        { "value": "auto", "label": "自动识别" },
+        { "value": "openai_speech", "label": "OpenAI 兼容 /audio/speech" },
+        { "value": "mimo_chat", "label": "小米 MiMo chat 音频模式" }
+      ]
+    },
+    "tts.base_url": { "label": "语音接口地址", "type": "str", "hint": "例如小米 MiMo：https://api.xiaomimimo.com/v1" },
+    "tts.api_key": { "label": "语音接口密钥", "type": "secret", "hint": "只保存在本机配置文件" },
+    "tts.model": { "label": "语音模型", "type": "str", "hint": "例如 mimo-v2.5-tts 或 tts-1" },
+    "tts.voice": { "label": "音色", "type": "str", "hint": "例如 mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦" },
+    "tts.format": {
+      "label": "音频格式",
+      "type": "select",
+      "options": [
+        { "value": "wav", "label": "wav" },
+        { "value": "mp3", "label": "mp3" },
+        { "value": "opus", "label": "opus" }
+      ]
+    },
+    "tts.style_prompt": { "label": "朗读风格提示", "type": "text", "hint": "仅 MiMo chat 模式使用：例如「语气轻快自然，语速稍快」；留空不发送" },
+    "tts.max_chars": { "label": "单次朗读字数上限", "type": "int", "min": 1, "hint": "超出部分截断，避免合成超长音频" },
+    "tts.timeout": { "label": "语音合成超时", "type": "float", "min": 1, "hint": "单位：秒，超时或失败时降级为发文本" },
+
+    "stickers.enabled": { "label": "启用表情包", "type": "bool", "hint": "开启后回复可附带一张表情图片（在「设置 → 表情包」上传管理）" },
+    "stickers.dir": { "label": "表情包目录", "type": "str", "hint": "存放表情图片的目录，支持 ~；文件名即表情名，下划线 / 连字符分隔词作触发词" },
+    "stickers.auto_probability": { "label": "随机附带概率", "type": "float", "min": 0, "max": 1, "hint": "0 ~ 1；未点名表情时按此概率随机附一张，0 表示只按点名附带" },
+    "stickers.max_size_kb": { "label": "单张表情大小上限", "type": "int", "min": 16, "hint": "单位：KB，超出上限的图片会被跳过" }
   },
   "key_labels": {
     "isolated": "本群独立会话",

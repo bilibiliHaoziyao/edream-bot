@@ -19,12 +19,17 @@ from edream.plugins.registry import CommandEntry
 
 MANIFEST: dict[str, Any] = {
     "name": "system",
-    "version": "0.5.0",
+    "version": "0.6.0",
     "description": "系统指令：指令帮助、运行状态、管理员名单与运行维护",
     "author": "MuHan Studio",
     "api_version": 1,
     "permissions": ["commands"],
 }
+
+# 重启 / 关闭前留给回复投递的时间：先让「正在重启…」发出去，再触发停机清理
+_CONTROL_DELAY_SECONDS = 0.8
+# 全服好感度最多列出的用户数
+_MAX_RELATION_ROWS = 30
 
 # 帮助里最多列出的指令条数：超出只提示数量，避免一条消息刷爆屏幕
 _MAX_HELP_LINES = 40
@@ -224,6 +229,148 @@ def setup(ctx: Any) -> Any:
     async def _reset(_c: Any, event: Any, _args: str) -> str:
         ctx.agent.reset_conversation(session_key_of(event, ctx.config.conversation))
         return "（当前会话的短期上下文已清空，长期记忆保留）"
+
+    def _schedule_control(action: str) -> bool:
+        """延迟触发运行控制（重启 / 关闭）：先返回回复，等投递完再走停机清理。"""
+        runtime = ctx.runtime
+        if runtime is None:
+            return False
+        loop = asyncio.get_running_loop()
+        method = runtime.request_restart if action == "restart" else runtime.request_shutdown
+        loop.call_later(_CONTROL_DELAY_SECONDS, method)
+        return True
+
+    async def _restart(_c: Any, _event: Any, _args: str) -> str:
+        if not _schedule_control("restart"):
+            return "（当前不是服务模式，无法重启；请在启动器里重启服务）"
+        return "正在重启忆梦，稍等几秒就回来…"
+
+    async def _shutdown(_c: Any, _event: Any, _args: str) -> str:
+        if not _schedule_control("shutdown"):
+            return "（当前不是服务模式，无法关闭；请在启动器里停止服务）"
+        return "正在关闭忆梦…（需要时在启动器里重新启动服务）"
+
+    async def _relations(_c: Any, _event: Any, args: str) -> str:
+        engine = getattr(ctx.agent, "relation_engine", None)
+        profiles = getattr(ctx.agent, "profiles", None)
+        if engine is None or profiles is None:
+            return "（关系系统未启用，或没有用户画像存储）"
+        limit = _MAX_RELATION_ROWS
+        parts = args.split()
+        if parts and parts[0].isdigit():
+            limit = max(1, min(int(parts[0]), 100))
+        user_ids = profiles.all_user_ids(limit)
+        if not user_ids:
+            return "还没有任何好感度记录。"
+        lines = [f"全服好感度（共 {len(user_ids)} 位用户，按综合分排序）："]
+        rows = []
+        for user_id in user_ids:
+            state = engine.get(user_id)
+            rows.append((state.score, user_id, state))
+        rows.sort(key=lambda item: item[0], reverse=True)
+        for rank, (_score, user_id, state) in enumerate(rows, 1):
+            label = engine.tier_spec(user_id).label
+            name = ""
+            try:
+                name = str(profiles.get(user_id).get("nickname") or "")
+            except Exception:  # noqa: BLE001 — 昵称只是锦上添花
+                name = ""
+            who = f"{name}（{user_id}）" if name else user_id
+            lines.append(
+                f"{rank}. {who} 综合 {state.score:.1f}｜好感 {state.affinity:.1f}｜信任 {state.trust:.1f}｜{label}"
+            )
+        return "\n".join(lines)
+
+    async def _new(_c: Any, event: Any, _args: str) -> str:
+        """开启新对话：清空当前会话的短期上下文（任何用户可用，长期记忆保留）。"""
+        ctx.agent.reset_conversation(session_key_of(event, ctx.config.conversation))
+        return "（好，开个新话题吧；上一段对话的短期上下文已清空）"
+
+    async def _model(_c: Any, _event: Any, args: str) -> str:
+        """查看或切换当前模型服务 / 模型：/model、/model <服务id>、/model <服务id> <模型>。"""
+        import dataclasses
+
+        config = ctx.config
+        providers = list(config.llm.providers)
+        active = config.llm.active_provider()
+        parts = args.split()
+        if not parts:
+            if not providers:
+                return f"当前使用旧配置：{active.model or '（未选）'}（{active.type}）\n添加模型服务后可用 /model 切换"
+            lines = [f"当前模型服务：{active.id}（{active.model or '未选模型'}）", "可选服务："]
+            for item in providers:
+                mark = " ← 当前" if item.id == active.id else ""
+                models = "、".join(item.models[:8]) if item.models else item.model or "未选"
+                lines.append(f"  {item.id}（{item.name or item.id}）：{models}{mark}")
+            lines.append("切换：/model <服务id> [模型名]")
+            return "\n".join(lines)
+        if not providers:
+            return "（当前使用旧配置，暂不支持 /model 切换；请在面板「模型服务」里添加服务）"
+        target = parts[0]
+        provider = next((item for item in providers if item.id == target), None)
+        model = parts[1] if len(parts) > 1 else ""
+        if provider is None:
+            # 只给模型名：改当前服务的模型
+            current = active
+            if not model and current.type == "openai_compat":
+                provider, model = current, target
+            else:
+                return f"没有叫 {target} 的模型服务；可用 /model 查看列表"
+        updated = dataclasses.replace(provider, model=model or provider.model)
+        patch = {
+            "llm": {
+                "providers": [
+                    dataclasses.asdict(updated if item.id == updated.id else item)
+                    for item in providers
+                ],
+                "active": updated.id,
+            }
+        }
+        try:
+            result = config.apply_runtime_patch(patch)
+        except (ValueError, TypeError) as exc:
+            return f"（切换失败：{exc}）"
+        saved = _save(result)
+        note = "" if saved else "（配置文件落盘失败，重启后失效）"
+        return f"已切换到模型服务 {updated.id}（{updated.model or '未选模型'}）{note}"
+
+    command(
+        "new",
+        _new,
+        description="开启新对话：清空当前会话的短期上下文",
+        usage="/new",
+        aliases=("新对话",),
+    )
+    command(
+        "restart",
+        _restart,
+        description="重启忆梦服务（稍后自动回来）",
+        usage="/restart",
+        admin_only=True,
+    )
+    command(
+        "shutdown",
+        _shutdown,
+        description="关闭忆梦服务（需要手动重新启动）",
+        usage="/shutdown",
+        admin_only=True,
+    )
+    command(
+        "relations",
+        _relations,
+        description="查看全服好感度排行",
+        usage="/relations [数量]",
+        aliases=("好感", "好感度"),
+        admin_only=True,
+    )
+    command(
+        "model",
+        _model,
+        description="查看或切换模型服务 / 模型",
+        usage="/model [服务id] [模型名]",
+        aliases=("模型",),
+        admin_only=True,
+    )
 
     command(
         "help",

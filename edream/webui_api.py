@@ -40,6 +40,7 @@ from edream.config import (
     dump_config_toml,
 )
 from edream.config.presets import PRESET_KEYS, apply_preset, preset_status
+from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
 from edream.config.loader import LEGACY_PROVIDER_ID
 from edream.core.agent import AgentCore
 from edream.core.alerts import MailError, build_test_email, send_mail_async
@@ -379,6 +380,48 @@ class PresetIn(BaseModel):
     mode: str
 
 
+class PersonaTuneIn(BaseModel):
+    """人设微调入参：5–10 条他人消息 + 期望输出。"""
+
+    messages: list[str] = Field(default_factory=list)
+    expected: str = ""
+
+
+class MemoryIn(BaseModel):
+    """新增一条长期记忆。"""
+
+    text: str
+    user_id: str
+    sender_name: str = ""
+    chat_type: str = "private"
+    group_id: str = ""
+
+
+class MemoryUpdateIn(BaseModel):
+    text: str
+
+
+class InsightDeleteIn(BaseModel):
+    text: str
+
+
+class PluginConfigIn(BaseModel):
+    """插件配置表单的提交：键值对（按插件 schema 校验）。"""
+
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class StickerIn(BaseModel):
+    """上传表情包：文件名 + base64 内容。"""
+
+    filename: str = ""
+    content_b64: str = ""
+
+
+class StickerDeleteIn(BaseModel):
+    file: str
+
+
 class AdminsIn(BaseModel):
     """管理员名单入参：每项一个用户 id（OneBot 填 QQ 号，官方机器人填 openid）。"""
 
@@ -432,6 +475,8 @@ class ProviderIn(BaseModel):
     model: str = ""
     models: list[str] = Field(default_factory=list)
     headers: dict[str, str] = Field(default_factory=dict)
+    native_search: bool = False
+    thinking_effort: str = ""
     activate: bool = False
 
 
@@ -703,6 +748,82 @@ def create_webui_app(
             response["preset"] = {"mode": requested_mode, "changed": preset_changed}
         return response
 
+    @app.post("/api/tts/preview", dependencies=[Depends(auth)])
+    async def tts_preview() -> dict[str, Any]:
+        """用当前 tts 配置合成一句测试语音（面板「试听语音」用，返回 base64）。"""
+        import base64
+
+        from edream.tts import TtsClient, TtsError, mime_for
+
+        client = TtsClient(config.tts)
+        try:
+            try:
+                audio, fmt = await client.synthesize("你好，我是忆梦，这是一段试听语音。")
+            except TtsError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            except Exception as exc:  # noqa: BLE001 — 合成失败返回 400 给面板提示
+                raise HTTPException(status_code=400, detail=f"语音合成失败（{type(exc).__name__}）")
+        finally:
+            await client.close()
+        return {
+            "format": fmt,
+            "mime": mime_for(fmt),
+            "audio_b64": base64.b64encode(audio).decode("ascii"),
+            "bytes": len(audio),
+        }
+
+    @app.post("/api/persona/reset", dependencies=[Depends(auth)])
+    async def persona_reset() -> dict[str, Any]:
+        """恢复出厂默认人设：热更 + 落盘 + 同步人格库（否则重启会被旧进化记录覆盖）。"""
+        async with config_lock:
+            try:
+                result = config.apply_runtime_patch({"persona": {"prompt": DEFAULT_PERSONA_PROMPT}})
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise HTTPException(status_code=400, detail=f"恢复默认人设失败: {exc}")
+            if result.reloaded:
+                agent.sync_runtime_config(result.reloaded)
+            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        return {
+            "saved": saved,
+            "reloaded": result.reloaded,
+            "restart_required": result.restart_required,
+            "persona": {"name": config.persona.name, "prompt": config.persona.prompt},
+        }
+
+    @app.post("/api/persona/tune", dependencies=[Depends(auth)])
+    async def persona_tune(body: PersonaTuneIn) -> dict[str, Any]:
+        """人设微调：5–10 条他人消息 + 期望输出 → 生成人设补充建议，可选直接应用。"""
+        from edream.memory.persona_tune import tune_persona
+
+        llm = agent._llm  # noqa: SLF001 — WebUI 与 Agent 共用当前模型
+        try:
+            result = await tune_persona(
+                llm, config.persona.prompt, list(body.messages), body.expected
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        response: dict[str, Any] = {
+            "suggestion": result.suggestion,
+            "persona_prompt": result.persona_prompt,
+            "applied": False,
+            "saved": False,
+        }
+        if result.persona_prompt:
+            async with config_lock:
+                try:
+                    patch = config.apply_runtime_patch(
+                        {"persona": {"prompt": result.persona_prompt}}
+                    )
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise HTTPException(status_code=400, detail=f"应用人设微调失败: {exc}")
+                if patch.reloaded:
+                    agent.sync_runtime_config(patch.reloaded)
+                response["saved"] = save_config_file(
+                    patch.saved_config, resolve_config_path(config_path)
+                )
+                response["applied"] = True
+        return response
+
     @app.get("/api/presets", dependencies=[Depends(auth)])
     async def presets_get() -> dict[str, Any]:
         """三种预设的说明 + 当前模式 + 每个共管字段是否与预设一致。"""
@@ -926,6 +1047,8 @@ def create_webui_app(
             "model": provider.model,
             "models": list(provider.models),
             "headers": headers,
+            "native_search": bool(getattr(provider, "native_search", False)),
+            "thinking_effort": str(getattr(provider, "thinking_effort", "") or ""),
             "active": provider.id == active_id,
         }
 
@@ -941,6 +1064,8 @@ def create_webui_app(
                 "temperature": config.llm.temperature,
                 "max_tokens": config.llm.max_tokens,
                 "timeout": config.llm.timeout,
+                "thinking_effort": config.llm.thinking_effort,
+                "thinking_effort_custom": config.llm.thinking_effort_custom,
             },
         }
 
@@ -1031,6 +1156,31 @@ def create_webui_app(
         provider = next((item for item in config.llm.providers if item.id == body.id), None)
         return provider.api_key if provider is not None else ""
 
+    @app.get("/api/providers/deepseek-status", dependencies=[Depends(auth)])
+    async def providers_deepseek_status() -> dict[str, Any]:
+        """DeepSeek 当前时段（高峰 / 空闲）与账户余额；其它服务只返回 is_deepseek=False。"""
+        from edream.llm.deepseek_status import fetch_balance, is_deepseek_base, peak_state
+
+        current = config.llm.active_provider()
+        state = peak_state()
+        result: dict[str, Any] = {
+            "is_deepseek": is_deepseek_base(current.base_url),
+            "peak": state.peak,
+            "label": state.label,
+            "window": state.window,
+            "balance": None,
+            "error": "",
+        }
+        if result["is_deepseek"] and current.api_key:
+            try:
+                result["balance"] = await fetch_balance(current.base_url, current.api_key)
+            except ValueError as exc:
+                result["error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001 — 查询失败不让接口 500
+                logging.getLogger("edream.webui").warning("DeepSeek 余额查询失败: %s", type(exc).__name__)
+                result["error"] = str(exc) if str(exc).startswith("余额查询失败") else "余额查询失败"
+        return result
+
     @app.get("/api/providers", dependencies=[Depends(auth)])
     async def providers_get() -> dict[str, Any]:
         """内置预设 + 已添加的模型服务 + 当前服务（密钥回掩码）。"""
@@ -1079,6 +1229,8 @@ def create_webui_app(
                 model=body.model.strip(),
                 models=[item.strip() for item in body.models if item.strip()],
                 headers=headers,
+                native_search=body.native_search,
+                thinking_effort=body.thinking_effort.strip(),
             )
             await _check_provider(provider)
             providers = [*config.llm.providers, provider]
@@ -1107,6 +1259,8 @@ def create_webui_app(
             model=body.model.strip(),
             models=[item.strip() for item in body.models if item.strip()] or list(existing.models),
             headers=headers,
+            native_search=body.native_search,
+            thinking_effort=body.thinking_effort.strip(),
         )
         async with config_lock:
             await _check_provider(updated)
@@ -1191,6 +1345,138 @@ def create_webui_app(
             "window": store.window_for(key),
             "short_term": [{"role": m["role"], "content": m["content"]} for m in history],
         }
+
+    # ---------- 长期记忆管理（阶段五） ----------
+
+    def _memory_item(hit: Any) -> dict[str, Any]:
+        metadata = hit.metadata or {}
+        return {
+            "id": hit.id,
+            "text": hit.text,
+            "user_id": hit.user_id,
+            "sender_name": hit.sender_name or str(metadata.get("sender_name", "")),
+            "chat_type": str(metadata.get("chat_type", "private")),
+            "group_id": str(metadata.get("group_id", "")),
+            "type": str(metadata.get("type", "")),
+            "ts": hit.created_at,
+            "score": round(float(hit.score), 4),
+        }
+
+    def _require_memory() -> Any:
+        if not config.memory.enabled or agent.memory is None:
+            raise HTTPException(status_code=400, detail="长期记忆未启用")
+        return agent.memory
+
+    @app.get("/api/memories", dependencies=[Depends(auth)])
+    async def memories_list(
+        limit: int = 50,
+        offset: int = 0,
+        user_id: str = "",
+        q: str = "",
+        search: bool = False,
+    ) -> dict[str, Any]:
+        """列出 / 搜索长期记忆：q 非空走向量搜索（全库），否则按时间倒序列表。"""
+        if not 1 <= limit <= 200 or offset < 0:
+            raise HTTPException(status_code=400, detail="limit 或 offset 越界")
+        memory = agent.memory
+        if memory is None:
+            return {"items": [], "total": 0, "version": 0, "insights": []}
+        query = q.strip()
+        if query:
+            if search:
+                hits = await memory.search_admin(query, top_k=limit)
+            else:
+                hits = [
+                    hit
+                    for hit in memory.list(limit=200, offset=0, user_id=user_id or None)
+                    if query in hit.text
+                ][:limit]
+        else:
+            hits = memory.list(limit=limit, offset=offset, user_id=user_id or None)
+        return {
+            "items": [_memory_item(hit) for hit in hits],
+            "total": memory.count(user_id or None),
+            "version": memory.version(),
+            "insights": memory.list_insights(),
+        }
+
+    @app.post("/api/memories", dependencies=[Depends(auth)])
+    async def memories_add(body: MemoryIn) -> dict[str, Any]:
+        """手动新增一条记忆（写库 + 嵌入 + 版本号 +1）。"""
+        memory = _require_memory()
+        text = body.text.strip()
+        user_id = body.user_id.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="记忆文本不能为空")
+        if not user_id:
+            raise HTTPException(status_code=400, detail="user_id 不能为空")
+        if len(text) > _MAX_CHAT_CHARS * 2:
+            raise HTTPException(status_code=400, detail="记忆文本过长")
+        chat_type = body.chat_type if body.chat_type in ("private", "group") else "private"
+        group_id = body.group_id.strip() if chat_type == "group" else ""
+        metadata = {
+            "user_id": user_id,
+            "sender_name": body.sender_name.strip(),
+            "chat_type": chat_type,
+            "group_id": group_id,
+            "type": "user_message",
+        }
+        from edream.memory.store import MemoryDimensionError
+
+        try:
+            memory_id = await memory.add(text, user_id=user_id, metadata=metadata)
+        except (ValueError, MemoryDimensionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        hit = memory.get(memory_id)
+        return {"item": _memory_item(hit) if hit else None, "version": memory.version()}
+
+    @app.post("/api/memories/reflect", dependencies=[Depends(auth)])
+    async def memories_reflect() -> dict[str, Any]:
+        """立即执行一次反思（蒸馏画像 / 人格建议 / 沉淀要点）。"""
+        try:
+            result = await agent.reflect_now()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {
+            "insights": list(result.insights),
+            "profile_updates": result.profile_updates,
+            "persona_prompt": result.persona_prompt,
+            "version": agent.memory.version() if agent.memory is not None else 0,
+        }
+
+    @app.delete("/api/memories/insights", dependencies=[Depends(auth)])
+    async def insights_delete(body: InsightDeleteIn) -> dict[str, Any]:
+        memory = _require_memory()
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="要点文本不能为空")
+        removed = memory.delete_insight(text)
+        return {"deleted": removed, "version": memory.version()}
+
+    @app.put("/api/memories/{memory_id}", dependencies=[Depends(auth)])
+    async def memories_update(memory_id: int, body: MemoryUpdateIn) -> dict[str, Any]:
+        """编辑记忆正文并重新嵌入。"""
+        memory = _require_memory()
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="记忆文本不能为空")
+        from edream.memory.store import MemoryDimensionError
+
+        try:
+            hit = await memory.update(memory_id, text)
+        except (ValueError, MemoryDimensionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if hit is None:
+            raise HTTPException(status_code=404, detail="记忆不存在")
+        return {"item": _memory_item(hit), "version": memory.version()}
+
+    @app.delete("/api/memories/{memory_id}", dependencies=[Depends(auth)])
+    async def memories_delete(memory_id: int) -> dict[str, Any]:
+        memory = _require_memory()
+        removed = memory.delete(memory_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="记忆不存在")
+        return {"deleted": True, "version": memory.version()}
 
     @app.get("/api/relations", dependencies=[Depends(auth)])
     async def relations(limit: int = 20) -> dict[str, Any]:
@@ -1397,6 +1683,78 @@ def create_webui_app(
             return {"status": "installed", "plugin": await manager.install_bytes(filename, data)}
         except PluginError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/stickers", dependencies=[Depends(auth)])
+    async def stickers_list() -> dict[str, Any]:
+        """表情包库列表（表情文件名、关键词、大小）。"""
+        from edream.stickers import StickerStore
+
+        store = StickerStore(config.stickers)
+        return {
+            "enabled": config.stickers.enabled,
+            "dir": str(store.directory),
+            "items": store.list(),
+        }
+
+    @app.post("/api/stickers", dependencies=[Depends(auth)])
+    async def stickers_upload(body: StickerIn) -> dict[str, Any]:
+        """上传一张表情图片（文件名即表情名，关键词写在文件名里）。"""
+        from edream.stickers import StickerStore
+
+        filename = Path(body.filename or "").name
+        if not filename or Path(filename).suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+            raise HTTPException(status_code=400, detail="表情图片只支持 png / jpg / jpeg / gif / webp")
+        try:
+            data = base64.b64decode(body.content_b64, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail="content_b64 不是合法 base64") from exc
+        limit = max(1, int(config.stickers.max_size_kb)) * 1024
+        if not data or len(data) > limit:
+            raise HTTPException(status_code=400, detail=f"表情图片大小必须在 1 字节到 {config.stickers.max_size_kb}KB 之间")
+        store = StickerStore(config.stickers)
+        store.directory.mkdir(parents=True, exist_ok=True)
+        target = store.directory / filename
+        target.write_bytes(data)
+        return {"saved": True, "file": filename, "items": store.list()}
+
+    @app.delete("/api/stickers", dependencies=[Depends(auth)])
+    async def stickers_delete(body: StickerDeleteIn) -> dict[str, Any]:
+        from edream.stickers import StickerStore
+
+        filename = Path(body.file or "").name
+        store = StickerStore(config.stickers)
+        target = store.directory / filename
+        if not filename or not target.is_file():
+            raise HTTPException(status_code=404, detail="表情不存在")
+        target.unlink()
+        return {"deleted": True, "items": store.list()}
+
+    @app.get("/api/plugins/{name}/config", dependencies=[Depends(auth)])
+    async def plugin_config_get(name: str) -> dict[str, Any]:
+        """插件配置 schema 与当前值（面板「配置」弹窗用）。"""
+        if not _PLUGIN_NAME_RE.match(name):
+            raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
+        manager = _manager()
+        if not manager.has_plugin(name):
+            raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
+        return manager.config_schema(name)
+
+    @app.put("/api/plugins/{name}/config", dependencies=[Depends(auth)])
+    async def plugin_config_put(name: str, body: PluginConfigIn) -> dict[str, Any]:
+        """保存插件配置（落盘并写进运行时；重载插件后生效）。"""
+        if not _PLUGIN_NAME_RE.match(name):
+            raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
+        manager = _manager()
+        try:
+            values = manager.set_plugin_config(name, dict(body.values))
+        except PluginError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 配置改了要让插件读到新值：重载插件（失败只记日志，配置仍保留）
+        try:
+            await manager.reload(name)
+        except Exception:  # noqa: BLE001 — 配置已保存，重载失败不回显 500
+            logging.getLogger("edream.webui").warning("插件 %s 配置已保存但重载失败", name, exc_info=True)
+        return {"saved": True, "config": manager.config_schema(name)}
 
     @app.post("/api/plugins/{name}/{action}", dependencies=[Depends(auth)])
     async def plugins_action(name: str, action: str) -> dict[str, Any]:

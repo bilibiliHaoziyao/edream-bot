@@ -4,6 +4,138 @@
 
 ## 当前阶段
 
+**0.6.0 适配路线图 · 阶段八（全局 Fluent）已完成并待发版**：阶段八合并提交 b6fe0cf（PR #9）在 `develop`；阶段七（PR #8 3181cfb）、阶段六（PR #7 aa3893c）、阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。发版 core `v0.6.0` + launcher `1.1.0.0`：`main` 仍停在 9dcef3f，尚未打 tag / 建 Release。
+
+## 本轮补充（图标统一，2026-12-25）
+
+- **启动器左上角图标**：`launcher/gui/fluent.py` 的 `BrandMark` 改为直接绘制启动器 / 托盘同一套 `launcher/assets/app.png`（`brand_mark_label()` 取 `_icon_resource_path()`），不再自绘「忆」字品牌方块；`main_window.py` 顶栏与 `gui_smoke.py` 同步改为无参调用
+- **WebUI 左上角图标与页签图标**：`edream/webui/app-icon.png` 为 `launcher/assets/app.png` 的同字节副本；`index.html` 品牌标记改 `<img class="brand-mark" src="app-icon.png">`，`style.css` 的 `.brand-mark` 改为 36px 等比图标；`<link rel="icon" type="image/png" href="app-icon.png">` 取代空 `data:,` favicon（不再有 404）
+- **测试**：`tests/test_webui_fluent_shell.py` 新增 `test_brand_icon_is_launcher_tray_icon`（品牌图标 / favicon 指向 app-icon.png 且与 `launcher/assets/app.png` 字节一致）；`tests/test_launcher_gui_api.py` 新增 `test_topbar_brand_mark_uses_app_icon`（BrandMark 用 QPixmap 画图标、顶栏无参调用）；全量 **1106 passed**
+- **验证**：无头浏览器截图核对 WebUI 顶栏与 390px 窄屏（脚本 `/workspace/.scratch/phase8_verify.py`，加断言：`.brand-mark` 为已加载 512×512 的 IMG、favicon 指向 `/webui/app-icon.png`，PROBLEMS []）；离屏 Qt 重跑 `launcher/gui_smoke.py` 与启动器截图，顶栏显示应用图标
+- **CI 测试包**：`develop` 上手动触发 `Launcher Build`（tag 留空，只上传 artifact 不建 Release）产出 `edream-launcher-windows`（安装版 + 便携 zip）与 `edream-core-windows`（`edream-core-win64.zip` + `.sha256`）；为手动触发加了条件 `if: github.event_name == 'push' || inputs.tag != ''`，留空 tag 时不建 Release
+- **tzdata 修复**：Windows 上 `ZoneInfo("Asia/Shanghai")` 缺 IANA 时区库导致打包前测试失败 → `pyproject.toml` 依赖加 `tzdata>=2024.1`，`launcher/core.spec` 收集 `tzdata` 数据并加入 hiddenimports
+- **待办**：待用户确认后发版（合入 `main` 后先推 `launcher-v1.1.0.0` tag，等 Release 出来再推 `v0.6.0`）
+
+## 已完成补充（0.6.0 路线图 · 阶段八：Microsoft Fluent 2，2026-12-25）
+
+- 分支 `feat/phase-8-fluent`（基于 develop 3181cfb）
+- **依据（微软官方文档与仓库，不凭印象）**：Fluent 2 设计系统 `fluent2.microsoft.design`（Color / Typography / Elevation / Motion / Design tokens）；令牌取自 `@fluentui/tokens`（`webLightTheme` / `webDarkTheme`，`brandWeb` 品牌色阶 `#0f6cbd` 16 级、中性色 `colorNeutral*` alias 令牌、`borderRadius`、`fontSizes/lineHeights/fontWeights/fontFamilies`、`spacings`、`strokeWidths`、`durations`、`curves`）；组件样式对照 Fluent UI React 的 `useButtonStyles / useInputStyles / useSwitchStyles / useBadgeStyles / useCardStyles / useDialogSurfaceStyles`；Windows 应用设计指南（圆角 4px 控件 / 8px 浮层、40px 网格密度、NavigationView 顶部导航与 3px 选中指示条、ContentDialog 三区结构、ToggleSwitch 40×20 轨道、Typography 的 Segoe UI Variable + 简体中文回落 Microsoft YaHei UI）；图标取自 Microsoft Fluent System Icons（24px Regular 用于 WebUI、20px Regular 用于启动器，MIT，许可随 `launcher/gui/assets/nav/Fluent-System-Icons-LICENSE.txt` 分发）
+- **WebUI 主题层**：新建 `edream/webui/fluent.css`（Fluent 令牌 + Button / Input / Switch / Badge / Card / NavigationView / Pivot / Spinner，含 `prefers-color-scheme: dark` 深色与 `prefers-reduced-motion` 减弱动效）；重写 `style.css`（页面布局、表格、业务组件全部改用 Fluent 令牌与类名）；重写 `index.html`（`.fx-theme` 外壳、顶栏品牌标记、顶部 NavigationView 导航、Fluent System Icons 内联 `symbol`）；`app.js` 模板类名全部由 `ba-*` 换为 `fx-*`（按钮区分 `fx-button--primary / --secondary / --sm / btn-danger`），移除 BA 装饰 `ba-motifs` 与点击光效脚本
+- **移除 BA 素材**：删除整个 `edream/webui/ba/`（CSS、贴图、点击光效、主标题生成器，约 1.3MB），`launcher/gui/ba.py` 删除
+- **PySide6 启动器**：新建 `launcher/gui/fluent.py`（`FluentButton` 三变体 + danger + compact、`FluentCheckBox` 自绘白勾、`FluentBackground`、`FluentTopBar`、`BrandMark`、`NavigationBar / NavItem` 顶部导航 + 3px 指示条、`tinted_icon / nav_icon` 染色 SVG）；`style.py` 全部令牌换成 Fluent 2 浅色主题，新增 `button_qss(variant, danger, compact)`；`widgets.py` 的 `StatusCard` 由 `EntryCard` 改为 Fluent 面板、`ConfigForm` 侧栏改用 `colorNeutralBackground2`；`main_window.py` 迁移到 Fluent 部件与顶部导航（品牌标记 + 双行标题）；`gui_smoke.py` 与 `launcher/launcher.spec` 同步（`fluent_datas`，不再打包 `edream/webui/ba`）
+- **测试**：新增 `tests/test_webui_fluent_shell.py`（6 项：Fluent 外壳与无 BA 资源、顶部 NavigationView 导航、设置中心页签与旧 hash、Fluent 组件类名与 BA 类名清零、官方令牌数值断言、Fluent System Icons）；`tests/test_phase2_config_modal.py` 遮罩断言改为 Fluent 令牌；`tests/test_launcher_gui_api.py` 改为 Fluent 打包清单与导航图标契约；删除 `tests/test_webui_ba_shell.py`；全量 **1104 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通 WebUI 仪表盘 / 对话 / 配置（Pivot）/ 插件 / 平台弹窗 / 日志 / 390px 窄屏，主色令牌 `--colorBrandBackground` 计算值为 `#0f6cbd`，控制台与网络零错误（脚本 `/workspace/.scratch/phase8_verify.py`，截图 `/workspace/.scratch/phase8-shots/`）；离屏 Qt（PySide6 6.12 + `QT_QPA_PLATFORM=offscreen`）跑通 `launcher/gui_smoke.py` 并渲染启动器六个页面截图核对（脚本 `/workspace/.scratch/phase8_launcher_shots.py`，截图 `/workspace/.scratch/phase8-launcher-shots/`）
+- **发版准备**：`pyproject.toml` / `edream/__init__.py` 0.6.0；`launcher/__init__.py` 1.1.0.0（`PINNED_CORE_VERSION` 0.6.0）；`edream-launcher.iss` 1.1.0.0；`README.md` 界面风格章节重写为 Fluent 2 与官方来源链接；`CHANGELOG.md` 写入 `v0.6.0` 与 `launcher-v1.1.0.0` 条目
+- **待办**：已推送并合并 PR #9（b6fe0cf，develop）；发版 PR #10（develop → main）已**关闭**，暂不发 `main`、不打 tag、不建 Release——等用户在 develop 分支测试通过后再正式发版（合入 `main` 后先推 `launcher-v1.1.0.0` tag，等 Release 出来再推 `v0.6.0`）
+
+## 上一阶段（阶段七，已合并 develop 3181cfb）
+
+- 分支 `feat/phase-7-plugins-messages`（基于 develop aa3893c）
+- **声明式插件配置**（新模块 `edream/plugins/plugin_config.py`）：`ConfigField(key, label, type, default, options, hint)`；`normalize_native_schema` 读取 `plugin.toml` 的 `[[config]]` 或单文件插件 `PLUGIN_META["config"]`；`normalize_astrbot_schema` 读取 AstrBot 的 `_conf_schema.json`；`coerce_value` / `default_values` / `merge_values` 做类型归一与默认值合并（bool 只接受 bool 或 true/1/on/yes 字符串）；`load_config` / `save_config` 存到 `<plugins_dir>/.data/<插件名>/config.json`（临时文件 + `os.replace` 原子写）
+- **插件管理器接入**：`PluginManager` 新增 `_config_fields` 表，`_load_record` 开头调用 `_discover_config_schema`（原生 / AstrBot / 单文件三类，异常记 warning 置空）；新增 `has_plugin` / `config_schema(name)` / `plugin_config(name)` / `set_plugin_config(name, values)`（校验 schema、未知键忽略、非法值抛 `PluginError`、落盘并写进 `host.plugin_configs`）；`describe()` 与 `load_errors` 条目带 `config`；`PluginHost.plugin_configs`（归一化已加载配置）与 `PluginContext.plugin_config` / `config_schema()`；AstrBot `star_cls(context, plugin_config)` 传配置、`Context.get_config()` 优先返回该插件配置
+- **插件配置接口**（`edream/webui_api.py`）：`GET /api/plugins/{name}/config`（返回 `{fields, values}`，不存在或名字非法 404）、`PUT /api/plugins/{name}/config`（body `{"values": {...}}`，保存后自动 `manager.reload(name)`，失败只记日志）；插件页卡片在 `p.config.fields` 非空时加「配置（N 项）」按钮，弹窗按 `bool / select / text / int / float / strlist / str` 生成控件，保存后刷新列表
+- **群聊主动回复独立开关**：`ProactiveConfig.group_reply_enabled=False`（默认关闭，validate 用 `_require_bool`）；`ProactiveScheduler._snapshot` 群 interval 关闭时归 0、`_check_once` 跳过群记录；`config_schema.json` 登记 `proactive.group_reply_enabled`
+- **OneBot 自动同意好友**：`QQOneBotConfig.auto_accept_friend=False`；`ONEBOT_SPEC.fields` 增加「自动同意好友」bool 字段；`OneBotAdapter._dispatch_frame` 处理 `post_type=request` + `request_type=friend`，开启且有 `flag` 时发 `set_friend_add_request`（`approve: true`）；`stop()` 取消未完成的同意任务
+- **表情包系统**（新模块 `edream/stickers.py`）：`StickersConfig(enabled=False, dir="~/.edream/stickers", auto_probability=0.0, max_size_kb=1024)` + `validate()`；`StickerStore`（`directory` / `list` / `find` / `match_text` / `pick_by_keywords` / `random_pick`）、`strip_marks`（去 `[表情:…]` / `[sticker:…]` 标记）、`choose_sticker(store, reply, rng)`、`mime_of`；文件名按 `[_\-,\s，]+` 切词作触发词。`AgentCore._dispatch_segments` 先发文字（`_prepare_stickers` 剥标记后过滤空段），`delivered` 时再 `_send_sticker`；`_sticker_store()` 按配置缓存；`BaseAdapter.send_sticker` 默认返回 False，`OneBotAdapter.send_sticker` 读文件（≤4MB）发图片段（`build_image_segment` / `build_send_image_msg`）
+- **表情包接口与页面**：`GET /api/stickers`（`{enabled, dir, items}`）、`POST /api/stickers`（`filename` + `content_b64`，后缀限 png/jpg/jpeg/gif/webp、大小 ≤ `max_size_kb`）、`DELETE /api/stickers`（body `{"file": ...}`，不存在 404）；WebUI「设置 → 表情包」页签（上传 / 删除 / 卡片显示名称、文件、大小、关键词）；`config_schema.json` 新增「表情包」分组与 4 个字段；`.sticker-grid / .sticker-card` 等样式
+- **测试**：新增 `tests/test_phase7_plugins_messages.py`（14 项：schema 归一化、`coerce_value` / `merge_values`、管理器配置发现与持久化、配置接口、AstrBot `_conf_schema.json` + `star_cls` 配置注入、群主动回复开关、OneBot 自动同意好友、表情包 store 匹配与剥标记、表情发送顺序 / 关闭时只剥标记、平台不支持仍发文字、OneBot 图片 payload + `/api/stickers` 上传删除流程、`StickersConfig` 校验）；`tests/test_config_hot_reload.py` 键集加 `stickers`；`tests/test_proactive.py` 群间隔测试显式开启 `group_reply_enabled`；全量 **1103 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：表情包页上传 → 卡片显示关键词 → 删除；配置页主动回复有「启用群聊主动回复」开关且为开、表情包分组三个字段可见；插件页 greeter 卡片「配置（3 项）」弹窗改值保存后 `.data/greeter/config.json` 落盘；平台接入添加 OneBot 表单出现「自动同意好友」开关；控制台与网络零错误（脚本 `/workspace/.scratch/phase7_verify.py`，截图 `/workspace/.scratch/phase7-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`（阶段八已在当前会话完成，见顶部）
+
+## 上一阶段（阶段六，已合并 develop aa3893c）
+
+- 分支 `feat/phase-6-model-multimodal`（基于 develop 033e33b）
+- **思考强度**：`[llm] thinking_effort`（`default` / `off` / `low` / `medium` / `high` / `xhigh` / `custom`）+ `thinking_effort_custom`；`ProviderConfig.thinking_effort` 服务级覆盖（留空跟随全局）；新模块 `edream/llm/thinking.py`（`thinking_payload`：DeepSeek 发 `thinking.type` + `reasoning_effort`，其它服务只发 `reasoning_effort`）；`OpenAICompatProvider` 发送并在 400 点名 `reasoning_effort` / `thinking` 时降级并记住；`/api/providers` 增删改查与卡片展示都带思考强度
+- **DeepSeek 闲时高峰 + 余额**：新模块 `edream/llm/deepseek_status.py`（`peak_state`：北京时间工作日 9–12 / 14–18 为高峰、其余含周末为空闲，给出下一时段；`fetch_balance`：`GET {base_url}/user/balance` 解析 `balance_infos`）；`GET /api/providers/deepseek-status`；面板模型服务页对 DeepSeek 当前服务显示状态卡（高峰 / 空闲徽标 + 余额）
+- **`/model` 指令**（`edream/plugins/system.py`）：`/model` 列出服务与当前模型；`/model <服务id> [模型名]` 切换并落盘；仅管理员
+- **图片 / 视频识别**：`ParsedInbound` / `MessageEvent` 新增 `images` / `videos`；OneBot `extract_onebot_media`（消息段与 CQ 码、`base64://` 转 data URI）；`MessageEvent.media_placeholders`（`[图片×N]` / `[视频×N]` 占位）；`DecisionEngine` 新增 `vision` 开关与 `set_vision`，有媒体时 user 消息改为 OpenAI 兼容 content 数组（`image_url` / `video_url`），`llm_request` 钩子仍拿文本、`image_urls` 带图片地址；`[llm] vision` 配置热更同步
+- **TTS 分页 / 语音播报**：新配置段 `[tts]`（`mode`: off / always / probability、`probability`、`api_style`: auto / openai_speech / mimo_chat、`base_url`、`api_key`、`model`、`voice`、`format`、`style_prompt`、`max_chars`、`timeout`）；新模块 `edream/tts.py`（`TtsClient` 支持小米 MiMo `chat/completions` 音频模式与 OpenAI 兼容 `/audio/speech`；`should_synthesize`、`clean_speak_text`、`TtsError`）；`AgentCore._try_voice` 在 `_dispatch_segments` 里优先发语音，`BaseAdapter.send_voice` 默认不支持、`OneBotAdapter.send_voice` 用 `record` 段发 `base64://`（`build_voice_segment` / `build_send_voice_msg`），失败或平台不支持自动降级文本；`POST /api/tts/preview` + 配置页「语音播报」分组「试听语音」按钮
+- **WebUI**：`config_schema.json` 新增「语音播报」分组与 12 个字段、`llm.thinking_effort` / `llm.thinking_effort_custom` / `llm.vision`；模型服务卡片带思考强度徽标、编辑表单新增思考强度下拉与 DeepSeek 状态卡；配置页「语音播报」分组带试听按钮
+- **测试**：新增 `tests/test_phase6_model_multimodal.py`（19 项：思考强度校验与映射、provider 发送与覆盖、400 降级记住、闲时高峰时段、余额解析、/model 列表与切换、OneBot 媒体解析、多模态 content 数组与开关、纯媒体占位与钩子 image_urls、ingest 透传、TTS 配置与概率、MiMo / OpenAI 两种接口、语音 payload、Agent 语音与降级占位、试听接口、DeepSeek 状态接口、providers API 思考强度往返）；全量 **1089 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：模型服务页状态卡 / 思考强度徽标 / 编辑下拉回填、配置页语言模型思考强度与视觉开关、语音播报分组试听按钮生成 audio；控制台与网络零错误（脚本 `/workspace/.scratch/phase6_verify.py`，截图 `/workspace/.scratch/phase6-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`；阶段七～八继续
+
+## 上一阶段（阶段五，已合并 develop 033e33b）
+
+- 分支 `feat/phase-5-memory`（基于 develop 6d88d0b）
+- **记忆库增删改查**（`edream/memory/store.py`）：
+  - `MemoryHit` 新增 `id`；`_hits_from_rows` 兼容 6 列 `(id, text, metadata, vector, created_at, user_id)` 与旧 5 列元组；`search` / `search_global` / `recent` 全部带 id
+  - 新增 `list(limit, offset, user_id)`、`get(id)`、`update(id, text)`（重嵌入 + 维度校验）、`delete(id)`、`search_admin(query, top_k)`（全库向量搜索）
+  - 新增 `memory_meta` 表存 `version`：`version()` / `_bump_version()`，`add` / `update` / `delete` / 反思要点变更都会 +1
+  - 新增 `memory_insights` 表（反思要点，去重 + 上限 100 条）：`add_insight`（已有/空白返回 False，不触发版本变化）、`list_insights`、`delete_insight`
+- **反思要点常驻注入 + 版本号重注入**（`edream/core/agent.py`）：`_insights_directive()` 放在 `_prompt_directives` 末尾，按记忆库版本号缓存（版本一致不读表）；版本变化时重新读取要点并注入「记忆库版本 vN」段；无要点不注入；任何写入引起版本变化都会触发下一轮重注入
+- **反思任务**（`edream/memory/reflect.py`）：`reflect()` 把 `insights` 写入 `memory_insights`（重复结论忽略）；`ReflectionTask` 新增 `interval` / `recent_count` 属性、`configure(interval=, recent_count=)` 热更（周期变化通过 `asyncio.Event` 立即按新间隔重新计时，不立即多跑一轮）、`running` / `cancel()`；`run_loop` 改为可唤醒的周期等待
+- **反思周期热更**（`edream/config/hot_reload.py` + `config_schema.json`）：`memory.reflect_interval_hours` / `memory.reflect_recent_count` 移出需重启字段；`AgentCore._sync_reflection()` 与 `reflect_now()`：热更即时改周期 / 条数（关闭则取消循环，开启则重建 / 恢复循环）；`sync_runtime_config` 检测到字段变化调用
+- **WebUI API**（`edream/webui_api.py`）：`GET /api/memories`（`limit/offset/user_id/q/search`，返回 items/total/version/insights）、`POST /api/memories`（新增，校验 user_id / 文本 / 会话类型）、`PUT /api/memories/{id}`（编辑重嵌入）、`DELETE /api/memories/{id}`、`POST /api/memories/reflect`（立即反思：返回 insights / profile_updates / persona_prompt / version）、`DELETE /api/memories/insights`（删除要点）；带 `{id}` 的路由注册在静态路径之后，避免 `memories/reflect` 等被当成 id
+- **WebUI「设置 → 长期记忆」页签**（`edream/webui/app.js` + `style.css`）：列表（分页 / user_id 过滤）、关键词与向量搜索、新增 / 编辑记忆弹窗（复用 `openConfigModal` + `bindFormGuard`）、删除确认、立即反思按钮、反思要点列表与删除；记忆库版本徽标；配置页「反思间隔」不再标「需重启」
+- **测试**：新增 `tests/test_phase5_memory.py`（13 项：CRUD + 版本 + 重嵌入、校验、列表 / 搜索 / 分页、要点去重、要点注入与版本重注入、缓存不读表、反思写要点去重、立即反思 API、反思字段热更、周期热更 / 关闭 / 恢复、循环按新间隔、API 全流程、分页校验）；全量 **1070 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：长期记忆页列出记忆 → 新增 → 编辑重嵌入 → 关键词 / 向量搜索 → 立即反思出现要点 → 删除记忆 → 配置页反思间隔无「需重启」；控制台与网络零错误（脚本 `/workspace/.scratch/phase5_verify.py`，截图 `/workspace/.scratch/phase5-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`；阶段六～八继续
+
+## 上一阶段（阶段四，已合并 develop 6d88d0b）
+
+- 分支 `feat/phase-4-persona-prompt`（基于 develop 299dd27）
+- **配置字段**（`edream/config/loader.py`）：`PersonaConfig` 新增 `private_prompt` / `group_prompt`（私聊 / 群聊专属人设补充，留空不追加）、`show_time`（默认 true）、`timezone`（时区名，留空用本地）；新增 `validate()`（name 非空、timezone 用 `zoneinfo` 校验）；`AppConfig.validate` 调用 `self.persona.validate()`；`config_schema.json` 登记四个新字段（schema 一致性测试通过）
+- **提示词身份上下文**（新模块 `edream/core/prompt_context.py`）：`format_current_time(timezone)`、`build_scene_directive(chat_type, private_prompt, group_prompt)`、`build_identity_lines(speakers)`；全部经 `one_line` 压单行防伪造身份行
+- **昵称 / 头像链路**：`ParsedInbound` / `MessageEvent` 新增 `avatar`；OneBot 解析 `sender.avatar`（或事件 avatar）透传；`UserProfileStore.DEFAULT_PROFILE` 新增 `avatar` 与 `remember_identity(user_id, nickname, avatar)`（有变化才写盘）；`AgentCore.submit` / `run_for_event` 调 `_remember_identity`；`AgentCore._prompt_directives` 拼出时间 + 对话对象（事件优先、画像回落）+ 场景人设
+- **决策注入**（`edream/core/decision.py`）：`SessionDecisionInput` 新增 `extra_directives`（默认空元组，兼容既有 5 字段构造），`_assemble_and_call` 把它放在 sections 最前面；`decide()` 兼容入口也接受 `extra_directives`；`_decide_group` 与 `_run_legacy` 均传入
+- **人设微调**（新模块 `edream/memory/persona_tune.py` + `POST /api/persona/tune`）：5–10 条他人消息 + 期望输出 → LLM 产出 JSON `suggestion` → `_sanitize_persona_suggestion` 防注入清洗 → `build_next_persona_prompt` 追加到「反思进化记录」区（不覆盖基础人格）→ 热更 + 落盘；条数 / 期望输出不合法返回 400；解析失败 / 注入内容返回空建议不写入。WebUI「配置 → 人格」新增「人设微调」按钮 + 弹窗（默认 5 行可加到 10 行，必填校验，保存后刷新配置）
+- **测试**：新增 `tests/test_phase4_persona_prompt.py`（13 项：时间格式化 / 场景人设选择 / 身份行压单行 / 私聊群聊 system 注入 / show_time 关闭 / 画像记住身份 / 画像回落 / 配置校验 / 微调追加与条数校验 / 防注入与坏 JSON / 样例清洗 / API 应用落盘）；全量 **1057 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：人格页四个新字段可见、人设微调弹窗默认 5 条（不足禁用保存）、生成并应用后人格设定追加、配置文件落盘；控制台与网络零错误（脚本 `/workspace/.scratch/phase4_verify.py`，截图 `/workspace/.scratch/phase4-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`；阶段五～八继续
+
+## 上一阶段（阶段三，已合并 develop 299dd27）
+
+- 分支 `feat/phase-3-ops`（基于 develop 3e54ba0）
+- **运行控制**（`edream/core/runtime.py`）：`RuntimeControl`（shutdown_event / restart_event）+ `RESTART_EXIT_CODE = 75`；`PluginHost.runtime`、`PluginContext.runtime`、`AgentCore.runtime_control` 透出给插件；`run_start` 装配 control，`_watch_restart_signal` 等重启信号 → 主循环走完整清理后返回 75，`/restart` 指令延迟 0.8s 触发（先让回复送出）
+- **定时重启**（`edream/core/ops.py`）：`parse_hhmm` / `next_restart_at` / `restart_due`；`OpsConfig`（`[ops]`：`restart_interval_hours`、`restart_at`）已入 AppConfig、validate、config_schema「核心运维」分组；`run_start` 的 `_watch_restart_schedule` 每 20s 轮询，支持间隔 / 每日时刻，热更即时按新值生效
+- **系统指令**（`edream/plugins/system.py`，MANIFEST 升 0.6.0）：新增 `/new`（公开，清空当前会话）、`/restart`、`/shutdown`、`/relations`（别名 好感/好感度，列出全服好感度排行，支持数量参数）；非服务模式（无 RuntimeControl）时如实回复「无法重启/关闭」
+- **启动器本地安装核心**：`CoreManager.install_local(path)` 支持本地 .zip / 已解压目录，清单校验（version 必填、`launcher_version` 不能比当前新）+ 原子切换 + 失败回滚；核心页新增「本地安装核心…」按钮（`_install_core_local`，QFileDialog 选 zip），`_CoreWorker` 新增 `local` 模式
+- **启动器自动更新核心 / 自动重启**：`_on_core_done(check)` 发现新版本且 `auto_update` 开启、服务未运行时自动转 `install`（`_auto_update_pending`）；`_refresh_state` 识别 `RESTART_EXIT_CODE` → `_restart_after_exit` 自动重新拉起服务（`_restarting` 状态「重启中」）
+- **测试**：新增 `tests/test_phase3_ops.py`（12 项：/new、/restart /shutdown 权限与触发、非服务模式提示、好感度排行、HH:MM 与时点逻辑、OpsConfig 校验、本地安装核心成功/校验/拒绝、GUI 契约）；全量 **1044 passed**
+- **待办**：推送分支并开 PR 到 `develop`；阶段四～八继续
+
+## 上一阶段（阶段二，已合并 develop 3e54ba0）
+
+- 分支 `feat/phase-2-config-ui`，提交 `ac146b0`，PR #3 已 squash 合并进 `develop`（3e54ba0），CI test 通过
+- 配置界面收纳框架：可复用配置弹窗 `openConfigModal` + 必填校验 `bindFormGuard`；平台接入页与模型服务页的「可添加」卡片墙收进「+」号弹窗（选类型/选预设 → 配置表单 → 必填校验才可保存），编辑同样走弹窗；`.ed-modal` 样式；`tests/test_phase2_config_modal.py` 5 项；无头浏览器走通全流程，全量 1032 passed
+
+## 补充细节（阶段二）
+
+- **可复用配置弹窗**（`edream/webui/app.js`）：`openConfigModal({title, html, size})` 返回 `{body, setTitle, setHTML, close}`，支持 Esc / 点遮罩 / 关闭按钮，切路由时自动关闭（`route()` 里 `closeModal()`）；`bindFormGuard(root, checks, saveBtn, errorBox)` 统一做保存前必填校验（有错置灰保存、实时更新、点过输入才展示具体错误）
+- **平台接入页**：移除页面下方「可添加的平台」卡片墙；已添加面板右上角新增「添加平台」按钮 → 选择平台类型弹窗 → 配置表单弹窗（必填校验：必填文本/密钥、数字类型、实例 id 格式）；编辑也走同一弹窗；新增 `adapterProblems()` 与 `mountAdapterForm()`；`adapterFormHTML` 不再自己带标题、默认值取字段 default
+- **模型服务页**：移除「可添加的模型服务」卡片墙；新增「添加模型服务」按钮 → 选择预设弹窗 → 配置表单弹窗（必填校验：接口地址 http/https、模型名、服务 id 格式、已保存密钥掩码不算空）；编辑回填已有值；新增 `providerProblems()`；`providerFormHTML` 去掉内嵌 h4
+- **样式**（`style.css`）：新增 `.ed-modal` / `.ed-modal__box` / `.ed-modal__box--lg` / `.ed-modal__body` 与窄屏适配，只用 BA 变量（`--ba-scrim`）
+- **验证**：无头浏览器（Chrome + playwright）走通：平台选择弹窗 → 配置弹窗必填拦截 → 保存 → 卡片出现 → 编辑/停用/删除；模型预设弹窗 → 必填拦截 → 保存 → 编辑回填 → Esc 关闭；控制台与网络零错误（脚本 `/workspace/.scratch/phase2_verify.py`，截图在 `/workspace/.scratch/phase2-shots/`）
+- **测试**：新增 `tests/test_phase2_config_modal.py`（5 项静态契约）；全量 **1032 passed**
+- **待办**：推送分支并开 PR 到 `develop`；阶段三～八继续
+
+## 上一阶段（阶段一，已合并 develop 89d3fcc）
+
+- 分支 `feat/phase-1-stability`，提交 `82018f0` + `8c66b22`，PR #2 已 squash 合并进 `develop`（89d3fcc），CI test 通过
+- **工具链防卡死与防泄漏**（`edream/core/decision.py`）：
+  - `_call_with_tools` 同一轮的多个工具用 `asyncio.gather` 并行执行并保持 tool 消息顺序，不再串行互相阻塞
+  - 单次工具调用超时 `tool_call_timeout`（默认 90s）+ 整轮循环预算 `tool_loop_budget`（默认 180s）；超时回喂「执行超时」文本而不是挂住心跳
+  - 同一工具同参数调用超过 `MAX_IDENTICAL_TOOL_CALLS`（3 次）后截断剩余调用，改为不再给工具、让模型以无工具方式收尾
+  - 超过 `max_tool_rounds` 或收尾失败时返回固定提示（`（工具调用次数过多，先歇一下。）` 等），不再把模型带工具意图的 `content` 直接发给用户
+  - 新增 `strip_tool_markup()`：剥离正文里的 `tool_call` 标签块、JSON 工具调用块（整段 / 代码块 / 单行）、DeepSeek DSML 标记（未闭合截断），最终回复进决策前统一过一遍
+- **错误信息脱敏**：`plugins/manager.py`（工具与指令异常）、`agent_tools/toolset.py`、`mcp/manager.py` 只回喂异常类型，原文只进日志；MCP 兼容 SDK 1.30 的 `isError` / `structuredContent` 字段（原来 `is_error` 取不到导致失败结果被当成功），`tests/test_plugin_runtime.py` 坏工具用例改为断言「只回喂类型」
+- **内置联网搜索**：
+  - 新增 `edream/search.py`（搜索后端与网页抓取）与内置插件 `edream/plugins/web_search.py`（`web_search` / `web_fetch`），在 `cli/start.py` 注册内置
+  - `SearchConfig`（`[search]`）：`backend`（off / bocha / tavily / deepseek / custom）、`api_key`、`base_url`、`max_results`、`timeout`、自定义端点映射（`method/path/auth_header/auth_prefix/query_field/count_field/results_path/title_field/url_field/snippet_field/extra_headers`，头值可用 `{api_key}`）、`fetch_enabled`、`fetch_timeout`、`max_fetch_chars`
+  - `web_search` 仅在 `backend != off` 时注册；`web_fetch` 跟随 `fetch_enabled`，抓取带 SSRF 防护（抽出 `edream/net_safety.py` 的 `ensure_public_url`，插件下载与网页抓取共用）、逐跳重定向校验、2MB 体积上限与正文长度截断、HTML 正文提取
+  - `search.*` 为热更字段：`AgentCore.sync_runtime_config` 检测到 `search.` 变化后重载内置插件 `web_search`，工具表即时跟随开关
+  - 模型原生联网：`ProviderConfig` 新增 `native_search`（默认关闭），`OpenAICompatProvider` 按 base_url 识别小米 MiMo / DeepSeek，勾选后附加服务端 `web_search` / `deepseek_web_search` 工具；WebUI 模型服务表单与 `/api/providers` 增删改查均已支持
+  - `config_schema.json` 新增「联网搜索」分组与全部字段；WebUI 配置页可管理；`tests/test_config_hot_reload.py` 的 GET 键集合同步加入 `search`
+- **默认人设纠正与迁移**（`edream/config/persona_default.py`）：
+  - 新默认人设：自然、真诚、简洁的陪伴型人格，明确自己是 AI、像朋友一样说话、查资料先用工具、不编造、不冒充真人（去掉群友玩梗角色卡与「不承认自己是 AI」）
+  - `LEGACY_DEFAULT_PERSONA_SHA256` 识别旧出厂人设全文（`tests/fixtures/legacy_persona.txt`）：`PersonaConfig.__post_init__` 与 `AgentCore` 读人格库时自动迁移；旧默认 + 反思进化记录只换基础部分、保留记录；用户自定义或改过的内容不动
+  - WebUI 人格分组新增「恢复默认人设」按钮 → `POST /api/persona/reset`（热更 + 落盘 + 同步人格库）
+- **测试**：新增 `tests/test_phase1_stability.py`（18 项：搜索后端解析 / 自定义映射 / 错误脱敏 / 抓取提取与 SSRF / 插件注册与热更 / 人设迁移 / 重置接口 / 原生联网），`tests/test_decision.py` 新增 5 项（并行、超时、重复截断、超轮不泄漏、标记剥离）；全量 **1027 passed**
+- **待办**：推送分支并开 PR 到 `develop`（需要 PAT）；阶段二～八按路线图继续
+
+## 上一阶段（历史）
+
 **核心 0.5.1（已发布，tag `v0.5.1` → c58ec52，Release id 489613238）：分段回复改由框架按句末标点与换行切条（`split_reply`），删除内置 `send_message` 终止工具，新增 `reply.segment_min_chars`（默认 4）把「？」这类碎片并入相邻消息；启动器 1.0.0.9（tag `launcher-v1.0.0.9`）已发布，本次无需更新，`MIN_LAUNCHER_VERSION` 仍为 `1.0.0`。**
 
 > 历史：1.0.0.8 曾为唯一保留的启动器版本（tag `launcher-v1.0.0.8` → 352fa8d，全量 pytest 995 绿）；旧启动器 Release 与 tag 已删除（1.0.0 / 1.0.0.1 / 1.0.0.2 / 1.0.0.5 / 1.0.0.6 / 1.0.0.7）。

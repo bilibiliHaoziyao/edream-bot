@@ -16,6 +16,7 @@ import httpx
 
 from edream.config import LLMConfig
 from edream.llm.base import ChatResult, LLMProvider, Message, ToolCall
+from edream.llm.thinking import thinking_payload
 
 # 响应体上限：流式读取时累计，超限即中断，避免异常端点把内存打满
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -106,8 +107,19 @@ def _error_text(body: bytes) -> str:
 class OpenAICompatProvider(LLMProvider):
     name = "openai_compat"
 
-    def __init__(self, config: LLMConfig, *, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        config: LLMConfig,
+        *,
+        headers: dict[str, str] | None = None,
+        native_search: bool = False,
+        thinking_effort: str = "",
+    ) -> None:
         self.config = config
+        self._native_search = bool(native_search)
+        # 思考强度：服务级覆盖优先，留空跟随全局 llm.thinking_effort / thinking_effort_custom
+        self._thinking_effort = thinking_effort or config.thinking_effort
+        self._thinking_custom = config.thinking_effort_custom
         request_headers = {"Authorization": f"Bearer {config.api_key}"} if config.api_key else {}
         request_headers.update(headers or {})
         self._client = httpx.AsyncClient(
@@ -119,6 +131,34 @@ class OpenAICompatProvider(LLMProvider):
         # 参数兼容模式：按服务方 400 的提示逐级降级
         self._max_tokens_field = "max_tokens"  # "max_tokens" / "max_completion_tokens" / ""
         self._send_temperature = True
+        self._send_thinking = True  # 思考参数被 400 拒绝后不再发送
+
+    def _native_search_tool(self) -> dict[str, Any] | None:
+        """按接口地址识别服务端的原生联网工具；未开启或识别不出时返回 None。"""
+        if not self._native_search:
+            return None
+        base = (self.config.base_url or "").lower()
+        if "xiaomimimo" in base or "mimo" in base:
+            return {
+                "type": "web_search",
+                "max_keyword": 3,
+                "force_search": False,
+                "limit": 1,
+            }
+        if "deepseek" in base:
+            return {"type": "deepseek_web_search"}
+        return None
+
+    def _apply_tools(self, payload: dict[str, Any], tools: list[dict[str, Any]] | None) -> None:
+        """把客户端函数工具与服务端原生联网工具一起放进请求。"""
+        merged: list[dict[str, Any]] = list(tools or [])
+        native = self._native_search_tool()
+        if native is not None:
+            merged.append(native)
+        if not merged:
+            return
+        payload["tools"] = merged
+        payload["tool_choice"] = "auto"
 
     def _payload(
         self,
@@ -126,15 +166,19 @@ class OpenAICompatProvider(LLMProvider):
         *,
         _field: str | None = None,
         _send_temp: bool | None = None,
+        _send_thinking: bool | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         field = self._max_tokens_field if _field is None else _field
         send_temp = self._send_temperature if _send_temp is None else _send_temp
+        send_thinking = self._send_thinking if _send_thinking is None else _send_thinking
         payload: dict[str, Any] = {"model": self.config.model, "messages": messages}
         if send_temp:
             payload["temperature"] = kwargs.get("temperature", self.config.temperature)
         if field:
             payload[field] = kwargs.get("max_tokens", self.config.max_tokens)
+        if send_thinking:
+            payload.update(thinking_payload(self.config.base_url, self._thinking_effort, self._thinking_custom))
         return payload
 
     @staticmethod
@@ -194,22 +238,30 @@ class OpenAICompatProvider(LLMProvider):
         否则一句无关的 400（「max_tokens 太大」）会让之后所有请求永久不带输出上限。
         """
         field, send_temp = self._max_tokens_field, self._send_temperature
+        send_thinking = self._send_thinking
         for _ in range(3):
-            payload = self._payload(messages, _field=field, _send_temp=send_temp, **kwargs)
-            if tools:
-                payload["tools"] = list(tools)
-                payload["tool_choice"] = "auto"
+            payload = self._payload(
+                messages, _field=field, _send_temp=send_temp, _send_thinking=send_thinking, **kwargs
+            )
+            self._apply_tools(payload, tools)
             try:
                 data = await self._post_json(payload)
             except ProviderHTTPError as exc:
                 if exc.status != 400:
                     raise
                 new_field, new_temp = self._next_compat(field, send_temp, exc.detail)
-                if (new_field, new_temp) == (field, send_temp):
+                new_thinking = send_thinking
+                if send_thinking and (
+                    parameter_rejected(exc.detail, "reasoning_effort")
+                    or parameter_rejected(exc.detail, "thinking")
+                ):
+                    new_thinking = False
+                if (new_field, new_temp, new_thinking) == (field, send_temp, send_thinking):
                     raise  # 没被点名：原样把服务方的错误抛出去，不做无谓的重试
-                field, send_temp = new_field, new_temp
+                field, send_temp, send_thinking = new_field, new_temp, new_thinking
                 continue
             self._max_tokens_field, self._send_temperature = field, send_temp
+            self._send_thinking = send_thinking
             return data
         raise RuntimeError("模型服务拒绝了请求（参数不兼容）")
 

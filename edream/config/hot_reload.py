@@ -29,8 +29,6 @@ _RESTART_REQUIRED_FIELDS = frozenset(
         "memory.db_path",
         "memory.embedder",
         "memory.embedding_model",
-        "memory.reflect_interval_hours",  # ReflectionTask 构造期捕获
-        "memory.reflect_recent_count",
         "relation.enabled",   # RelationEngine 启动时装配
         "proactive.enabled",  # ProactiveEngine 启动时装配
         "webui.enabled",
