@@ -45,6 +45,7 @@ class ParsedInbound:
     content: str
     msg_id: str = ""
     sender_name: str = ""
+    avatar: str = ""
     is_at: bool = False  # 这条消息是否 @ 了机器人自己
     meta: dict[str, Any] = field(default_factory=dict)  # 平台专有的出站上下文，回复时原样带回
 
@@ -236,6 +237,7 @@ class BaseAdapter(ABC):
             content=parsed.content,
             group_id=parsed.chat_id if parsed.chat_type == "group" else "",
             sender_name=parsed.sender_name,
+            avatar=parsed.avatar,
             chat_type=parsed.chat_type,
             is_at=parsed.is_at,
             platform_type=self.platform_type or self.platform,

@@ -38,6 +38,7 @@ class MessageEvent:
     event_id: str = field(default_factory=new_event_id)
     group_id: str = ""
     sender_name: str = ""
+    avatar: str = ""  # 发送者头像地址（平台能给就给，进提示词的身份信息）
     chat_type: str = ""  # "private" | "group"；空表示未知（M0-M2 构造点）
     is_at: bool = False  # 这条消息是否 @ 了机器人自己（唤醒门控用）
     platform_type: str = ""  # 适配器类型（如 qq_onebot）；platform 是实例 id

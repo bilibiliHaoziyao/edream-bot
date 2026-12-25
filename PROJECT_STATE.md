@@ -4,9 +4,21 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段三（核心运维）已完成，待推送**：分支 `feat/phase-3-ops`；阶段一（PR #2 89d3fcc）、阶段二（PR #3 3e54ba0）已合并进 `develop`。
+**0.6.0 适配路线图 · 阶段四（提示词与身份人设）已完成，待推送**：分支 `feat/phase-4-persona-prompt`；阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
 
-## 已完成补充（0.6.0 路线图 · 阶段三：核心运维，2026-12-25）
+## 已完成补充（0.6.0 路线图 · 阶段四：提示词与身份人设，2026-12-25）
+
+- 分支 `feat/phase-4-persona-prompt`（基于 develop 299dd27）
+- **配置字段**（`edream/config/loader.py`）：`PersonaConfig` 新增 `private_prompt` / `group_prompt`（私聊 / 群聊专属人设补充，留空不追加）、`show_time`（默认 true）、`timezone`（时区名，留空用本地）；新增 `validate()`（name 非空、timezone 用 `zoneinfo` 校验）；`AppConfig.validate` 调用 `self.persona.validate()`；`config_schema.json` 登记四个新字段（schema 一致性测试通过）
+- **提示词身份上下文**（新模块 `edream/core/prompt_context.py`）：`format_current_time(timezone)`、`build_scene_directive(chat_type, private_prompt, group_prompt)`、`build_identity_lines(speakers)`；全部经 `one_line` 压单行防伪造身份行
+- **昵称 / 头像链路**：`ParsedInbound` / `MessageEvent` 新增 `avatar`；OneBot 解析 `sender.avatar`（或事件 avatar）透传；`UserProfileStore.DEFAULT_PROFILE` 新增 `avatar` 与 `remember_identity(user_id, nickname, avatar)`（有变化才写盘）；`AgentCore.submit` / `run_for_event` 调 `_remember_identity`；`AgentCore._prompt_directives` 拼出时间 + 对话对象（事件优先、画像回落）+ 场景人设
+- **决策注入**（`edream/core/decision.py`）：`SessionDecisionInput` 新增 `extra_directives`（默认空元组，兼容既有 5 字段构造），`_assemble_and_call` 把它放在 sections 最前面；`decide()` 兼容入口也接受 `extra_directives`；`_decide_group` 与 `_run_legacy` 均传入
+- **人设微调**（新模块 `edream/memory/persona_tune.py` + `POST /api/persona/tune`）：5–10 条他人消息 + 期望输出 → LLM 产出 JSON `suggestion` → `_sanitize_persona_suggestion` 防注入清洗 → `build_next_persona_prompt` 追加到「反思进化记录」区（不覆盖基础人格）→ 热更 + 落盘；条数 / 期望输出不合法返回 400；解析失败 / 注入内容返回空建议不写入。WebUI「配置 → 人格」新增「人设微调」按钮 + 弹窗（默认 5 行可加到 10 行，必填校验，保存后刷新配置）
+- **测试**：新增 `tests/test_phase4_persona_prompt.py`（13 项：时间格式化 / 场景人设选择 / 身份行压单行 / 私聊群聊 system 注入 / show_time 关闭 / 画像记住身份 / 画像回落 / 配置校验 / 微调追加与条数校验 / 防注入与坏 JSON / 样例清洗 / API 应用落盘）；全量 **1057 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：人格页四个新字段可见、人设微调弹窗默认 5 条（不足禁用保存）、生成并应用后人格设定追加、配置文件落盘；控制台与网络零错误（脚本 `/workspace/.scratch/phase4_verify.py`，截图 `/workspace/.scratch/phase4-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`；阶段五～八继续
+
+## 上一阶段（阶段三，已合并 develop 299dd27）
 
 - 分支 `feat/phase-3-ops`（基于 develop 3e54ba0）
 - **运行控制**（`edream/core/runtime.py`）：`RuntimeControl`（shutdown_event / restart_event）+ `RESTART_EXIT_CODE = 75`；`PluginHost.runtime`、`PluginContext.runtime`、`AgentCore.runtime_control` 透出给插件；`run_start` 装配 control，`_watch_restart_signal` 等重启信号 → 主循环走完整清理后返回 75，`/restart` 指令延迟 0.8s 触发（先让回复送出）
