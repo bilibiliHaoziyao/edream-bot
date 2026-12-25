@@ -19,6 +19,8 @@ _SPEC_DIR = os.path.abspath(SPECPATH)  # noqa: F821  PyInstaller spec 全局变�
 _REPO_ROOT = os.path.dirname(_SPEC_DIR)
 
 datas = collect_data_files("edream")  # WebUI 静态资源等
+# Windows 没有系统 IANA 时区库，zoneinfo 依赖 tzdata 包里的数据文件
+datas += collect_data_files("tzdata")
 binaries = []
 hiddenimports = [
     "edream",
@@ -40,6 +42,7 @@ hiddenimports = [
     "fastapi",
     "anyio",
     "httpx",
+    "tzdata",
 ]
 
 # numpy 2.4+ 的 C 扩展在初始化时动态 import numpy._core._exceptions（字符串硬编码在

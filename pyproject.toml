@@ -25,6 +25,8 @@ dependencies = [
     "uvicorn>=0.29",
     "websockets>=14.0",
     "cryptography>=42.0",
+    # Windows 没有系统 IANA 时区库，zoneinfo 需要它才能解析 Asia/Shanghai 等时区名
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
