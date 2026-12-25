@@ -856,6 +856,10 @@ class Context:
     def get_config(self, umo: str | None = None) -> AstrBotConfig:
         import dataclasses
 
+        # 优先返回本插件自己的配置（_conf_schema.json / 面板里保存的值）；没有时退回忆梦全局配置
+        configs = getattr(self._host, "plugin_configs", None)
+        if isinstance(configs, dict) and self._plugin_name in configs:
+            return AstrBotConfig(dict(configs[self._plugin_name]))
         return AstrBotConfig(dataclasses.asdict(self._host.config))
 
     async def get_locale(self, umo: str | None = None) -> str:

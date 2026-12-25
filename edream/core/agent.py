@@ -159,6 +159,8 @@ class AgentCore(AgentDeliveryMixin):
         self._insights_body = ""
         self._tts: Any | None = None
         self._tts_config: Any | None = None
+        self._sticker_store_cache: Any | None = None
+        self._sticker_config: Any | None = None
 
     # ---------- 装配 ----------
 
@@ -761,15 +763,65 @@ class AgentCore(AgentDeliveryMixin):
             return False
         if await self._try_voice(event, segments):
             return True
-        if len(segments) == 1:
-            return await self._dispatch_reply(event, segments[0])
-        return await send_segments(
-            self._dispatch_reply,
-            event,
-            segments,
-            base=self._config.reply.segment_delay,
-            cap=self._config.reply.segment_delay_max,
-        )
+        texts, sticker = self._prepare_stickers(event, segments)
+        if len(texts) == 1:
+            delivered = await self._dispatch_reply(event, texts[0])
+        else:
+            delivered = await send_segments(
+                self._dispatch_reply,
+                event,
+                texts,
+                base=self._config.reply.segment_delay,
+                cap=self._config.reply.segment_delay_max,
+            )
+        if delivered and sticker is not None:
+            await self._send_sticker(event, sticker)
+        return delivered
+
+    def _sticker_store(self) -> Any | None:
+        stickers = self._config.stickers
+        if not stickers.enabled:
+            return None
+        from edream.stickers import StickerStore
+
+        if self._sticker_store_cache is None or self._sticker_config != stickers:
+            self._sticker_store_cache = StickerStore(stickers)
+            self._sticker_config = copy.copy(stickers)
+        return self._sticker_store_cache
+
+    def _prepare_stickers(
+        self, event: MessageEvent, segments: Sequence[str]
+    ) -> tuple[list[str], dict | None]:
+        """剥掉回复里的 [表情:名字] 占位，并挑一张要附带的表情（没有就 None）。"""
+        from edream.stickers import choose_sticker, strip_marks
+
+        texts = [strip_marks(part) for part in segments if part]
+        texts = [part for part in texts if part.strip()]
+        if not texts:
+            texts = [part for part in segments if part]
+        store = self._sticker_store()
+        if store is None:
+            return texts, None
+        chosen = choose_sticker(store, "\n".join(segments))
+        if chosen is None and self._config.stickers.auto_probability > 0:
+            import random
+
+            if random.random() < self._config.stickers.auto_probability:
+                chosen = store.random_pick()
+        return texts, chosen
+
+    async def _send_sticker(self, event: MessageEvent, sticker: dict) -> bool:
+        """附带表情：适配器支持发图就发，否则静默跳过（文字照常送达）。"""
+        handler = self._reply_handlers.get(event.platform)
+        adapter = getattr(handler, "__self__", None)
+        send_sticker = getattr(adapter, "send_sticker", None)
+        if not callable(send_sticker):
+            return False
+        try:
+            return bool(await send_sticker(event, sticker.get("path", "")))
+        except Exception as exc:  # noqa: BLE001 — 表情发送失败不影响文字送达
+            logger.warning("表情发送失败: %s", type(exc).__name__)
+            return False
 
     def _tts_client(self) -> Any | None:
         """按当前配置构建 TTS 客户端（关闭时返回 None）。"""
@@ -795,7 +847,9 @@ class AgentCore(AgentDeliveryMixin):
         send_voice = getattr(adapter, "send_voice", None)
         if not callable(send_voice):
             return False
-        text = " ".join(part for part in segments if part).strip()
+        from edream.stickers import strip_marks
+
+        text = " ".join(strip_marks(part) for part in segments if part).strip()
         if not text:
             return False
         client = self._tts_client()

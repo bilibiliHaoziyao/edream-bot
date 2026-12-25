@@ -213,6 +213,8 @@ class ProactiveConfig:
     min_score_to_activate: float = 40.0
     min_gap_seconds: float = 60.0
     compose_timeout_seconds: float = 8.0
+    # 群聊主动回复独立开关：默认关闭（群里主动开口风险高，由用户显式打开）
+    group_reply_enabled: bool = False
     allow_official_group_push: bool = False
     tiers: dict[str, int] = field(
         default_factory=lambda: {
@@ -222,6 +224,7 @@ class ProactiveConfig:
 
     def validate(self) -> None:
         _require_bool(self.enabled, "proactive.enabled")
+        _require_bool(self.group_reply_enabled, "proactive.group_reply_enabled")
         _require_bool(self.allow_official_group_push, "proactive.allow_official_group_push")
         if isinstance(self.check_interval_seconds, bool) or float(self.check_interval_seconds) < 60:
             raise ValueError("proactive.check_interval_seconds 必须 >= 60")

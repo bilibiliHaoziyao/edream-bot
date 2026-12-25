@@ -212,7 +212,11 @@ class ProactiveEngine:
         score = state.score if state else 0.0
         interval = self._config.tiers.get(tier, 0)
         if record.chat_type == "group":
-            interval = int(interval * self._config.group_interval_multiplier)
+            interval = (
+                int(interval * self._config.group_interval_multiplier)
+                if self._config.group_reply_enabled
+                else 0
+            )
         due = 0.0
         if (
             interval > 0
@@ -326,7 +330,11 @@ class ProactiveEngine:
         now = time.time()
         for key in list(self._records):
             record = self._records[key]
-            if not record.user_id or not self.try_acquire(key):
+            if not record.user_id:
+                continue
+            if record.chat_type == "group" and not self._config.group_reply_enabled:
+                continue
+            if not self.try_acquire(key):
                 continue
             try:
                 now = time.time()

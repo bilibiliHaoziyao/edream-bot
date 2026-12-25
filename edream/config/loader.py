@@ -17,6 +17,7 @@ from edream.config.m3 import (
     ProactiveConfig,
     RelationConfig,
     _check_types,
+    _require_bool,
     _require_int,
     _require_number,
 )
@@ -375,6 +376,7 @@ class QQOneBotConfig:
     ws_url: str = "ws://127.0.0.1:3001"
     access_token: str = ""
     reconnect_interval: float = 5.0
+    auto_accept_friend: bool = False  # 收到好友请求时自动同意（默认关闭）
 
     def validate(self) -> None:
         if not self.ws_url:
@@ -798,6 +800,26 @@ TTS_FORMATS = ("wav", "mp3", "opus")
 
 
 @dataclass
+class StickersConfig:
+    """表情包系统：本地表情包库 + 回复附带。
+
+    dir: 表情包目录（png / jpg / jpeg / gif / webp）；文件名（不含后缀）就是表情名，
+        文件名里用 _ - , 空格分隔的关键词会被当作触发词。
+    auto_probability: 模型没有点名表情时，按该概率随机附一张；0 表示只按模型点名附带。
+    """
+
+    enabled: bool = False
+    dir: str = "~/.edream/stickers"
+    auto_probability: float = 0.0
+    max_size_kb: int = 1024
+
+    def validate(self) -> None:
+        _require_bool(self.enabled, "stickers.enabled")
+        _require_number(self.auto_probability, "stickers.auto_probability", 0.0, 1.0)
+        _require_int(self.max_size_kb, "stickers.max_size_kb", 16, 8192)
+
+
+@dataclass
 class AdapterInstanceConfig:
     """一个平台接入实例（「添加式」：同一种平台可以添加多个）。
 
@@ -904,6 +926,7 @@ class AppConfig:
     search: SearchConfig = field(default_factory=SearchConfig)
     ops: OpsConfig = field(default_factory=OpsConfig)
     tts: TtsConfig = field(default_factory=TtsConfig)
+    stickers: StickersConfig = field(default_factory=StickersConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -1038,6 +1061,8 @@ class AppConfig:
             cfg.ops = build(OpsConfig, data["ops"], "ops")
         if "tts" in data:
             cfg.tts = build(TtsConfig, data["tts"], "tts")
+        if "stickers" in data:
+            cfg.stickers = build(StickersConfig, data["stickers"], "stickers")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -1105,6 +1130,7 @@ class AppConfig:
         self.search.validate()
         self.ops.validate()
         self.tts.validate()
+        self.stickers.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

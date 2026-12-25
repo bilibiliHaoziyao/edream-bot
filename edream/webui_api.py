@@ -405,6 +405,23 @@ class InsightDeleteIn(BaseModel):
     text: str
 
 
+class PluginConfigIn(BaseModel):
+    """插件配置表单的提交：键值对（按插件 schema 校验）。"""
+
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class StickerIn(BaseModel):
+    """上传表情包：文件名 + base64 内容。"""
+
+    filename: str = ""
+    content_b64: str = ""
+
+
+class StickerDeleteIn(BaseModel):
+    file: str
+
+
 class AdminsIn(BaseModel):
     """管理员名单入参：每项一个用户 id（OneBot 填 QQ 号，官方机器人填 openid）。"""
 
@@ -1666,6 +1683,78 @@ def create_webui_app(
             return {"status": "installed", "plugin": await manager.install_bytes(filename, data)}
         except PluginError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/stickers", dependencies=[Depends(auth)])
+    async def stickers_list() -> dict[str, Any]:
+        """表情包库列表（表情文件名、关键词、大小）。"""
+        from edream.stickers import StickerStore
+
+        store = StickerStore(config.stickers)
+        return {
+            "enabled": config.stickers.enabled,
+            "dir": str(store.directory),
+            "items": store.list(),
+        }
+
+    @app.post("/api/stickers", dependencies=[Depends(auth)])
+    async def stickers_upload(body: StickerIn) -> dict[str, Any]:
+        """上传一张表情图片（文件名即表情名，关键词写在文件名里）。"""
+        from edream.stickers import StickerStore
+
+        filename = Path(body.filename or "").name
+        if not filename or Path(filename).suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+            raise HTTPException(status_code=400, detail="表情图片只支持 png / jpg / jpeg / gif / webp")
+        try:
+            data = base64.b64decode(body.content_b64, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail="content_b64 不是合法 base64") from exc
+        limit = max(1, int(config.stickers.max_size_kb)) * 1024
+        if not data or len(data) > limit:
+            raise HTTPException(status_code=400, detail=f"表情图片大小必须在 1 字节到 {config.stickers.max_size_kb}KB 之间")
+        store = StickerStore(config.stickers)
+        store.directory.mkdir(parents=True, exist_ok=True)
+        target = store.directory / filename
+        target.write_bytes(data)
+        return {"saved": True, "file": filename, "items": store.list()}
+
+    @app.delete("/api/stickers", dependencies=[Depends(auth)])
+    async def stickers_delete(body: StickerDeleteIn) -> dict[str, Any]:
+        from edream.stickers import StickerStore
+
+        filename = Path(body.file or "").name
+        store = StickerStore(config.stickers)
+        target = store.directory / filename
+        if not filename or not target.is_file():
+            raise HTTPException(status_code=404, detail="表情不存在")
+        target.unlink()
+        return {"deleted": True, "items": store.list()}
+
+    @app.get("/api/plugins/{name}/config", dependencies=[Depends(auth)])
+    async def plugin_config_get(name: str) -> dict[str, Any]:
+        """插件配置 schema 与当前值（面板「配置」弹窗用）。"""
+        if not _PLUGIN_NAME_RE.match(name):
+            raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
+        manager = _manager()
+        if not manager.has_plugin(name):
+            raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
+        return manager.config_schema(name)
+
+    @app.put("/api/plugins/{name}/config", dependencies=[Depends(auth)])
+    async def plugin_config_put(name: str, body: PluginConfigIn) -> dict[str, Any]:
+        """保存插件配置（落盘并写进运行时；重载插件后生效）。"""
+        if not _PLUGIN_NAME_RE.match(name):
+            raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
+        manager = _manager()
+        try:
+            values = manager.set_plugin_config(name, dict(body.values))
+        except PluginError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 配置改了要让插件读到新值：重载插件（失败只记日志，配置仍保留）
+        try:
+            await manager.reload(name)
+        except Exception:  # noqa: BLE001 — 配置已保存，重载失败不回显 500
+            logging.getLogger("edream.webui").warning("插件 %s 配置已保存但重载失败", name, exc_info=True)
+        return {"saved": True, "config": manager.config_schema(name)}
 
     @app.post("/api/plugins/{name}/{action}", dependencies=[Depends(auth)])
     async def plugins_action(name: str, action: str) -> dict[str, Any]:

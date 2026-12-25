@@ -93,7 +93,7 @@ def test_group_backoff_threshold_and_timestamps_only_increase(tmp_path):
 def test_group_interval_doubled_and_activation_floor(tmp_path, monkeypatch):
     agent, profiles = _make_agent(
         tmp_path,
-        proactive_config=ProactiveConfig(),
+        proactive_config=ProactiveConfig(group_reply_enabled=True),
     )
     agent._config.conversation = ConversationConfig(
         groups={"555": GroupConversationConfig(isolated=False)}
