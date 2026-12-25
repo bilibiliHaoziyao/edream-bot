@@ -16,7 +16,7 @@
 - **测试**：新增 `tests/test_webui_fluent_shell.py`（6 项：Fluent 外壳与无 BA 资源、顶部 NavigationView 导航、设置中心页签与旧 hash、Fluent 组件类名与 BA 类名清零、官方令牌数值断言、Fluent System Icons）；`tests/test_phase2_config_modal.py` 遮罩断言改为 Fluent 令牌；`tests/test_launcher_gui_api.py` 改为 Fluent 打包清单与导航图标契约；删除 `tests/test_webui_ba_shell.py`；全量 **1104 passed**
 - **验证**：无头浏览器（Chrome + playwright）走通 WebUI 仪表盘 / 对话 / 配置（Pivot）/ 插件 / 平台弹窗 / 日志 / 390px 窄屏，主色令牌 `--colorBrandBackground` 计算值为 `#0f6cbd`，控制台与网络零错误（脚本 `/workspace/.scratch/phase8_verify.py`，截图 `/workspace/.scratch/phase8-shots/`）；离屏 Qt（PySide6 6.12 + `QT_QPA_PLATFORM=offscreen`）跑通 `launcher/gui_smoke.py` 并渲染启动器六个页面截图核对（脚本 `/workspace/.scratch/phase8_launcher_shots.py`，截图 `/workspace/.scratch/phase8-launcher-shots/`）
 - **发版准备**：`pyproject.toml` / `edream/__init__.py` 0.6.0；`launcher/__init__.py` 1.1.0.0（`PINNED_CORE_VERSION` 0.6.0）；`edream-launcher.iss` 1.1.0.0；`README.md` 界面风格章节重写为 Fluent 2 与官方来源链接；`CHANGELOG.md` 写入 `v0.6.0` 与 `launcher-v1.1.0.0` 条目
-- **待办**：推送分支、开 PR 到 `develop`、CI 绿后合并；再发版（合入 `main` 后先推 `launcher-v1.1.0.0` tag，等 Release 出来再推 `v0.6.0`）
+- **待办**：已推送并合并 PR #9（b6fe0cf，develop）；发版 PR #10（develop → main）已**关闭**，暂不发 `main`、不打 tag、不建 Release——等用户在 develop 分支测试通过后再正式发版（合入 `main` 后先推 `launcher-v1.1.0.0` tag，等 Release 出来再推 `v0.6.0`）
 
 ## 上一阶段（阶段七，已合并 develop 3181cfb）
 
