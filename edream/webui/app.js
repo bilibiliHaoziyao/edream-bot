@@ -404,6 +404,7 @@ const SETTINGS_TABS = [
   { key: 'models',    label: '模型服务', render: renderModels },
   { key: 'presets',   label: '预设',     render: renderPresets },
   { key: 'memories',  label: '长期记忆', render: renderMemories },
+  { key: 'stickers',  label: '表情包',   render: renderStickers },
   { key: 'admins',    label: '管理员',   render: renderAdmins },
   { key: 'alerts',    label: '下线提醒', render: renderAlerts },
   { key: 'config',    label: '配置项',   render: renderConfig },
@@ -2328,6 +2329,10 @@ function pluginCardHTML(p) {
   const actions = p.builtin
     ? '<span class="hint">内置插件，随服务启动</span>'
     : `${Object.keys(PLUGIN_ACTIONS).map((act) => actionBtn(act, PLUGIN_ACTION_LABELS[act], act === 'uninstall')).join('')}${updateButtons}${updateHint}`;
+  const configFields = (p.config && Array.isArray(p.config.fields)) ? p.config.fields : [];
+  const configBtn = configFields.length
+    ? `<button class="ba-button ba-button--sm ba-button--secondary" data-plugin-config="${esc(p.name)}">配置（${configFields.length} 项）</button>`
+    : '';
   return `<article class="ba-panel plugin-card">
     <div class="plugin-top">
       ${icon('i-plugin', 'panel-icon')}
@@ -2341,8 +2346,92 @@ function pluginCardHTML(p) {
     <div class="plugin-counts">指令 ${esc(counts.commands || 0)} · 工具 ${esc(counts.tools || 0)} · 钩子 ${esc(counts.hooks || 0)} · 定时 ${esc(counts.schedules || 0)}</div>
     ${error}
     ${unsupported}
-    <div class="plugin-foot">${actions}</div>
+    <div class="plugin-foot">${configBtn}${actions}</div>
   </article>`;
+}
+
+/* ---------------- 插件配置弹窗（声明式 schema） ---------------- */
+
+function pluginConfigControlHTML(field, value) {
+  const key = esc(field.key || '');
+  const id = `pcfg-${key}`;
+  if (field.type === 'bool') {
+    return `<span class="ba-switch"><input type="checkbox" id="${id}" data-pcfg="${key}" ${value ? 'checked' : ''}><span>${esc(field.label || key)}</span></span>`;
+  }
+  if (field.type === 'select') {
+    const options = (field.options || []).map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''}>${esc(o.label || o.value)}</option>`).join('');
+    return `<select class="ba-input" id="${id}" data-pcfg="${key}">${options}</select>`;
+  }
+  if (field.type === 'text') {
+    return `<textarea class="ba-input" id="${id}" data-pcfg="${key}" rows="3">${esc(value == null ? '' : value)}</textarea>`;
+  }
+  if (field.type === 'int' || field.type === 'float') {
+    return `<input class="ba-input" type="number" step="${field.type === 'int' ? '1' : 'any'}" id="${id}" data-pcfg="${key}" value="${esc(value == null ? 0 : value)}">`;
+  }
+  if (field.type === 'strlist') {
+    const text = Array.isArray(value) ? value.join('\n') : String(value == null ? '' : value);
+    return `<textarea class="ba-input" id="${id}" data-pcfg="${key}" data-pcfg-type="strlist" rows="3" placeholder="每行一项">${esc(text)}</textarea>`;
+  }
+  return `<input class="ba-input" type="text" id="${id}" data-pcfg="${key}" value="${esc(value == null ? '' : value)}">`;
+}
+
+async function openPluginConfig(name, onDone) {
+  let data;
+  try {
+    data = await getJSON(`/api/plugins/${encodeURIComponent(name)}/config`);
+  } catch (e) {
+    toast(`读取插件配置失败：${e.message}`, 'error');
+    return;
+  }
+  const fields = Array.isArray(data.fields) ? data.fields : [];
+  if (!fields.length) {
+    toast('该插件没有声明配置项', 'warn');
+    return;
+  }
+  const values = data.values || {};
+  const html = `<form class="adapter-form" id="plugin-config-form" onsubmit="return false">
+    <p class="ba-help">插件「${esc(name)}」的配置保存在插件目录的 <code>.data/${esc(name)}/config.json</code>，保存后会自动重载插件。</p>
+    ${fields.map((field) => `<div class="field">
+      <label class="field-label" for="pcfg-${esc(field.key)}"><span class="label-text">${esc(field.label || field.key)}</span>
+        ${field.hint ? `<span class="label-hint">${esc(field.hint)}</span>` : ''}</label>
+      <div class="field-control">${pluginConfigControlHTML(field, values[field.key] != null ? values[field.key] : field.default)}</div>
+    </div>`).join('')}
+    <div id="pcfg-error"></div>
+    <div class="plugin-foot">
+      <button type="button" class="ba-button" id="pcfg-save">${icon('i-save')}保存</button>
+      <button type="button" class="ba-button ba-button--secondary" id="pcfg-cancel">取消</button>
+    </div>
+  </form>`;
+  const modal = openConfigModal({ title: `配置插件「${name}」`, size: 'md', html });
+  const form = $('#plugin-config-form', modal.body);
+  const errorBox = $('#pcfg-error', form);
+  form.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    if (btn.id === 'pcfg-cancel') { modal.close(); return; }
+    if (btn.id !== 'pcfg-save') return;
+    const out = {};
+    const controls = Array.from(form.querySelectorAll('[data-pcfg]'));
+    fields.forEach((field) => {
+      const el = controls.find((node) => node.dataset.pcfg === field.key);
+      if (!el) return;
+      if (field.type === 'bool') out[field.key] = !!el.checked;
+      else if (field.type === 'int') out[field.key] = Number.parseInt(el.value || '0', 10) || 0;
+      else if (field.type === 'float') out[field.key] = Number.parseFloat(el.value || '0') || 0;
+      else if (field.type === 'strlist') out[field.key] = el.value.split('\n').map((x) => x.trim()).filter(Boolean);
+      else out[field.key] = el.value;
+    });
+    btn.disabled = true;
+    try {
+      await sendJSON('PUT', `/api/plugins/${encodeURIComponent(name)}/config`, { values: out });
+      toast(`插件「${name}」配置已保存并重载`);
+      modal.close();
+      if (onDone) await onDone();
+    } catch (e) {
+      errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+      btn.disabled = false;
+    }
+  });
 }
 
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
@@ -2495,6 +2584,10 @@ async function renderPlugins(view) {
         }
       });
     });
+
+    $$('[data-plugin-config]', view).forEach((btn) => {
+      btn.addEventListener('click', () => openPluginConfig(btn.dataset.pluginConfig, load));
+    });
   };
   try {
     await load();
@@ -2599,6 +2692,71 @@ async function renderPresets(view) {
       }
     });
   });
+}
+
+/* ---------------- 设置 · 表情包（阶段七） ---------------- */
+
+async function renderStickers(view) {
+  const load = async () => {
+    const data = await getJSON('/api/stickers');
+    const items = Array.isArray(data.items) ? data.items : [];
+    view.innerHTML = `
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>表情包</h3>
+          <div class="head-side"><span class="badge ${data.enabled ? 'badge-on' : 'badge-off'}">${data.enabled ? '已启用' : '未启用'}</span></div>
+        </header>
+        <div class="panel-body">
+          <p class="ba-help">表情包目录：<code>${esc(data.dir || '')}</code>。文件名即表情名，可用 <code>_</code> / <code>-</code> / 空格分隔触发词（例如 <code>开心_偷笑.png</code>）。模型回复可写 <code>[表情:名字]</code> 点名附带；启用开关与随机概率在「配置项 → 表情包」里改。</p>
+          <div class="plugin-install-row">
+            <label class="ba-button ba-button--secondary ba-button--sm">上传表情图片
+              <input type="file" id="sticker-file" accept=".png,.jpg,.jpeg,.gif,.webp" hidden>
+            </label>
+            <span class="hint" id="sticker-status"></span>
+          </div>
+          ${items.length
+            ? `<div class="sticker-grid">${items.map((item) => `<article class="sticker-card">
+                <div class="sticker-name">${esc(item.name)}</div>
+                <div class="sticker-meta">${esc(item.file)} · ${Math.max(1, Math.round((item.size || 0) / 1024))} KB</div>
+                <div class="sticker-keywords">${(item.keywords || []).length ? (item.keywords || []).map((k) => `<span class="badge badge-blue">${esc(k)}</span>`).join(' ') : '<span class="hint">无关键词</span>'}</div>
+                <div class="plugin-foot"><button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-sticker-delete="${esc(item.file)}">删除</button></div>
+              </article>`).join('')}</div>`
+            : emptyBox('还没有表情图片，点上方「上传表情图片」添加')}
+        </div>
+      </section>`;
+
+    const fileInput = $('#sticker-file', view);
+    const status = $('#sticker-status', view);
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      status.textContent = '上传中…';
+      try {
+        const b64 = await readFileAsBase64(file);
+        await sendJSON('POST', '/api/stickers', { filename: file.name, content_b64: b64 });
+        toast(`已上传表情「${file.name}」`);
+        await load();
+      } catch (e) {
+        status.textContent = '';
+        toast(`上传失败：${e.message}`, 'error');
+      }
+    });
+    view.querySelectorAll('[data-sticker-delete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const file = btn.dataset.stickerDelete;
+        if (!window.confirm(`确定删除表情「${file}」吗？`)) return;
+        btn.disabled = true;
+        try {
+          await sendJSON('DELETE', '/api/stickers', { file });
+          toast('表情已删除');
+          await load();
+        } catch (e) {
+          toast(`删除失败：${e.message}`, 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+  };
+  await load();
 }
 
 /* ---------------- 设置 · 长期记忆（阶段五） ---------------- */

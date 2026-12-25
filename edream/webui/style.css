@@ -639,6 +639,15 @@ textarea.ba-input.json {
 .insight-list li { display: flex; align-items: flex-start; gap: .8rem; padding: .7rem .9rem; background: #f6fbfe; border: 1px solid #d7e8f2; border-radius: 6px; }
 .insight-list .insight-text { flex: 1; min-width: 0; word-break: break-word; line-height: 1.55; }
 
+/* ---------- 表情包（阶段七） ---------- */
+
+.sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 1rem; margin-top: 1rem; }
+.sticker-card { padding: .9rem 1rem; background: #f6fbfe; border: 1px solid #d7e8f2; border-radius: 6px; display: flex; flex-direction: column; gap: .4rem; }
+.sticker-name { font-weight: 800; color: var(--ba-navy); word-break: break-all; }
+.sticker-meta { font-size: .78rem; color: var(--ba-muted); word-break: break-all; }
+.sticker-keywords { display: flex; flex-wrap: wrap; gap: .3rem; min-height: 1.6rem; }
+.sticker-card .plugin-foot { margin-top: auto; }
+
 /* 管理员页：名单输入框占满宽度，操作行与说明留出间距 */
 .admin-foot { margin-top: .9rem; }
 .admin-help { overflow-wrap: anywhere; }

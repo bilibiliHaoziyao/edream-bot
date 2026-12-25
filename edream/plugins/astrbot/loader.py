@@ -694,8 +694,12 @@ async def load_astrbot_plugin(
         module = _import_entry(source, module_name)
         star_cls = _find_star_class(module, module_name)
         context = shim.Context(host, registry, manifest.name, manager=manager)
+        plugin_config = {}
+        configs = getattr(host, "plugin_configs", None)
+        if isinstance(configs, dict):
+            plugin_config = dict(configs.get(manifest.name) or {})
         try:
-            instance = star_cls(context, {})
+            instance = star_cls(context, plugin_config)
         except TypeError:
             instance = star_cls(context)
         unsupported, registered = _register_handlers(

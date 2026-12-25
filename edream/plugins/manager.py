@@ -101,6 +101,9 @@ class PluginManager:
         self._install_lock = asyncio.Lock()  # 安装/更新/回滚/卸载互斥
         self._timeout = timeout
         self._started = False
+        self._config_fields: dict[str, list[Any]] = {}  # 插件名 -> ConfigField 列表
+        if self._host.plugin_configs is None:
+            self._host.plugin_configs = {}
         self._load_state()
 
     # ---------- 状态持久化 ----------
@@ -354,6 +357,7 @@ class PluginManager:
         if record.instance is not None:
             await self._close_instance(record)
         record.instance = None
+        self._discover_config_schema(record)
         try:
             if record.manifest.kind == "astrbot":
                 # AstrBot 生态插件：交给转译层（桩模块 + Star 子类 + 装饰器适配）
@@ -1081,6 +1085,7 @@ class PluginManager:
             "source_url": self._sources.get(name, ""),
             "backups": self.backups(name) if not manifest.builtin else [],
             "unsupported": list(record.unsupported),
+            "config": self.config_schema(name),
         }
 
     def list_plugins(self) -> list[dict[str, Any]]:
@@ -1111,9 +1116,116 @@ class PluginManager:
                     "backups": [],
                     "kind": "native",
                     "unsupported": [],
+                    "config": {},
                 }
             )
         return sorted(items, key=lambda item: (not item["builtin"], item["name"]))
+
+    # ---------- 插件配置（声明式 schema） ----------
+
+    def has_plugin(self, name: str) -> bool:
+        return name in self._builtins or name in self._records
+
+    def config_schema(self, name: str) -> dict[str, Any]:
+        """插件的配置 schema（字段列表 + 当前值）；未声明配置的插件返回空 dict。"""
+        fields = self._config_fields.get(name) or []
+        if not fields:
+            return {}
+        current = (self._host.plugin_configs or {}).get(name) or {}
+        return {
+            "fields": [field.to_dict() for field in fields],
+            "values": dict(current),
+        }
+
+    def plugin_config(self, name: str) -> dict[str, Any]:
+        """插件当前配置（默认值已补齐）。"""
+        return dict((self._host.plugin_configs or {}).get(name) or {})
+
+    def set_plugin_config(self, name: str, values: dict[str, Any]) -> dict[str, Any]:
+        """校验并保存插件配置；返回保存后的完整值。未知插件 / 无 schema / 非法值抛 PluginError。"""
+        from edream.plugins.plugin_config import merge_values, save_config
+
+        record = self._builtins.get(name) or self._records.get(name)
+        if record is None:
+            raise PluginError(f"插件 {name} 不存在")
+        fields = self._config_fields.get(name) or []
+        if not fields:
+            raise PluginError(f"插件 {name} 没有声明配置项")
+        if not isinstance(values, dict):
+            raise PluginError("插件配置必须是对象")
+        try:
+            merged = merge_values(fields, values)
+        except ValueError as exc:
+            raise PluginError(str(exc)) from exc
+        # 只接受 schema 里声明过的键，并校验类型
+        cleaned: dict[str, Any] = {}
+        by_key = {field.key: field for field in fields}
+        for key, raw in values.items():
+            field = by_key.get(key)
+            if field is None:
+                continue
+            try:
+                from edream.plugins.plugin_config import coerce_value
+
+                cleaned[key] = coerce_value(field, raw)
+            except ValueError as exc:
+                raise PluginError(str(exc)) from exc
+        result = {**merged, **cleaned}
+        save_config(self._dir, name, result)
+        if self._host.plugin_configs is None:
+            self._host.plugin_configs = {}
+        self._host.plugin_configs[name] = result
+        return result
+
+    def _load_config(self, name: str) -> None:
+        """加载插件配置：按 schema 合并默认值，写进 host.plugin_configs。"""
+        from edream.plugins.plugin_config import load_config, merge_values
+
+        fields = self._config_fields.get(name) or []
+        if not fields:
+            return
+        stored = load_config(self._dir, name)
+        values = merge_values(fields, stored)
+        if self._host.plugin_configs is None:
+            self._host.plugin_configs = {}
+        self._host.plugin_configs[name] = values
+
+    def _discover_config_schema(self, record: PluginRecord) -> None:
+        """读取插件声明的配置 schema（原生清单 / AstrBot _conf_schema.json）。"""
+        from edream.plugins.plugin_config import (
+            normalize_astrbot_schema,
+            normalize_native_schema,
+        )
+
+        name = record.manifest.name
+        source = record.manifest.source
+        fields: list[Any] = []
+        try:
+            if record.manifest.kind == "astrbot" and source is not None and Path(source).is_dir():
+                schema_path = Path(source) / "_conf_schema.json"
+                if schema_path.is_file():
+                    import json as _json
+
+                    fields = normalize_astrbot_schema(
+                        _json.loads(schema_path.read_text(encoding="utf-8"))
+                    )
+            elif source is not None and Path(source).is_dir():
+                toml_path = Path(source) / "plugin.toml"
+                if toml_path.is_file():
+                    import tomllib
+
+                    with open(toml_path, "rb") as fh:
+                        fields = normalize_native_schema(tomllib.load(fh).get("config"))
+            elif source is not None and Path(source).suffix == ".py":
+                from edream.plugins.manifest import _meta_from_py
+
+                fields = normalize_native_schema(_meta_from_py(Path(source)).get("config"))
+        except Exception:  # noqa: BLE001 — 配置 schema 解析失败不影响插件加载
+            logger.warning("插件 %s 的配置 schema 解析失败，已忽略", name)
+            fields = []
+        if fields:
+            self._config_fields[name] = fields
+            self._load_config(name)
 
     async def run_llm_request_hooks(self, request: Any) -> None:
         """调用 LLM 前让插件改写请求（``llm_request`` 钩子；AstrBot 同名钩子经转译层接入）。"""

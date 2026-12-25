@@ -4,9 +4,23 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段六（模型与多模态）已完成，待推送**：分支 `feat/phase-6-model-multimodal`；阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
+**0.6.0 适配路线图 · 阶段七（插件与消息）已完成，待推送**：分支 `feat/phase-7-plugins-messages`；阶段六（PR #7 aa3893c）、阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
 
-## 已完成补充（0.6.0 路线图 · 阶段六：模型与多模态，2026-12-25）
+## 已完成补充（0.6.0 路线图 · 阶段七：插件与消息，2026-12-25）
+
+- 分支 `feat/phase-7-plugins-messages`（基于 develop aa3893c）
+- **声明式插件配置**（新模块 `edream/plugins/plugin_config.py`）：`ConfigField(key, label, type, default, options, hint)`；`normalize_native_schema` 读取 `plugin.toml` 的 `[[config]]` 或单文件插件 `PLUGIN_META["config"]`；`normalize_astrbot_schema` 读取 AstrBot 的 `_conf_schema.json`；`coerce_value` / `default_values` / `merge_values` 做类型归一与默认值合并（bool 只接受 bool 或 true/1/on/yes 字符串）；`load_config` / `save_config` 存到 `<plugins_dir>/.data/<插件名>/config.json`（临时文件 + `os.replace` 原子写）
+- **插件管理器接入**：`PluginManager` 新增 `_config_fields` 表，`_load_record` 开头调用 `_discover_config_schema`（原生 / AstrBot / 单文件三类，异常记 warning 置空）；新增 `has_plugin` / `config_schema(name)` / `plugin_config(name)` / `set_plugin_config(name, values)`（校验 schema、未知键忽略、非法值抛 `PluginError`、落盘并写进 `host.plugin_configs`）；`describe()` 与 `load_errors` 条目带 `config`；`PluginHost.plugin_configs`（归一化已加载配置）与 `PluginContext.plugin_config` / `config_schema()`；AstrBot `star_cls(context, plugin_config)` 传配置、`Context.get_config()` 优先返回该插件配置
+- **插件配置接口**（`edream/webui_api.py`）：`GET /api/plugins/{name}/config`（返回 `{fields, values}`，不存在或名字非法 404）、`PUT /api/plugins/{name}/config`（body `{"values": {...}}`，保存后自动 `manager.reload(name)`，失败只记日志）；插件页卡片在 `p.config.fields` 非空时加「配置（N 项）」按钮，弹窗按 `bool / select / text / int / float / strlist / str` 生成控件，保存后刷新列表
+- **群聊主动回复独立开关**：`ProactiveConfig.group_reply_enabled=False`（默认关闭，validate 用 `_require_bool`）；`ProactiveScheduler._snapshot` 群 interval 关闭时归 0、`_check_once` 跳过群记录；`config_schema.json` 登记 `proactive.group_reply_enabled`
+- **OneBot 自动同意好友**：`QQOneBotConfig.auto_accept_friend=False`；`ONEBOT_SPEC.fields` 增加「自动同意好友」bool 字段；`OneBotAdapter._dispatch_frame` 处理 `post_type=request` + `request_type=friend`，开启且有 `flag` 时发 `set_friend_add_request`（`approve: true`）；`stop()` 取消未完成的同意任务
+- **表情包系统**（新模块 `edream/stickers.py`）：`StickersConfig(enabled=False, dir="~/.edream/stickers", auto_probability=0.0, max_size_kb=1024)` + `validate()`；`StickerStore`（`directory` / `list` / `find` / `match_text` / `pick_by_keywords` / `random_pick`）、`strip_marks`（去 `[表情:…]` / `[sticker:…]` 标记）、`choose_sticker(store, reply, rng)`、`mime_of`；文件名按 `[_\-,\s，]+` 切词作触发词。`AgentCore._dispatch_segments` 先发文字（`_prepare_stickers` 剥标记后过滤空段），`delivered` 时再 `_send_sticker`；`_sticker_store()` 按配置缓存；`BaseAdapter.send_sticker` 默认返回 False，`OneBotAdapter.send_sticker` 读文件（≤4MB）发图片段（`build_image_segment` / `build_send_image_msg`）
+- **表情包接口与页面**：`GET /api/stickers`（`{enabled, dir, items}`）、`POST /api/stickers`（`filename` + `content_b64`，后缀限 png/jpg/jpeg/gif/webp、大小 ≤ `max_size_kb`）、`DELETE /api/stickers`（body `{"file": ...}`，不存在 404）；WebUI「设置 → 表情包」页签（上传 / 删除 / 卡片显示名称、文件、大小、关键词）；`config_schema.json` 新增「表情包」分组与 4 个字段；`.sticker-grid / .sticker-card` 等样式
+- **测试**：新增 `tests/test_phase7_plugins_messages.py`（14 项：schema 归一化、`coerce_value` / `merge_values`、管理器配置发现与持久化、配置接口、AstrBot `_conf_schema.json` + `star_cls` 配置注入、群主动回复开关、OneBot 自动同意好友、表情包 store 匹配与剥标记、表情发送顺序 / 关闭时只剥标记、平台不支持仍发文字、OneBot 图片 payload + `/api/stickers` 上传删除流程、`StickersConfig` 校验）；`tests/test_config_hot_reload.py` 键集加 `stickers`；`tests/test_proactive.py` 群间隔测试显式开启 `group_reply_enabled`；全量 **1103 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：表情包页上传 → 卡片显示关键词 → 删除；配置页主动回复有「启用群聊主动回复」开关且为开、表情包分组三个字段可见；插件页 greeter 卡片「配置（3 项）」弹窗改值保存后 `.data/greeter/config.json` 落盘；平台接入添加 OneBot 表单出现「自动同意好友」开关；控制台与网络零错误（脚本 `/workspace/.scratch/phase7_verify.py`，截图 `/workspace/.scratch/phase7-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`；阶段八（WebUI 与 PySide6 启动器切换 Microsoft Fluent，网站保留 BA）→ 统一发版 core `v0.6.0` + launcher `1.1.0.0`
+
+## 上一阶段（阶段六，已合并 develop aa3893c）
 
 - 分支 `feat/phase-6-model-multimodal`（基于 develop 033e33b）
 - **思考强度**：`[llm] thinking_effort`（`default` / `off` / `low` / `medium` / `high` / `xhigh` / `custom`）+ `thinking_effort_custom`；`ProviderConfig.thinking_effort` 服务级覆盖（留空跟随全局）；新模块 `edream/llm/thinking.py`（`thinking_payload`：DeepSeek 发 `thinking.type` + `reasoning_effort`，其它服务只发 `reasoning_effort`）；`OpenAICompatProvider` 发送并在 400 点名 `reasoning_effort` / `thinking` 时降级并记住；`/api/providers` 增删改查与卡片展示都带思考强度

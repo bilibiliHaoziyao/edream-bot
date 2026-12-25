@@ -21,7 +21,8 @@
     { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" },
     { "key": "search", "label": "联网搜索", "desc": "内置 web_search / web_fetch 的搜索后端与抓取参数" },
     { "key": "ops", "label": "核心运维", "desc": "定时重启服务（固定间隔或每天固定时刻）" },
-    { "key": "tts", "label": "语音播报", "desc": "把回复合成语音发出去（TTS）" }
+    { "key": "tts", "label": "语音播报", "desc": "把回复合成语音发出去（TTS）" },
+    { "key": "stickers", "label": "表情包", "desc": "本地表情包库 + 回复附带" }
   ],
   "groups": {
     "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
@@ -236,6 +237,7 @@
     },
     "proactive.min_gap_seconds": { "label": "最小投递间隔", "type": "float", "min": 0, "hint": "单位：秒，两次主动消息的最小间隔" },
     "proactive.compose_timeout_seconds": { "label": "主动内容生成超时", "type": "float", "min": 0, "max": 30, "hint": "单位：秒" },
+    "proactive.group_reply_enabled": { "label": "启用群聊主动回复", "type": "bool", "hint": "默认关闭；打开后忆梦才会在群里主动搭话（群间隔倍率、群免打扰、群未回应退避照常生效）" },
     "proactive.allow_official_group_push": { "label": "允许官方群推送", "type": "bool" },
     "proactive.tiers.stranger": { "label": "陌生档间隔", "type": "int", "min": 0, "hint": "必须为 0，陌生档不主动" },
     "proactive.tiers.familiar": { "label": "熟悉档间隔", "type": "int", "min": 0 },
@@ -455,7 +457,12 @@
     },
     "tts.style_prompt": { "label": "朗读风格提示", "type": "text", "hint": "仅 MiMo chat 模式使用：例如「语气轻快自然，语速稍快」；留空不发送" },
     "tts.max_chars": { "label": "单次朗读字数上限", "type": "int", "min": 1, "hint": "超出部分截断，避免合成超长音频" },
-    "tts.timeout": { "label": "语音合成超时", "type": "float", "min": 1, "hint": "单位：秒，超时或失败时降级为发文本" }
+    "tts.timeout": { "label": "语音合成超时", "type": "float", "min": 1, "hint": "单位：秒，超时或失败时降级为发文本" },
+
+    "stickers.enabled": { "label": "启用表情包", "type": "bool", "hint": "开启后回复可附带一张表情图片（在「设置 → 表情包」上传管理）" },
+    "stickers.dir": { "label": "表情包目录", "type": "str", "hint": "存放表情图片的目录，支持 ~；文件名即表情名，下划线 / 连字符分隔词作触发词" },
+    "stickers.auto_probability": { "label": "随机附带概率", "type": "float", "min": 0, "max": 1, "hint": "0 ~ 1；未点名表情时按此概率随机附一张，0 表示只按点名附带" },
+    "stickers.max_size_kb": { "label": "单张表情大小上限", "type": "int", "min": 16, "hint": "单位：KB，超出上限的图片会被跳过" }
   },
   "key_labels": {
     "isolated": "本群独立会话",

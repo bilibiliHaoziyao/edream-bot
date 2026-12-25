@@ -91,6 +91,12 @@ model = "mimo-v2.5-tts"
 voice = "mimo_default"            # 音色：mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦 …
 format = "wav"                    # wav / mp3 / opus
 
+[stickers]                        # 本地表情包库 + 回复附带（默认关闭）
+enabled = false                   # 开启后回复可附带一张表情图片
+dir = "~/.edream/stickers"        # 表情目录：文件名即表情名，下划线 / 连字符分隔词作触发词
+auto_probability = 0.0            # 未点名表情时随机附带一张的概率（0 ~ 1）
+max_size_kb = 1024                # 单张表情大小上限（KB）
+
 [search]                          # 联网搜索（内置 web_search / web_fetch）
 backend = "off"                   # off / bocha / tavily / deepseek / custom
 api_key = ""                      # 搜索服务密钥（deepseek 后端可复用当前模型服务密钥）
@@ -155,7 +161,7 @@ tool_timeout = 60.0
 - **情绪引擎**：关键词规则打分（开心/难过/愤怒/焦虑/求助/中性），命中强度超阈值可选 LLM 兜底精判，情绪标签自动注入回复指引（如"先关怀再解决问题"）。
 - **关系系统**：好感 / 信任双维度各 0-100 分（LLM 评估 + 规则兜底），30/60/85 分四档（陌生/熟悉/亲近/挚友）——分数越高，忆梦越愿意聊起别人的事（隐私脱敏后），分数越低越守口如瓶。
 - **隐私脱敏**：提及他人经历前先 LLM 改写去标识，再硬规则二次扫描（昵称/QQ号/群号/时间地点），疑似残留整条丢弃——宁可少说，不可泄露。
-- **主动回复**：用户静默后按关系档位主动搭话（<40 分不主动 / 8h / 3h / 1h），免打扰时段 + 无回应退避 + 群聊更保守三道闸门，与视频投喂统一节流。
+- **主动回复**：用户静默后按关系档位主动搭话（<40 分不主动 / 8h / 3h / 1h），免打扰时段 + 无回应退避 + 群聊更保守三道闸门，与视频投喂统一节流。**群聊主动回复默认关闭**，需要在「配置 → 主动回复」里单独打开 `proactive.group_reply_enabled`（开启后群间隔倍率、群免打扰、群未回应退避照常生效）。
 - **平台接入**：每种平台是一个「类型」（配置字段表 + 工厂），用户添加任意多个「实例」；添加 / 修改 / 停用 / 删除都即时生效。内置 QQ 官方 Bot、OneBot v11、微信个人号（官方 ClawBot）、企业微信智能机器人、抖音私信、哔哩哔哩私信；插件可以用 `ctx.register_adapter` 注册自己的平台。
 - **视频投喂**：B站公开 API + WBI 签名，按用户兴趣画像打分，(bvid, user) 去重，频率控制。
 - **配置热更新**：WebUI 改配置实时生效（人格 / 记忆 / 情绪 / 关系 / 主动参数），涉及连接与端点的字段明确提示"重启后生效"。
@@ -189,6 +195,15 @@ tool_timeout = 60.0
 - **更新**：在 `plugin.toml` 写 `update_url`（发布清单 JSON 或插件包直链），或从 URL 安装；`edream plugin check-update` 只读清单比版本，`update` 先备份旧版再装新版，`rollback` 一键回退
 - **安全**：插件与主服务同进程运行，权限声明是告知而非沙箱——只装你信任的插件
 
+### 插件配置（声明式表单）
+
+插件可以声明自己有哪些配置项，WebUI 插件页会据此给卡片加一个「配置（N 项）」按钮，点开是声明式表单，保存后落盘到 `<插件目录>/.data/<插件名>/config.json` 并自动重载插件。
+
+- **原生插件**：在 `plugin.toml` 里写 `[[config]]`（`key` / `label` / `type` / `default` / `options` / `hint`），或单文件插件的 `PLUGIN_META["config"]`；支持 `str` / `text` / `int` / `float` / `bool` / `select` / `strlist`。
+- **AstrBot 插件**：自动读取插件目录里的 `_conf_schema.json`（`string` / `text` / `int` / `float` / `bool` / `list`），转成同一套字段；加载 Star 时把配置作为第二个参数传入 `__init__(context, plugin_config)`，`context.get_config()` 也优先返回本插件的配置。
+- **插件内读取**：`ctx.plugin_config` 返回当前插件配置的副本，`ctx.config_schema()` 返回字段表；`GET /api/plugins/{name}/config` 与 `PUT /api/plugins/{name}/config`（body `{"values": {...}}`）是面板用的接口，非法值会返回 400。
+- 未声明配置的插件卡片不显示「配置」按钮。
+
 ## 平台接入
 
 平台接入是**添加式**的：面板「设置 → 平台接入」右上角点「添加平台」→ 在弹窗里选一种平台类型 → 填好配置（必填项没填完时保存按钮不可用）→ 保存即立即启动；改参数、停用、删除、重启都即时生效，不用重启服务。同一种平台可以添加多个实例（实例 id 是消息的路由键）。
@@ -206,6 +221,7 @@ tool_timeout = 60.0
 - **密钥只回掩码**：平台配置里的密钥（Secret / Token / Cookie）在接口与页面上只回 `********`，原样提交即保留，清空即清除。
 - **启动失败只影响那一个实例**：错误显示在实例卡片上（缺必填、端口占用、Cookie 失效……），其它平台照常运行；同一份配置不会反复重试，改配置或点「重启」才再来。
 - **旧配置自动迁移**：旧的 `[adapters.qq_official]` / `[adapters.qq_onebot]` 段会迁移成同 id 的实例，出站路由不变。
+- **OneBot 自动同意好友**：`qq_onebot` 实例的「自动同意好友」开关（`auto_accept_friend`，默认关闭）打开后，协议端上报好友请求（`post_type = request` + `request_type = friend`）时会自动发 `set_friend_add_request` 同意。默认关闭，请自行评估风险。
 
 ## 模型服务
 
@@ -238,6 +254,14 @@ LLM 接入同样是**添加式**的：面板「设置 → 模型服务」右上�
 ### /model 指令
 
 管理员可用 `/model` 查看全部模型服务与当前服务，`/model <服务id>` 切换服务，`/model <服务id> <模型名>` 同时切换模型；改动写入配置并即时生效。
+
+### 表情包
+
+`[stickers]` 控制本地表情包库：`enabled`（默认关闭）、`dir`（默认 `~/.edream/stickers`，支持 `~`）、`auto_probability`（0~1，未点名时随机附带一张的概率）、`max_size_kb`（单张大小上限）。
+
+- **文件名即表情名**：按 `_` / `-` / 空格 / 逗号切分出的词作为触发词（如 `开心_偷笑.png` → 开心、偷笑）。模型回复里写 `[表情:名字]`（也认 `[sticker:名字]`）可点名附带，标记会从文字里剥掉。
+- **附带顺序**：先发文字（分段照常），再发一张表情图片；平台不支持发图时只发文字。
+- **管理**：WebUI「设置 → 表情包」页上传 / 删除（`GET/POST/DELETE /api/stickers`），列出名称、文件名、大小与关键词；启用开关与随机概率在「配置项 → 表情包」里改。OneBot 平台以图片消息段发送（≤4MB）。
 
 ## 唤醒词、指令与管理员
 
@@ -297,7 +321,7 @@ LLM 接入同样是**添加式**的：面板「设置 → 模型服务」右上�
 - **能跑的**：`@filter.command`（含别名与按类型注解解析参数）、`@filter.llm_tool`（schema 取自函数注释的 `Args:` 段）、`@filter.event_message_type` / `regex` / `permission_type` / `platform_adapter_type`、`@filter.on_llm_request`、`@filter.on_decorating_result`、`@filter.on_astrbot_loaded`、`terminate()`，以及 `event.plain_result` / `chain_result` / `set_result` / `send` / `request_llm` 与 `context` 的常用方法。
 - **管理员**：`[admin] users` 与 `[plugins.astrbot] admins` 里的用户 id 都算管理员（控制台始终算管理员），标了「仅管理员」的指令只对他们生效。
 - **没转译的**：`command_group` / `custom_filter` / `after_message_sent` / 各类 `on_agent_*` 等不执行也不报错，会列在插件卡片的「未转译的处理器」里；`get_db()` / `register_web_api()` / 自定义 Provider / 文转图 / 流式发送调用时抛 `NotImplementedError`。
-- **限制**：富媒体组件（图片 / 语音 / 视频 / @）转成占位符；插件自带的 `_conf_schema.json` 配置项未接入；AstrBot 插件不支持在线更新。
+- **限制**：富媒体组件（图片 / 语音 / 视频 / @）转成占位符；插件自带的 `_conf_schema.json` 配置项已接入面板「配置」弹窗（见上文「插件配置」）；AstrBot 插件不支持在线更新。
 - 完整对照表见 [docs/PLUGIN-SPEC.md](docs/PLUGIN-SPEC.md) 第 8 节。
 
 ## Agent 文档助手（默认关闭）
@@ -325,8 +349,9 @@ LLM 接入同样是**添加式**的：面板「设置 → 模型服务」右上�
 
 | 位置 | 说明 |
 |---|---|
-| WebUI「设置 → 配置项」 | 左侧 18 个中文分组侧栏 + 搜索框（按中文名 / 说明 / 字段名过滤）；每个字段有中文标签与说明，字段名默认隐藏、可开「显示字段名」；开关 / 数字 / 下拉 / 长文本按类型渲染；`mcp.servers` 与 `feed.keywords` 是可增删的列表编辑器，逐群配置保留三态；需重启的字段带「需重启」标记，保存后明确区分即时生效与需重启。平台实例与模型服务由各自的页面管理，这里不重复展示 |
+| WebUI「设置 → 配置项」 | 左侧 21 个中文分组侧栏 + 搜索框（按中文名 / 说明 / 字段名过滤）；每个字段有中文标签与说明，字段名默认隐藏、可开「显示字段名」；开关 / 数字 / 下拉 / 长文本按类型渲染；`mcp.servers` 与 `feed.keywords` 是可增删的列表编辑器，逐群配置保留三态；需重启的字段带「需重启」标记，保存后明确区分即时生效与需重启。平台实例与模型服务由各自的页面管理，这里不重复展示 |
 | WebUI「设置 → 长期记忆」 | 记忆列表（按时间倒序、分页、可按 user_id 过滤）、关键词 / 向量搜索、新增 / 编辑（重新嵌入）/ 删除、一键「立即反思」，下方列出反思要点（可逐条删除） |
+| WebUI「设置 → 表情包」 | 本地表情包库：上传 / 删除表情图片，列出名称、文件名、大小与触发关键词（见上文「表情包」） |
 | 启动器「配置」页 | 语言模型 / 人格 / 长期记忆 / 情绪 / 文档助手 / MCP 客户端 / 管理面板共 33 项 + MCP 服务器列表，每项带中文说明；保存前做配置校验，不合法不写盘。平台接入是添加式实例，在管理面板里添加；模型服务表单改的是「当前服务」 |
 
 WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置字段时补一条中文说明即可，漏登记会被测试拦下。

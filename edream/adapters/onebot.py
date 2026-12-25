@@ -12,6 +12,7 @@ import logging
 import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from pathlib import Path
 from typing import Any
 
 import websockets
@@ -27,6 +28,7 @@ from edream.adapters.base import (
 )
 from edream.config import QQOneBotConfig
 from edream.core.agent import AgentCore
+from edream.core.events import MessageEvent
 
 logger = logging.getLogger("edream.adapters.onebot")
 
@@ -228,6 +230,30 @@ def build_voice_segment(audio: bytes) -> list[dict]:
     return [{"type": "record", "data": {"file": f"base64://{encoded}"}}]
 
 
+def build_image_segment(image: bytes) -> list[dict]:
+    """图片消息段：image 段用 base64:// 携带图片（表情包发送用）。"""
+    import base64
+
+    encoded = base64.b64encode(image).decode("ascii")
+    return [{"type": "image", "data": {"file": f"base64://{encoded}"}}]
+
+
+def build_send_image_msg(target_chat_type: str, chat_id: str, image: bytes, echo: str) -> dict:
+    """构造图片出站帧：私聊 send_private_msg / 群聊 send_group_msg。"""
+    segment = build_image_segment(image)
+    if target_chat_type == "group":
+        return {
+            "action": "send_group_msg",
+            "params": {"group_id": int(chat_id), "message": segment},
+            "echo": echo,
+        }
+    return {
+        "action": "send_private_msg",
+        "params": {"user_id": int(chat_id), "message": segment},
+        "echo": echo,
+    }
+
+
 def build_send_voice_msg(target_chat_type: str, chat_id: str, audio: bytes, echo: str) -> dict:
     """构造语音出站帧：私聊 send_private_msg / 群聊 send_group_msg。"""
     segment = build_voice_segment(audio)
@@ -264,6 +290,7 @@ class OneBotAdapter(QQAdapter):
         self._session_task: asyncio.Task[None] | None = None
         self._pending: dict[str, asyncio.Future] = {}
         self._echo_counter = itertools.count(1)
+        self._approve_tasks: set[asyncio.Task] = set()
 
     @property
     def detail(self) -> str:
@@ -309,6 +336,9 @@ class OneBotAdapter(QQAdapter):
             if not future.done():
                 future.set_exception(RuntimeError("OneBot 连接已关闭"))
         self._pending.clear()
+        for task in list(self._approve_tasks):
+            task.cancel()
+        self._approve_tasks.clear()
         logger.info("OneBot 接入已停止")
 
     async def _run_forever(self) -> None:
@@ -357,6 +387,9 @@ class OneBotAdapter(QQAdapter):
         if data.get("post_type") == "meta_event":
             # 心跳 / 生命周期事件：保持连接即可，无需处理
             return
+        if data.get("post_type") == "request":
+            self._handle_request(data)
+            return
         try:
             parsed = parse_onebot_event(data)
         except Exception:  # noqa: BLE001 — 单帧解析失败不能掀掉整条连接
@@ -364,6 +397,39 @@ class OneBotAdapter(QQAdapter):
             return
         if parsed is not None:
             self.ingest(parsed)
+
+    def _handle_request(self, data: dict) -> None:
+        """处理上报请求：好友请求按配置自动同意；群请求与其它类型忽略。"""
+        if data.get("request_type") != "friend":
+            return
+        if not self._config.auto_accept_friend:
+            logger.info("收到好友请求（未开启自动同意，已忽略）")
+            return
+        flag = str(data.get("flag") or "")
+        if not flag:
+            return
+        self._spawn_approve(flag)
+
+    def _spawn_approve(self, flag: str) -> None:
+        """发 set_friend_add_request 同意好友；后台任务异常只记类型。"""
+        async def approve() -> None:
+            try:
+                await self._send_frame(
+                    self._ws,
+                    {"action": "set_friend_add_request", "params": {"flag": flag, "approve": True}},
+                    f"edream-{next(self._echo_counter)}",
+                    "OneBot 同意好友失败",
+                )
+                logger.info("已自动同意一位好友请求")
+            except Exception as exc:  # noqa: BLE001 — 自动同意失败只记类型
+                logger.warning("自动同意好友失败: %s", type(exc).__name__)
+
+        try:
+            task = asyncio.get_running_loop().create_task(approve())
+            self._approve_tasks.add(task)
+            task.add_done_callback(self._approve_tasks.discard)
+        except RuntimeError:
+            logger.warning("没有运行中的事件循环，无法自动同意好友")
 
     # ---------- 出站 ----------
 
@@ -390,6 +456,28 @@ class OneBotAdapter(QQAdapter):
             await self._send_frame(ws, payload, echo, "OneBot 语音发送失败")
         except Exception as exc:  # noqa: BLE001 — 语音失败只记一行，上层已有文本兜底
             logger.warning("OneBot 语音发送失败: %s", type(exc).__name__)
+            return False
+        return True
+
+    async def send_sticker(self, event: MessageEvent, image_path: str) -> bool:
+        """表情包：把本地图片以 base64 image 段发给协议端；读不到或未连接返回 False。"""
+        ws = self._ws
+        if ws is None or not image_path:
+            return False
+        try:
+            image = Path(image_path).expanduser().read_bytes()
+        except OSError:
+            logger.warning("表情图片读取失败: %s", Path(image_path).name)
+            return False
+        if not image or len(image) > 4 * 1024 * 1024:
+            return False
+        target = self._reply_target_for(event)
+        echo = f"edream-{next(self._echo_counter)}"
+        payload = build_send_image_msg(target.chat_type, target.chat_id, image, echo)
+        try:
+            await self._send_frame(ws, payload, echo, "OneBot 表情发送失败")
+        except Exception as exc:  # noqa: BLE001 — 表情失败只记一行，文字已经送达
+            logger.warning("OneBot 表情发送失败: %s", type(exc).__name__)
             return False
         return True
 
@@ -425,6 +513,7 @@ ONEBOT_SPEC = AdapterTypeSpec(
         FieldSpec("ws_url", "反向 WS 地址", required=True, default="ws://127.0.0.1:3001", hint="协议端里填同一个地址，格式 ws://主机:端口"),
         FieldSpec("access_token", "Access Token", type="secret", hint="协议端配了鉴权才需要填"),
         FieldSpec("reconnect_interval", "重连间隔", type="float", default=5.0, hint="单位：秒；断线后逐次退避到这个值的两倍直到 60 秒"),
+        FieldSpec("auto_accept_friend", "自动同意好友", type="bool", default=False, hint="收到好友请求时自动同意；默认关闭，请自行评估风险"),
     ),
     factory=_build_onebot,
 )

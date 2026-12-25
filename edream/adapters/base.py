@@ -287,6 +287,10 @@ class BaseAdapter(ABC):
         """发送语音消息；平台不支持时返回 False（调用方降级为文本）。"""
         return False
 
+    async def send_sticker(self, event: MessageEvent, image_path: str) -> bool:
+        """发送一张本地表情图片；平台不支持时返回 False（文字照常送达）。"""
+        return False
+
     @abstractmethod
     async def send(self, target: ReplyTarget, text: str) -> None:
         """把回复发送到指定目标（私聊用户 / 群）。"""
