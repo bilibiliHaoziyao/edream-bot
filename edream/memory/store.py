@@ -43,7 +43,20 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id);
 CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at);
+CREATE TABLE IF NOT EXISTS memory_meta (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_insights (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    text       TEXT NOT NULL UNIQUE,
+    created_at REAL NOT NULL
+);
 """
+
+_VERSION_KEY = "version"
+# 反思要点累计上限：常驻 system prompt，太多会挤占上下文
+MAX_INSIGHTS = 100
 
 _METADATA_FIELDS = ("sender_name", "chat_type", "group_id")
 
@@ -76,6 +89,7 @@ class MemoryHit:
     created_at: float = 0.0
     user_id: str = ""
     sender_name: str = ""
+    id: int = 0
 
 
 def build_memory_metadata(event: MessageEvent, memory_type: str = "user_message") -> dict:
@@ -210,21 +224,187 @@ class LongTermMemory:
             ),
         )
         self._conn.commit()
+        self._bump_version()
         return int(cursor.lastrowid or 0)
+
+    # ---------- 版本号（记忆有更新时递增，供 system prompt 重注入） ----------
+
+    def version(self) -> int:
+        """记忆库版本号：任何写入 / 编辑 / 删除 / 反思要点变化都会 +1。"""
+        row = self._conn.execute(
+            "SELECT value FROM memory_meta WHERE key = ?", (_VERSION_KEY,)
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def _bump_version(self) -> int:
+        next_version = self.version() + 1
+        self._conn.execute(
+            "INSERT INTO memory_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (_VERSION_KEY, str(next_version)),
+        )
+        self._conn.commit()
+        return next_version
+
+    # ---------- 管理侧增删改查（WebUI 用） ----------
+
+    def get(self, memory_id: int) -> MemoryHit | None:
+        row = self._conn.execute(
+            "SELECT id, text, metadata, created_at, user_id FROM memories WHERE id = ?",
+            (int(memory_id),),
+        ).fetchone()
+        return self._admin_hit(row) if row else None
+
+    @staticmethod
+    def _admin_hit(row: tuple) -> MemoryHit:
+        row_id, text, metadata_json, created_at, user_id = row
+        metadata = _read_metadata(metadata_json)
+        return MemoryHit(
+            text=text,
+            score=0.0,
+            metadata=metadata,
+            created_at=float(created_at),
+            user_id=str(user_id),
+            sender_name=str(metadata.get("sender_name", "")),
+            id=int(row_id),
+        )
+
+    def list(
+        self, limit: int = 50, offset: int = 0, user_id: str | None = None
+    ) -> list[MemoryHit]:
+        """按时间倒序列出记忆（管理页用，带 id）。"""
+        if limit <= 0:
+            return []
+        base = "SELECT id, text, metadata, created_at, user_id FROM memories"
+        if user_id:
+            rows = self._conn.execute(
+                base + " WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (user_id, limit, max(0, offset)),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                base + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (limit, max(0, offset)),
+            ).fetchall()
+        return [self._admin_hit(row) for row in rows]
+
+    async def update(self, memory_id: int, text: str) -> MemoryHit | None:
+        """编辑记忆正文并重新嵌入；返回更新后的记忆，不存在时返回 None。"""
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            raise ValueError("记忆文本不能为空")
+        if self._dim_mismatch:
+            raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
+        if len(cleaned) > MAX_MEMORY_TEXT_CHARS:
+            cleaned = cleaned[:MAX_MEMORY_TEXT_CHARS] + "…（内容过长，已截断）"
+        existing = self.get(memory_id)
+        if existing is None:
+            return None
+        vector = np.asarray(await self._embedder.embed(cleaned), dtype=np.float32)
+        stored = self._latest_dim()
+        if stored and stored != int(vector.shape[0]):
+            self._mark_dim_mismatch(stored, int(vector.shape[0]))
+            raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
+        self._conn.execute(
+            "UPDATE memories SET text = ?, vector = ? WHERE id = ?",
+            (cleaned, vector.tobytes(), int(memory_id)),
+        )
+        self._conn.commit()
+        self._bump_version()
+        return self.get(memory_id)
+
+    def delete(self, memory_id: int) -> bool:
+        """删除一条记忆；返回是否真的删掉了。"""
+        cursor = self._conn.execute("DELETE FROM memories WHERE id = ?", (int(memory_id),))
+        self._conn.commit()
+        if cursor.rowcount:
+            self._bump_version()
+            return True
+        return False
+
+    async def search_admin(self, query: str, top_k: int = 20) -> list[MemoryHit]:
+        """管理页搜索：全库按向量相似度召回（不受用户 / 群隔离限制）。"""
+        if not query.strip() or top_k <= 0 or self._dim_mismatch:
+            return []
+        query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
+        rows = self._conn.execute(
+            "SELECT id, text, metadata, vector, created_at, user_id FROM memories "
+            "ORDER BY created_at DESC LIMIT ?",
+            (MAX_GLOBAL_SCAN_ROWS,),
+        ).fetchall()
+        return self._hits_from_rows(list(rows), query_vec)[:top_k]
+
+    # ---------- 反思要点（常驻 system prompt） ----------
+
+    def add_insight(self, text: str) -> bool:
+        """写入一条反思要点；已存在或空白时返回 False（不重复、不触发版本变化）。"""
+        cleaned = " ".join(str(text or "").split())
+        if not cleaned:
+            return False
+        if len(cleaned) > MAX_MEMORY_TEXT_CHARS:
+            cleaned = cleaned[:MAX_MEMORY_TEXT_CHARS]
+        cursor = self._conn.execute(
+            "INSERT OR IGNORE INTO memory_insights (text, created_at) VALUES (?, ?)",
+            (cleaned, time.time()),
+        )
+        if not cursor.rowcount:
+            return False
+        # 只保留最新的 MAX_INSIGHTS 条
+        self._conn.execute(
+            "DELETE FROM memory_insights WHERE id NOT IN "
+            "(SELECT id FROM memory_insights ORDER BY id DESC LIMIT ?)",
+            (MAX_INSIGHTS,),
+        )
+        self._conn.commit()
+        self._bump_version()
+        return True
+
+    def list_insights(self, limit: int | None = None) -> list[str]:
+        """按写入顺序返回全部反思要点（最多 MAX_INSIGHTS 条）。"""
+        rows = self._conn.execute(
+            "SELECT text FROM memory_insights ORDER BY id ASC"
+        ).fetchall()
+        texts = [str(row[0]) for row in rows]
+        if limit is not None and limit > 0:
+            return texts[-limit:]
+        return texts
+
+    def delete_insight(self, text: str) -> bool:
+        """按正文删除一条反思要点。"""
+        cursor = self._conn.execute(
+            "DELETE FROM memory_insights WHERE text = ?", (text,)
+        )
+        self._conn.commit()
+        if cursor.rowcount:
+            self._bump_version()
+            return True
+        return False
 
     def _hits_from_rows(
         self,
-        rows: list[tuple[str, str, bytes, float, str]],
+        rows: list[tuple],
         query_vec: np.ndarray,
     ) -> list[MemoryHit]:
-        """一次矩阵乘算出全部相似度，禁止逐条 embed 或逐条点积。"""
+        """一次矩阵乘算出全部相似度，禁止逐条 embed 或逐条点积。
+
+        行格式：``(id, text, metadata, vector, created_at, user_id)``；
+        旧式 5 元组 ``(text, metadata, vector, created_at, user_id)`` 也兼容（id 记 0）。
+        """
         if not rows:
             return []
-        for index, row in enumerate(rows):
-            blob = row[2]
+        normalized: list[tuple[int, str, str, bytes, float, str]] = []
+        for row in rows:
+            if len(row) == 6:
+                normalized.append(tuple(row))  # type: ignore[arg-type]
+            elif len(row) == 5:
+                normalized.append((0, *row))  # type: ignore[arg-type]
+            else:
+                raise ValueError("记忆行格式不正确（需要 5 或 6 列）")
+        for index, row in enumerate(normalized):
+            blob = row[3]
             if not isinstance(blob, (bytes, bytearray)) or len(blob) % 4 != 0:
                 raise ValueError(f"第 {index} 条记忆的向量数据损坏（长度不是 float32 的整数倍）")
-        vectors = [np.frombuffer(blob, dtype=np.float32) for _, _, blob, _, _ in rows]
+        vectors = [np.frombuffer(row[3], dtype=np.float32) for row in normalized]
         dim = len(vectors[0])
         if dim == 0 or any(len(vec) != dim for vec in vectors):
             self._dim_mismatch = True
@@ -236,16 +416,16 @@ class LongTermMemory:
                 "换过嵌入器的话需要重建向量库"
             )
         # 一次性拼成连续矩阵：np.stack 再 astype 会多复制一份（5 万行 × 1536 维约 300MB）
-        matrix = np.frombuffer(b"".join(blob for _, _, blob, _, _ in rows), dtype=np.float32)
-        matrix = matrix.reshape(len(rows), dim)
+        matrix = np.frombuffer(b"".join(row[3] for row in normalized), dtype=np.float32)
+        matrix = matrix.reshape(len(normalized), dim)
         norms = np.linalg.norm(matrix, axis=1)
         q_norm = float(np.linalg.norm(query_vec))
         denom = norms * q_norm
         scores = (matrix @ np.asarray(query_vec, dtype=np.float32)) / np.where(denom > 0, denom, 1.0)
         scores = np.where(denom > 0, scores, 0.0)
         hits: list[MemoryHit] = []
-        for row, score in zip(rows, scores):
-            text, metadata_json, _blob, created_at, row_user_id = row
+        for row, score in zip(normalized, scores):
+            row_id, text, metadata_json, _blob, created_at, row_user_id = row
             metadata = _read_metadata(metadata_json)
             hits.append(
                 MemoryHit(
@@ -255,6 +435,7 @@ class LongTermMemory:
                     created_at=float(created_at),
                     user_id=str(row_user_id),
                     sender_name=str(metadata.get("sender_name", "")),
+                    id=int(row_id),
                 )
             )
         hits.sort(key=lambda hit: hit.score, reverse=True)
@@ -266,7 +447,7 @@ class LongTermMemory:
             return []
         query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
         rows = self._conn.execute(
-            "SELECT text, metadata, vector, created_at, user_id FROM memories "
+            "SELECT id, text, metadata, vector, created_at, user_id FROM memories "
             "WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
             (user_id, MAX_GLOBAL_SCAN_ROWS),
         ).fetchall()
@@ -288,7 +469,7 @@ class LongTermMemory:
             raise ValueError("window_days 必须大于 0")
         started = time.perf_counter()
         total = int(self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
-        columns = "SELECT text, metadata, vector, created_at, user_id FROM memories"
+        columns = "SELECT id, text, metadata, vector, created_at, user_id FROM memories"
         if total > max_rows:
             days = window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
             threshold = time.time() - days * 86400
@@ -346,29 +527,17 @@ class LongTermMemory:
             return []
         if user_id is None:
             rows = self._conn.execute(
-                "SELECT text, metadata, created_at, user_id FROM memories ORDER BY created_at DESC LIMIT ?",
+                "SELECT id, text, metadata, created_at, user_id FROM memories "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT text, metadata, created_at, user_id FROM memories WHERE user_id = ? "
-                "ORDER BY created_at DESC LIMIT ?",
+                "SELECT id, text, metadata, created_at, user_id FROM memories WHERE user_id = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
                 (user_id, limit),
             ).fetchall()
-        hits: list[MemoryHit] = []
-        for text, metadata_json, created_at, row_user_id in rows:
-            metadata = _read_metadata(metadata_json)
-            hits.append(
-                MemoryHit(
-                    text=text,
-                    score=0.0,
-                    metadata=metadata,
-                    created_at=float(created_at),
-                    user_id=str(row_user_id),
-                    sender_name=str(metadata.get("sender_name", "")),
-                )
-            )
-        return hits
+        return [self._admin_hit(row) for row in rows]
 
     def recent_count(self, seconds: float = 86400.0, user_id: str | None = None) -> int:
         """统计最近 seconds 秒内的记忆条数（可按用户过滤）。"""

@@ -403,6 +403,7 @@ const SETTINGS_TABS = [
   { key: 'platforms', label: '平台接入', render: renderPlatforms },
   { key: 'models',    label: '模型服务', render: renderModels },
   { key: 'presets',   label: '预设',     render: renderPresets },
+  { key: 'memories',  label: '长期记忆', render: renderMemories },
   { key: 'admins',    label: '管理员',   render: renderAdmins },
   { key: 'alerts',    label: '下线提醒', render: renderAlerts },
   { key: 'config',    label: '配置项',   render: renderConfig },
@@ -2524,6 +2525,253 @@ async function renderPresets(view) {
       }
     });
   });
+}
+
+/* ---------------- 设置 · 长期记忆（阶段五） ---------------- */
+
+function memoryItemHTML(item) {
+  const chat = item.chat_type === 'group' ? `群 ${esc(item.group_id || '—')}` : '私聊';
+  const who = item.sender_name ? `${esc(item.sender_name)}（${esc(item.user_id)}）` : esc(item.user_id || '—');
+  return `<tr data-memory-id="${esc(item.id)}">
+    <td data-label="id">${esc(item.id)}</td>
+    <td class="wrap" data-label="内容">${esc(item.text)}</td>
+    <td data-label="归属">${who}</td>
+    <td data-label="会话">${chat}</td>
+    <td data-label="时间">${esc(fmtTs(item.ts))}</td>
+    <td data-label="操作">
+      <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-memory-act="edit">编辑</button>
+      <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-memory-act="delete">删除</button>
+    </td>
+  </tr>`;
+}
+
+function insightsHTML(insights) {
+  const items = Array.isArray(insights) ? insights : [];
+  if (!items.length) return emptyBox('还没有反思要点：点「立即反思」或等反思任务跑一轮');
+  return `<ul class="insight-list">${items.map((text) => `<li>
+    <span class="insight-text">${esc(text)}</span>
+    <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-insight-delete="${esc(text)}">删除</button>
+  </li>`).join('')}</ul>`;
+}
+
+async function renderMemories(view) {
+  const state = { userId: '', q: '', semantic: false, offset: 0, limit: 50 };
+
+  async function load() {
+    const params = new URLSearchParams({ limit: String(state.limit), offset: String(state.offset) });
+    if (state.userId.trim()) params.set('user_id', state.userId.trim());
+    if (state.q.trim()) { params.set('q', state.q.trim()); if (state.semantic) params.set('search', 'true'); }
+    let data;
+    try {
+      data = await getJSON(`/api/memories?${params.toString()}`);
+    } catch (e) {
+      data = { __error: e };
+    }
+    const failed = !!(data && data.__error);
+    const items = failed ? [] : (Array.isArray(data.items) ? data.items : []);
+    state.items = items;
+    const total = failed ? 0 : Number(data.total || 0);
+    const insights = failed ? [] : (Array.isArray(data.insights) ? data.insights : []);
+    const version = failed ? 0 : Number(data.version || 0);
+    const from = items.length ? state.offset + 1 : 0;
+    const to = state.offset + items.length;
+    const pager = `<div class="plugin-foot memory-pager">
+      <button type="button" class="ba-button ba-button--secondary ba-button--sm" id="memory-prev" ${state.offset <= 0 ? 'disabled' : ''}>上一页</button>
+      <span class="hint">第 ${from}–${to} 条 / 共 ${total} 条</span>
+      <button type="button" class="ba-button ba-button--secondary ba-button--sm" id="memory-next" ${to >= total ? 'disabled' : ''}>下一页</button>
+    </div>`;
+    const body = failed
+      ? `<div class="error-banner">${icon('i-alert')}<span>长期记忆加载失败：${esc(data.__error.message || data.__error)}</span></div>`
+      : items.length
+        ? `<div class="table-wrap memory-table-wrap"><table class="memory-table">
+            <thead><tr><th>id</th><th>内容</th><th>归属</th><th>会话</th><th>时间</th><th>操作</th></tr></thead>
+            <tbody>${items.map(memoryItemHTML).join('')}</tbody>
+          </table></div>${pager}`
+        : `${emptyBox(state.q.trim() ? '没有匹配的记忆' : '记忆库还是空的')}${pager}`;
+
+    view.innerHTML = `
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>长期记忆</h3>
+          <div class="head-side"><span class="badge badge-blue">记忆库版本 v${esc(version)}</span></div>
+        </header>
+        <div class="panel-body memory-toolbar">
+          <label class="memory-field"><span class="label-text">用户过滤</span>
+            <input class="ba-input" type="text" id="memory-user" placeholder="user_id，留空看全部" value="${esc(state.userId)}"></label>
+          <label class="memory-field memory-field--grow"><span class="label-text">搜索</span>
+            <input class="ba-input" type="text" id="memory-q" placeholder="关键词或语义查询" value="${esc(state.q)}"></label>
+          <label class="ba-switch"><input type="checkbox" id="memory-semantic" ${state.semantic ? 'checked' : ''}><span>向量搜索</span></label>
+          <button type="button" class="ba-button" id="memory-search-btn">${icon('i-refresh')}查询</button>
+          <button type="button" class="ba-button ba-button--secondary" id="memory-add-btn">新增记忆</button>
+          <button type="button" class="ba-button ba-button--secondary" id="memory-reflect-btn">立即反思</button>
+        </div>
+        <div class="panel-body flush" id="memory-list">${body}</div>
+      </section>
+      <section class="ba-panel panel">
+        <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>反思要点（常驻注入）</h3>
+          <div class="head-side"><span class="hint">这些要点会随记忆库版本变化重新注入 system prompt</span></div>
+        </header>
+        <div class="panel-body">${insightsHTML(insights)}</div>
+      </section>`;
+
+    bind();
+  }
+
+  function bind() {
+    const userInput = $('#memory-user', view);
+    const qInput = $('#memory-q', view);
+    const search = () => {
+      state.userId = userInput ? userInput.value : '';
+      state.q = qInput ? qInput.value : '';
+      const box = $('#memory-semantic', view);
+      state.semantic = !!(box && box.checked);
+      state.offset = 0;
+      load().catch((e) => toast(`查询失败：${e.message}`, 'error'));
+    };
+    const searchBtn = $('#memory-search-btn', view);
+    if (searchBtn) searchBtn.addEventListener('click', search);
+    [userInput, qInput].forEach((el) => {
+      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
+    });
+    const prev = $('#memory-prev', view);
+    if (prev) prev.addEventListener('click', () => { state.offset = Math.max(0, state.offset - state.limit); load().catch(showError); });
+    const next = $('#memory-next', view);
+    if (next) next.addEventListener('click', () => { state.offset += state.limit; load().catch(showError); });
+    const addBtn = $('#memory-add-btn', view);
+    if (addBtn) addBtn.addEventListener('click', () => openMemoryForm(null, load));
+    const reflectBtn = $('#memory-reflect-btn', view);
+    if (reflectBtn) {
+      reflectBtn.addEventListener('click', async () => {
+        reflectBtn.disabled = true;
+        try {
+          const resp = await sendJSON('POST', '/api/memories/reflect', {}, 180000);
+          const count = Array.isArray(resp.insights) ? resp.insights.length : 0;
+          toast(count ? `反思完成，新增 ${count} 条要点` : '反思完成，本次没有新要点');
+          await load();
+        } catch (e) {
+          toast(`反思失败：${e.message}`, 'error');
+          reflectBtn.disabled = false;
+        }
+      });
+    }
+    view.querySelectorAll('[data-memory-act]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const row = btn.closest('[data-memory-id]');
+        if (!row) return;
+        const id = Number(row.dataset.memoryId);
+        const item = state.items.find((it) => it.id === id);
+        const act = btn.dataset.memoryAct;
+        if (act === 'edit') {
+          openMemoryForm(item || { id, text: '' }, load);
+          return;
+        }
+        if (act === 'delete') {
+          if (!window.confirm(`确定删除这条记忆吗？\n${item ? item.text : id}`)) return;
+          btn.disabled = true;
+          try {
+            await sendJSON('DELETE', `/api/memories/${id}`);
+            toast('记忆已删除');
+            await load();
+          } catch (e) {
+            toast(`删除失败：${e.message}`, 'error');
+            btn.disabled = false;
+          }
+        }
+      });
+    });
+    view.querySelectorAll('[data-insight-delete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const text = btn.dataset.insightDelete;
+        if (!window.confirm(`确定删除这条反思要点吗？\n${text}`)) return;
+        btn.disabled = true;
+        try {
+          await sendJSON('DELETE', '/api/memories/insights', { text });
+          toast('要点已删除');
+          await load();
+        } catch (e) {
+          toast(`删除失败：${e.message}`, 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  /* 当前列表缓存在 state.items，编辑时按 id 回填 */
+  await load();
+}
+
+/* 新增 / 编辑记忆弹窗 */
+function openMemoryForm(item, onDone) {
+  const isEdit = !!(item && item.id);
+  const modal = openConfigModal({
+    title: isEdit ? `编辑记忆 #${item.id}` : '新增记忆',
+    size: 'md',
+    html: `<form class="adapter-form" id="memory-form" onsubmit="return false">
+      ${isEdit ? '' : `<label class="field field-wide"><span class="field-label"><span class="label-text">归属 user_id</span>
+        <span class="label-hint">OneBot 填 QQ 号；记忆按 user_id 归属</span></span>
+        <span class="field-control"><input class="ba-input" type="text" id="memory-form-user"></span></label>
+        <label class="field field-wide"><span class="field-label"><span class="label-text">昵称（可选）</span></span>
+        <span class="field-control"><input class="ba-input" type="text" id="memory-form-name"></span></label>
+        <label class="field field-wide"><span class="field-label"><span class="label-text">会话类型</span></span>
+        <span class="field-control"><select class="ba-input" id="memory-form-chat">
+          <option value="private">私聊</option><option value="group">群聊</option>
+        </select></span></label>
+        <label class="field field-wide"><span class="field-label"><span class="label-text">群号（群聊时填）</span></span>
+        <span class="field-control"><input class="ba-input" type="text" id="memory-form-group"></span></label>`}
+      <label class="field field-wide"><span class="field-label"><span class="label-text">记忆内容</span>
+        <span class="label-hint">修改后会重新计算向量，检索按新内容生效</span></span>
+        <span class="field-control"><textarea class="ba-input" id="memory-form-text" rows="4">${esc(item ? item.text : '')}</textarea></span></label>
+      <div class="form-row">
+        <button type="button" class="ba-button ba-button--secondary" id="memory-form-cancel">取消</button>
+        <button type="button" class="ba-button" id="memory-form-save">保存</button>
+      </div>
+      <div id="memory-form-error"></div>
+    </form>`,
+  });
+  const form = $('#memory-form', modal.body);
+  const errorBox = $('#memory-form-error', form);
+  const saveBtn = $('#memory-form-save', form);
+  const problems = () => {
+    const list = [];
+    if (!$('#memory-form-text', form).value.trim()) list.push('「记忆内容」不能为空');
+    if (!isEdit && !$('#memory-form-user', form).value.trim()) list.push('「归属 user_id」不能为空');
+    return list;
+  };
+  const guard = bindFormGuard(form, problems, saveBtn, errorBox);
+  form.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    if (btn.id === 'memory-form-cancel') { modal.close(); return; }
+    if (btn.id === 'memory-form-save') {
+      const errors = problems();
+      if (errors.length) {
+        errorBox.innerHTML = `<div class="inline-error"><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>`;
+        return;
+      }
+      btn.disabled = true;
+      errorBox.innerHTML = '';
+      try {
+        if (isEdit) {
+          await sendJSON('PUT', `/api/memories/${item.id}`, { text: $('#memory-form-text', form).value.trim() });
+          toast('记忆已更新并重新嵌入');
+        } else {
+          await sendJSON('POST', '/api/memories', {
+            text: $('#memory-form-text', form).value.trim(),
+            user_id: $('#memory-form-user', form).value.trim(),
+            sender_name: $('#memory-form-name', form).value.trim(),
+            chat_type: $('#memory-form-chat', form).value,
+            group_id: $('#memory-form-group', form).value.trim(),
+          });
+          toast('记忆已新增');
+        }
+        modal.close();
+        if (onDone) await onDone();
+      } catch (e) {
+        errorBox.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+        btn.disabled = false;
+      }
+    }
+  });
+  guard();
 }
 
 /* ---------------- 视图 6：管理员 ---------------- */

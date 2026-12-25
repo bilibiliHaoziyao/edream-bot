@@ -17,7 +17,7 @@ from edream.core.conversation import (
     session_key_of,
 )
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
-from edream.core.events import AttentionQueue, MessageEvent
+from edream.core.events import AttentionQueue, MessageEvent, one_line
 from edream.core.prompt_context import (
     build_identity_lines,
     build_scene_directive,
@@ -151,14 +151,64 @@ class AgentCore(AgentDeliveryMixin):
             and self.memory is not None
             and profiles is not None
         ):
-            self.reflection = ReflectionTask(
-                memory=self.memory, profiles=profiles, llm=llm, agent=self,
-                persona_store=persona_store,
-                interval=config.memory.reflect_interval_hours * 3600.0,
-                recent_count=config.memory.reflect_recent_count,
-            )
+            self.reflection = self._build_reflection()
+        # 反思要点注入缓存：记忆库版本号变化时重新生成
+        self._insights_version = -1
+        self._insights_body = ""
 
     # ---------- 装配 ----------
+
+    def _build_reflection(self) -> ReflectionTask | None:
+        """按当前配置构建反思任务（未启用长期记忆 / 无画像时返回 None）。"""
+        if self.memory is None or self.profiles is None:
+            return None
+        return ReflectionTask(
+            memory=self.memory,
+            profiles=self.profiles,
+            llm=self._llm,
+            agent=self,
+            persona_store=self.persona_store,
+            interval=self._config.memory.reflect_interval_hours * 3600.0,
+            recent_count=self._config.memory.reflect_recent_count,
+        )
+
+    def _sync_reflection(self) -> None:
+        """反思周期 / 条数热更：启用时按新间隔重新计时，关闭时停掉循环。"""
+        memory = self._config.memory
+        if not memory.enabled or self.memory is None or self.profiles is None:
+            return
+        if memory.reflect_interval_hours <= 0:
+            if self.reflection is not None and self.reflection.running:
+                if self._running:
+                    self._spawn(self.reflection.stop())
+                else:
+                    self.reflection.cancel()
+            return
+        if self.reflection is None:
+            self.reflection = self._build_reflection()
+            if self.reflection is not None and self._running:
+                self.reflection.start()
+            return
+        self.reflection.configure(
+            interval=memory.reflect_interval_hours * 3600.0,
+            recent_count=memory.reflect_recent_count,
+        )
+        if self._running and not self.reflection.running:
+            self.reflection.start()
+
+    async def reflect_now(self) -> Any:
+        """立即执行一次反思（WebUI 手动触发）；仅启用长期记忆与画像时可用。"""
+        if not self._config.memory.enabled or self.memory is None or self.profiles is None:
+            raise ValueError("长期记忆或用户画像未启用，无法执行反思")
+        task = self.reflection or self._build_reflection()
+        if task is None:
+            raise ValueError("无法构建反思任务")
+        # 用当前配置刷新一次，避免不重启时仍按旧条数反思
+        task.configure(
+            interval=self._config.memory.reflect_interval_hours * 3600.0,
+            recent_count=self._config.memory.reflect_recent_count,
+        )
+        return await task.reflect()
 
     def _build_system_prompt(self) -> str:
         persona = self._config.persona
@@ -219,6 +269,9 @@ class AgentCore(AgentDeliveryMixin):
         if any(key.startswith("search.") for key in keys) and self._plugins is not None:
             # 搜索后端开 / 关会增删 web_search 工具：重载内置搜索插件让工具表跟着变
             self._spawn(self._reload_builtin_plugin("web_search"))
+        reflect_keys = {"memory.reflect_interval_hours", "memory.reflect_recent_count"}
+        if reflect_keys & keys:
+            self._sync_reflection()
         logger.info("运行时配置已热更: %s", ",".join(sorted(keys)))
 
     async def _reload_builtin_plugin(self, name: str) -> None:
@@ -472,7 +525,36 @@ class AgentCore(AgentDeliveryMixin):
         scene = build_scene_directive(chat_type, persona.private_prompt, persona.group_prompt)
         if scene:
             directives.append(scene)
+        insights = self._insights_directive()
+        if insights:
+            directives.append(insights)
         return tuple(directives)
+
+    def _insights_directive(self) -> str:
+        """反思要点常驻段：记忆库版本号变化时才重新读取（有更新就重注入）。"""
+        memory = self.memory
+        if memory is None or not self._config.memory.enabled:
+            return ""
+        try:
+            version = memory.version()
+        except Exception:  # noqa: BLE001 — 版本号读失败就不注入，不阻塞决策
+            logger.warning("记忆库版本号读取失败，本轮跳过反思要点注入")
+            return ""
+        if version != self._insights_version:
+            try:
+                texts = memory.list_insights()
+            except Exception:  # noqa: BLE001 — 要点读失败不清空旧缓存，下轮重试
+                logger.warning("反思要点读取失败，本轮跳过注入")
+                return self._insights_body
+            lines = [f"- {one_line(item)}" for item in texts if str(item).strip()]
+            self._insights_version = version
+            self._insights_body = "\n".join(lines)
+        if not self._insights_body:
+            return ""
+        return (
+            f"以下是对身边人的稳定了解（记忆库版本 v{version}，有更新时会重新注入）：\n"
+            f"{self._insights_body}"
+        )
 
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""

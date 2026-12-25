@@ -127,14 +127,12 @@
     "memory.reflect_interval_hours": {
       "label": "反思间隔",
       "type": "float",
-      "restart": true,
-      "hint": "单位：小时，≤ 0 表示关闭反思任务"
+      "hint": "单位：小时，≤ 0 表示关闭反思任务（热更即时生效）"
     },
     "memory.reflect_recent_count": {
       "label": "每轮反思取用条数",
       "type": "int",
       "min": 1,
-      "restart": true,
       "hint": "每次反思回顾的近期记忆条数"
     },
     "memory.max_recall_rows": {
