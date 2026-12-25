@@ -244,7 +244,9 @@ async def test_tool_exception_returns_error_text(tmp_path):
     agent.submit(MessageEvent(platform="console", user_id="u1", content="调用坏工具"))
     await agent.run_once()
 
-    assert "工具炸了" in provider.tool_messages[-1]["content"]
+    content = provider.tool_messages[-1]["content"]
+    assert "执行失败" in content and "RuntimeError" in content
+    assert "工具炸了" not in content  # 异常原文可能带路径 / 凭证，只回喂类型
 
 
 async def test_unknown_tool_is_reported_to_model(tmp_path):

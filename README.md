@@ -75,7 +75,13 @@ segment_min_chars = 4              # 短于该字数的片段并入相邻消息�
 
 [persona]
 name = "忆梦"
-prompt = "你是忆梦，一个混在群里的群友……"   # 不写这一行就用内置默认人格
+prompt = "你是忆梦……"              # 不写这一行就用内置默认人格
+
+[search]                          # 联网搜索（内置 web_search / web_fetch）
+backend = "off"                   # off / bocha / tavily / deepseek / custom
+api_key = ""                      # 搜索服务密钥（deepseek 后端可复用当前模型服务密钥）
+max_results = 5                   # 模型没指定条数时使用
+fetch_enabled = true              # 允许 web_fetch 抓取公开网页正文（不能访问内网地址）
 
 [memory]
 enabled = true                    # 长期记忆（SQLite 落盘）
@@ -296,8 +302,20 @@ WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置�
 
 ## 默认人格
 
-`persona.prompt` 的出厂值是角色卡「忆梦 · 群友腔」的 prompt.txt 全文，未做删减：短句、一句一条、直接、嘴硬、爱玩梗，公告腔用于真发广告 / 真做宣传；被问是不是 AI 时搪塞过去，不承认。
-风格学自真实群友「耗子药｜贺新春」的 6474 条本人消息，只提炼说话方式，不含任何真实个人信息；默认文本在 `edream/config/persona_default.py`，可在 WebUI「配置 → 人格」里随时改。反思任务只往后追加建议，不会截断这份原文。
+`persona.prompt` 的出厂值是自然、真诚、简洁的陪伴型人格：清楚自己是 AI、像朋友一样说话、查资料时先用工具、不编造事实、不冒充真人。默认文本在 `edream/config/persona_default.py`，可在 WebUI「配置 → 人格」里随时改；「恢复默认人设」按钮可一键还原。反思任务只往后追加建议，不会截断这份原文。
+旧版（0.5.x 群友玩梗角色卡）的出厂人设会在加载时自动迁移为新默认；用户自己改过的人设、或已追加的进化记录不会被覆盖。
+
+## 联网搜索
+
+内置插件 `web_search` 提供两个工具：
+
+| 工具 | 说明 |
+|---|---|
+| `web_search` | 按配置的搜索后端查网页，返回标题、链接与摘要；`search.backend = off` 时不注册 |
+| `web_fetch` | 抓取公开网页并提取标题与正文（上限 `search.max_fetch_chars`，每一跳重定向都校验公网地址，拒绝内网 / 回环） |
+
+- 搜索后端：`bocha`（博查）、`tavily`、`deepseek`（可用模型服务里的 DeepSeek 密钥）、`custom`（地址 / 路径 / 字段名全部由用户填写）。配置在 WebUI「设置 → 配置项 → 联网搜索」里改，热更后插件自动重载。
+- 模型原生联网：在模型服务表单里勾选「原生联网搜索」后，小米 MiMo / DeepSeek 服务会附加服务端的 `web_search` / `deepseek_web_search` 工具（其它服务不注入，避免 400）。
 
 ## 界面风格
 

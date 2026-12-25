@@ -106,8 +106,15 @@ def _error_text(body: bytes) -> str:
 class OpenAICompatProvider(LLMProvider):
     name = "openai_compat"
 
-    def __init__(self, config: LLMConfig, *, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        config: LLMConfig,
+        *,
+        headers: dict[str, str] | None = None,
+        native_search: bool = False,
+    ) -> None:
         self.config = config
+        self._native_search = bool(native_search)
         request_headers = {"Authorization": f"Bearer {config.api_key}"} if config.api_key else {}
         request_headers.update(headers or {})
         self._client = httpx.AsyncClient(
@@ -119,6 +126,33 @@ class OpenAICompatProvider(LLMProvider):
         # 参数兼容模式：按服务方 400 的提示逐级降级
         self._max_tokens_field = "max_tokens"  # "max_tokens" / "max_completion_tokens" / ""
         self._send_temperature = True
+
+    def _native_search_tool(self) -> dict[str, Any] | None:
+        """按接口地址识别服务端的原生联网工具；未开启或识别不出时返回 None。"""
+        if not self._native_search:
+            return None
+        base = (self.config.base_url or "").lower()
+        if "xiaomimimo" in base or "mimo" in base:
+            return {
+                "type": "web_search",
+                "max_keyword": 3,
+                "force_search": False,
+                "limit": 1,
+            }
+        if "deepseek" in base:
+            return {"type": "deepseek_web_search"}
+        return None
+
+    def _apply_tools(self, payload: dict[str, Any], tools: list[dict[str, Any]] | None) -> None:
+        """把客户端函数工具与服务端原生联网工具一起放进请求。"""
+        merged: list[dict[str, Any]] = list(tools or [])
+        native = self._native_search_tool()
+        if native is not None:
+            merged.append(native)
+        if not merged:
+            return
+        payload["tools"] = merged
+        payload["tool_choice"] = "auto"
 
     def _payload(
         self,
@@ -196,9 +230,7 @@ class OpenAICompatProvider(LLMProvider):
         field, send_temp = self._max_tokens_field, self._send_temperature
         for _ in range(3):
             payload = self._payload(messages, _field=field, _send_temp=send_temp, **kwargs)
-            if tools:
-                payload["tools"] = list(tools)
-                payload["tool_choice"] = "auto"
+            self._apply_tools(payload, tools)
             try:
                 data = await self._post_json(payload)
             except ProviderHTTPError as exc:

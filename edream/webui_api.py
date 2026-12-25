@@ -40,6 +40,7 @@ from edream.config import (
     dump_config_toml,
 )
 from edream.config.presets import PRESET_KEYS, apply_preset, preset_status
+from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
 from edream.config.loader import LEGACY_PROVIDER_ID
 from edream.core.agent import AgentCore
 from edream.core.alerts import MailError, build_test_email, send_mail_async
@@ -432,6 +433,7 @@ class ProviderIn(BaseModel):
     model: str = ""
     models: list[str] = Field(default_factory=list)
     headers: dict[str, str] = Field(default_factory=dict)
+    native_search: bool = False
     activate: bool = False
 
 
@@ -703,6 +705,24 @@ def create_webui_app(
             response["preset"] = {"mode": requested_mode, "changed": preset_changed}
         return response
 
+    @app.post("/api/persona/reset", dependencies=[Depends(auth)])
+    async def persona_reset() -> dict[str, Any]:
+        """恢复出厂默认人设：热更 + 落盘 + 同步人格库（否则重启会被旧进化记录覆盖）。"""
+        async with config_lock:
+            try:
+                result = config.apply_runtime_patch({"persona": {"prompt": DEFAULT_PERSONA_PROMPT}})
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise HTTPException(status_code=400, detail=f"恢复默认人设失败: {exc}")
+            if result.reloaded:
+                agent.sync_runtime_config(result.reloaded)
+            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+        return {
+            "saved": saved,
+            "reloaded": result.reloaded,
+            "restart_required": result.restart_required,
+            "persona": {"name": config.persona.name, "prompt": config.persona.prompt},
+        }
+
     @app.get("/api/presets", dependencies=[Depends(auth)])
     async def presets_get() -> dict[str, Any]:
         """三种预设的说明 + 当前模式 + 每个共管字段是否与预设一致。"""
@@ -926,6 +946,7 @@ def create_webui_app(
             "model": provider.model,
             "models": list(provider.models),
             "headers": headers,
+            "native_search": bool(getattr(provider, "native_search", False)),
             "active": provider.id == active_id,
         }
 
@@ -1079,6 +1100,7 @@ def create_webui_app(
                 model=body.model.strip(),
                 models=[item.strip() for item in body.models if item.strip()],
                 headers=headers,
+                native_search=body.native_search,
             )
             await _check_provider(provider)
             providers = [*config.llm.providers, provider]
@@ -1107,6 +1129,7 @@ def create_webui_app(
             model=body.model.strip(),
             models=[item.strip() for item in body.models if item.strip()] or list(existing.models),
             headers=headers,
+            native_search=body.native_search,
         )
         async with config_lock:
             await _check_provider(updated)

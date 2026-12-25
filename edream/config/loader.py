@@ -20,7 +20,7 @@ from edream.config.m3 import (
     _require_int,
     _require_number,
 )
-from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
+from edream.config.persona_default import DEFAULT_PERSONA_PROMPT, migrate_persona_prompt
 from edream.config.presets import PRESET_KEYS
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
@@ -97,6 +97,9 @@ class ProviderConfig:
     model: str = ""
     models: list[str] = field(default_factory=list)  # 最近一次拉取到的模型列表（面板下拉用）
     headers: dict[str, str] = field(default_factory=dict)  # 额外请求头（个别服务需要，如 anthropic-version）
+    # 模型原生联网：由服务端工具完成搜索（MiMo web_search / DeepSeek deepseek_web_search），
+    # 默认关闭——只有明确支持的服务才由用户打开，其它服务收到非 function 工具会 400
+    native_search: bool = False
 
     def validate(self) -> None:
         label = f"llm.providers[{self.id}]"
@@ -239,10 +242,18 @@ class ReplyConfig:
 
 @dataclass
 class PersonaConfig:
-    """人格设定（自我进化的起点，后续由反思任务动态更新）。"""
+    """人格设定（自我进化的起点，后续由反思任务动态更新）。
+
+    旧版出厂人设（群友玩梗角色卡）在加载时自动迁移为新默认；用户自定义内容不动。
+    """
 
     name: str = "忆梦"
     prompt: str = DEFAULT_PERSONA_PROMPT
+
+    def __post_init__(self) -> None:
+        migrated = migrate_persona_prompt(self.prompt)
+        if migrated is not None:
+            self.prompt = migrated
 
 
 @dataclass
@@ -575,6 +586,72 @@ class AlertsConfig:
         _require_email(sender, "alerts.from_addr")
 
 
+SEARCH_BACKENDS = ("off", "bocha", "tavily", "deepseek", "custom")
+
+
+@dataclass
+class SearchConfig:
+    """联网搜索配置（内置 web_search / web_fetch 工具）。
+
+    backend:
+        - ``off``      : 不注册 web_search（web_fetch 仍可按 fetch_enabled 使用）
+        - ``bocha``    : 博查 Web Search API
+        - ``tavily``   : Tavily Search API
+        - ``deepseek`` : DeepSeek 网页搜索接口（复用当前 DeepSeek 模型服务的密钥）
+        - ``custom``   : 用户自填的任意搜索端点（地址、路径、字段名可配）
+    """
+
+    backend: str = "off"
+    api_key: str = ""
+    base_url: str = ""
+    max_results: int = 5
+    timeout: float = 20.0
+    # 自定义后端（backend=custom）：请求方式、路径、鉴权头、结果数组与字段映射
+    method: str = "POST"
+    path: str = ""
+    auth_header: str = "Authorization"
+    auth_prefix: str = "Bearer "
+    query_field: str = "query"
+    count_field: str = "count"
+    results_path: str = ""
+    title_field: str = "title"
+    url_field: str = "url"
+    snippet_field: str = "snippet"
+    # 额外请求头：每行一条 "Key: Value"
+    extra_headers: str = ""
+    # web_fetch：抓取公开网页正文
+    fetch_enabled: bool = True
+    fetch_timeout: float = 15.0
+    max_fetch_chars: int = 6000
+
+    def validate(self) -> None:
+        if self.backend not in SEARCH_BACKENDS:
+            raise ValueError(
+                f"search.backend 必须是 {' / '.join(SEARCH_BACKENDS)} 之一，实际 {self.backend!r}"
+            )
+        _require_int(self.max_results, "search.max_results", 1, 50)
+        _require_number(self.timeout, "search.timeout", 1.0, 120.0)
+        _require_number(self.fetch_timeout, "search.fetch_timeout", 1.0, 120.0)
+        _require_int(self.max_fetch_chars, "search.max_fetch_chars", 500, 50000)
+        if self.method.upper() not in ("GET", "POST"):
+            raise ValueError("search.method 只能是 GET 或 POST")
+        if self.base_url and any(ch.isspace() for ch in self.base_url):
+            raise ValueError("search.base_url 不能含空白")
+        if self.backend != "custom":
+            return
+        if not self.base_url.lower().startswith(("http://", "https://")):
+            raise ValueError("search.backend=custom 时必须填写 search.base_url（http/https 地址）")
+        for label, value in (
+            ("search.results_path", self.results_path),
+            ("search.title_field", self.title_field),
+            ("search.url_field", self.url_field),
+        ):
+            if not value.strip():
+                raise ValueError(f"使用自定义搜索后端时必须填写 {label}")
+        if not self.query_field.strip():
+            raise ValueError("使用自定义搜索后端时必须填写 search.query_field")
+
+
 @dataclass
 class AstrBotCompatConfig:
     """AstrBot 插件转译层配置。
@@ -704,6 +781,7 @@ class AppConfig:
     wake: WakeConfig = field(default_factory=WakeConfig)
     admin: AdminConfig = field(default_factory=AdminConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -832,6 +910,8 @@ class AppConfig:
             cfg.admin = build(AdminConfig, data["admin"], "admin")
         if "alerts" in data:
             cfg.alerts = build(AlertsConfig, data["alerts"], "alerts")
+        if "search" in data:
+            cfg.search = build(SearchConfig, data["search"], "search")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -895,6 +975,7 @@ class AppConfig:
         self.wake.validate()
         self.admin.validate()
         self.alerts.validate()
+        self.search.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

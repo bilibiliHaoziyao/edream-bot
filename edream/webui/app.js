@@ -997,10 +997,15 @@ function configEntriesHTML(schema, basePath, obj) {
 }
 
 function configSectionHTML(schema, section, obj) {
+  const resetBtn = section.key === 'persona'
+    ? `<div class="panel-body"><button type="button" class="ba-button ba-button--secondary ba-button--sm" id="persona-reset-btn">恢复默认人设</button>
+       <span class="label-hint">把「人格设定」恢复为出厂默认文本（会覆盖当前人设，保存后生效）</span></div>`
+    : '';
   return `<section class="ba-options-panel config-section" data-section="${esc(section.key)}" role="tabpanel" hidden>
     <div class="ba-option-group">
       <h3 class="ba-option-title">${esc(section.label)}</h3>
       ${section.desc ? `<p class="ba-help section-desc">${esc(section.desc)}</p>` : ''}
+      ${resetBtn}
       ${configEntriesHTML(schema, section.key, obj)}
     </div>
   </section>`;
@@ -1318,6 +1323,17 @@ async function renderConfig(view) {
       const target = event.target.closest('button');
       if (!target || !root.contains(target)) return;
       if (target.id === 'config-save-btn') { save(); return; }
+      if (target.id === 'persona-reset-btn') {
+        if (!window.confirm('确定把人格设定恢复为出厂默认文本吗？当前自定义内容会被覆盖。')) return;
+        target.disabled = true;
+        sendJSON('POST', '/api/persona/reset', {})
+          .then((resp) => {
+            toast(resp && resp.saved === false ? '已恢复默认人设，但写入配置文件失败' : '已恢复默认人设');
+            return load();
+          })
+          .catch((err) => { target.disabled = false; toast(`恢复默认人设失败：${err.message}`, 'error'); });
+        return;
+      }
       if (target.id === 'config-reload-btn') {
         if (configDirty && !window.confirm('有未保存的修改，重新载入会丢弃它们。确定继续吗？')) return;
         load().catch((err) => toast(`重新载入失败：${err.message}`, 'error'));
@@ -1715,6 +1731,10 @@ function providerFormHTML(data, presetKey, provider) {
       <div class="field-control"><input class="ba-input" type="text" id="pf-id" placeholder="${esc(presetKey || 'llm')}"></div>
     </div>`}
     <div class="field">
+      <div class="field-label"><span class="label-text">原生联网搜索</span><span class="label-hint">仅支持的服务需要（小米 MiMo / DeepSeek）：由服务端工具直接联网搜索，本地工具不再提供 web_search</span></div>
+      <div class="field-control"><span class="ba-switch"><input type="checkbox" id="pf-native-search"${isEdit && provider.native_search ? ' checked' : ''}><span>启用服务端联网搜索</span></span></div>
+    </div>
+    <div class="field">
       <div class="field-label"><span class="label-text">设为当前服务</span><span class="label-hint">${isEdit ? '当前服务不能在这里取消；先在卡片上切换到其它服务' : '保存后立即生效，不用重启'}</span></div>
       <div class="field-control"><span class="ba-switch"><input type="checkbox" id="pf-activate"${isEdit ? ' disabled' : ' checked'}><span>${isEdit ? '当前服务' : '保存后立即使用'}</span></span></div>
     </div>
@@ -1791,6 +1811,7 @@ async function renderModels(view) {
         model: isMock ? '' : $('#pf-model', form).value.trim(),
         models: fetchedModels,
         headers: isEdit ? (provider.headers || {}) : (preset ? (preset.headers || {}) : {}),
+        native_search: !!($('#pf-native-search', form) || {}).checked,
         activate: isEdit ? false : $('#pf-activate', form).checked,
       },
     };

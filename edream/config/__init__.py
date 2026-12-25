@@ -25,6 +25,7 @@ from edream.config.loader import (
     QQOfficialConfig,
     QQOneBotConfig,
     ReplyConfig,
+    SearchConfig,
     WakeConfig,
     WebUIConfig,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "RelationConfig",
     "ReplyConfig",
     "RuntimeApplyResult",
+    "SearchConfig",
     "WakeConfig",
     "WebUIConfig",
     "dump_config_toml",
