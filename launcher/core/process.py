@@ -16,6 +16,8 @@ from launcher.core import paths
 
 SHUTDOWN_FILE_ENV = "EDREAM_SHUTDOWN_FILE"
 SHUTDOWN_FILE_NAME = "shutdown.signal"
+# 核心以这个退出码退出表示「请求重启」（/restart 指令或定时重启），启动器据此自动拉起
+RESTART_EXIT_CODE = 75
 
 
 class ServiceProcess:

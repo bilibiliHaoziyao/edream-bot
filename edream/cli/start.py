@@ -8,6 +8,7 @@ import ipaddress
 import logging
 import os
 import signal
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,8 @@ from edream.agent_tools import AgentToolset
 from edream.config import AppConfig
 from edream.core.agent import AgentCore
 from edream.core.alerts import AdapterOfflineMonitor
+from edream.core.ops import restart_due
+from edream.core.runtime import RESTART_EXIT_CODE, RuntimeControl
 from edream.core.tool_router import ToolRouter
 from edream.llm import create_router
 from edream.mcp import MCPManager
@@ -72,6 +75,35 @@ async def _watch_shutdown_file(path: Path, on_shutdown: Any) -> None:
             logger.warning("停机信号文件不可访问: %s", path)
 
 
+async def _watch_restart_signal(control: RuntimeControl, stop_event: asyncio.Event) -> None:
+    """等 /restart 或定时重启的信号：收到即设停机事件，让主循环走完整清理流程。"""
+    await control.restart_event.wait()
+    stop_event.set()
+
+
+async def _watch_restart_schedule(
+    config: AppConfig, control: RuntimeControl, started_at: datetime
+) -> None:
+    """定时重启：每 20 秒检查一次是否到了间隔 / 每日时刻；配置热更后自动按新值判断。"""
+    last_triggered: datetime | None = None
+    while True:
+        await asyncio.sleep(20)
+        if not config.ops.restart_enabled:
+            continue
+        now = datetime.now()
+        if restart_due(
+            now,
+            started_at=started_at,
+            last_triggered=last_triggered,
+            interval_hours=config.ops.restart_interval_hours,
+            at=config.ops.restart_at,
+        ):
+            last_triggered = now
+            logger.info("定时重启已触发（间隔 %s 小时 / 每日 %s）", config.ops.restart_interval_hours, config.ops.restart_at or "未设置")
+            control.request_restart()
+            return
+
+
 def build_feed_plugin(config: AppConfig, agent: AgentCore, profiles: UserProfileStore) -> FeedVideoPlugin:
     """组装视频投喂插件（默认启用，自动投喂由 feed.interval_minutes 控制）。"""
     client = BilibiliClient()
@@ -110,6 +142,10 @@ async def run_start(args: argparse.Namespace) -> int:
         adapter_registry=adapter_registry,
     )
     manager = PluginManager(host, host.plugins_dir)
+    # 运行控制：/restart、/shutdown 与定时重启共用的信号面，由本函数主循环收口
+    control = RuntimeControl()
+    host.runtime = control
+    agent.runtime_control = control
     manager.register_builtin(builtin_plugins.MANIFEST, builtin_plugins.setup)
     # 系统指令的指令名可让位：用户插件同名时优先，用户插件不会因此加载失败
     manager.register_builtin(system_plugins.MANIFEST, system_plugins.setup, yield_commands=True)
@@ -210,8 +246,14 @@ async def run_start(args: argparse.Namespace) -> int:
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
+    started_at = datetime.now()
 
     def request_shutdown() -> None:
+        stop_event.set()
+
+    def request_restart() -> None:
+        # 重启：设停机事件让主循环走完整清理，再以重启退出码离开，由外层拉起
+        control.request_restart()
         stop_event.set()
 
     # Ctrl+C / SIGTERM 优雅退出；Windows 无 add_signal_handler 时走 KeyboardInterrupt 兜底
@@ -228,6 +270,10 @@ async def run_start(args: argparse.Namespace) -> int:
         watcher_task = asyncio.create_task(
             _watch_shutdown_file(Path(shutdown_file), request_shutdown)
         )
+    restart_watcher = asyncio.create_task(_watch_restart_signal(control, stop_event))
+    schedule_watcher = asyncio.create_task(
+        _watch_restart_schedule(config, control, started_at)
+    )
 
     exit_code = 0
     try:
@@ -271,8 +317,9 @@ async def run_start(args: argparse.Namespace) -> int:
     finally:
         # 先停提醒：服务收尾时实例会被正常停掉，不能被当成掉线
         await offline_monitor.stop()
-        if watcher_task is not None:
-            watcher_task.cancel()
+        for task in (watcher_task, restart_watcher, schedule_watcher):
+            if task is not None:
+                task.cancel()
         if webui_server is not None:
             webui_server.should_exit = True
         if webui_task is not None:
@@ -292,4 +339,8 @@ async def run_start(args: argparse.Namespace) -> int:
         persona_store.close()
         if agent.memory is not None:
             agent.memory.close()
+    if control.restart_requested:
+        # 重启：外层（启动器）看到重启退出码会把服务重新拉起来
+        print("正在重启忆梦（退出码 %d）..." % RESTART_EXIT_CODE, flush=True)
+        return RESTART_EXIT_CODE
     return exit_code

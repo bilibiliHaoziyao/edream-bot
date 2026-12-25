@@ -4,11 +4,26 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段二（配置界面收纳框架）已完成，待推送**：分支 `feat/phase-2-config-ui`，全量 pytest 1032 passed；阶段一已合并进 `develop`（PR #2，89d3fcc）。
+**0.6.0 适配路线图 · 阶段三（核心运维）已完成，待推送**：分支 `feat/phase-3-ops`；阶段一（PR #2 89d3fcc）、阶段二（PR #3 3e54ba0）已合并进 `develop`。
 
-## 已完成补充（0.6.0 路线图 · 阶段二：配置界面收纳框架，2026-12-25）
+## 已完成补充（0.6.0 路线图 · 阶段三：核心运维，2026-12-25）
 
-- 分支 `feat/phase-2-config-ui`（基于 develop 89d3fcc）
+- 分支 `feat/phase-3-ops`（基于 develop 3e54ba0）
+- **运行控制**（`edream/core/runtime.py`）：`RuntimeControl`（shutdown_event / restart_event）+ `RESTART_EXIT_CODE = 75`；`PluginHost.runtime`、`PluginContext.runtime`、`AgentCore.runtime_control` 透出给插件；`run_start` 装配 control，`_watch_restart_signal` 等重启信号 → 主循环走完整清理后返回 75，`/restart` 指令延迟 0.8s 触发（先让回复送出）
+- **定时重启**（`edream/core/ops.py`）：`parse_hhmm` / `next_restart_at` / `restart_due`；`OpsConfig`（`[ops]`：`restart_interval_hours`、`restart_at`）已入 AppConfig、validate、config_schema「核心运维」分组；`run_start` 的 `_watch_restart_schedule` 每 20s 轮询，支持间隔 / 每日时刻，热更即时按新值生效
+- **系统指令**（`edream/plugins/system.py`，MANIFEST 升 0.6.0）：新增 `/new`（公开，清空当前会话）、`/restart`、`/shutdown`、`/relations`（别名 好感/好感度，列出全服好感度排行，支持数量参数）；非服务模式（无 RuntimeControl）时如实回复「无法重启/关闭」
+- **启动器本地安装核心**：`CoreManager.install_local(path)` 支持本地 .zip / 已解压目录，清单校验（version 必填、`launcher_version` 不能比当前新）+ 原子切换 + 失败回滚；核心页新增「本地安装核心…」按钮（`_install_core_local`，QFileDialog 选 zip），`_CoreWorker` 新增 `local` 模式
+- **启动器自动更新核心 / 自动重启**：`_on_core_done(check)` 发现新版本且 `auto_update` 开启、服务未运行时自动转 `install`（`_auto_update_pending`）；`_refresh_state` 识别 `RESTART_EXIT_CODE` → `_restart_after_exit` 自动重新拉起服务（`_restarting` 状态「重启中」）
+- **测试**：新增 `tests/test_phase3_ops.py`（12 项：/new、/restart /shutdown 权限与触发、非服务模式提示、好感度排行、HH:MM 与时点逻辑、OpsConfig 校验、本地安装核心成功/校验/拒绝、GUI 契约）；全量 **1044 passed**
+- **待办**：推送分支并开 PR 到 `develop`；阶段四～八继续
+
+## 上一阶段（阶段二，已合并 develop 3e54ba0）
+
+- 分支 `feat/phase-2-config-ui`，提交 `ac146b0`，PR #3 已 squash 合并进 `develop`（3e54ba0），CI test 通过
+- 配置界面收纳框架：可复用配置弹窗 `openConfigModal` + 必填校验 `bindFormGuard`；平台接入页与模型服务页的「可添加」卡片墙收进「+」号弹窗（选类型/选预设 → 配置表单 → 必填校验才可保存），编辑同样走弹窗；`.ed-modal` 样式；`tests/test_phase2_config_modal.py` 5 项；无头浏览器走通全流程，全量 1032 passed
+
+## 补充细节（阶段二）
+
 - **可复用配置弹窗**（`edream/webui/app.js`）：`openConfigModal({title, html, size})` 返回 `{body, setTitle, setHTML, close}`，支持 Esc / 点遮罩 / 关闭按钮，切路由时自动关闭（`route()` 里 `closeModal()`）；`bindFormGuard(root, checks, saveBtn, errorBox)` 统一做保存前必填校验（有错置灰保存、实时更新、点过输入才展示具体错误）
 - **平台接入页**：移除页面下方「可添加的平台」卡片墙；已添加面板右上角新增「添加平台」按钮 → 选择平台类型弹窗 → 配置表单弹窗（必填校验：必填文本/密钥、数字类型、实例 id 格式）；编辑也走同一弹窗；新增 `adapterProblems()` 与 `mountAdapterForm()`；`adapterFormHTML` 不再自己带标题、默认值取字段 default
 - **模型服务页**：移除「可添加的模型服务」卡片墙；新增「添加模型服务」按钮 → 选择预设弹窗 → 配置表单弹窗（必填校验：接口地址 http/https、模型名、服务 id 格式、已保存密钥掩码不算空）；编辑回填已有值；新增 `providerProblems()`；`providerFormHTML` 去掉内嵌 h4
