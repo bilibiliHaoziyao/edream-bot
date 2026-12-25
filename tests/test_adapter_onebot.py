@@ -8,8 +8,10 @@ from edream.adapters.onebot import (
     OneBotAdapter,
     build_send_group_msg,
     build_send_private_msg,
+    in_robot_uin_ranges,
     parse_onebot_event,
     parse_onebot_message,
+    parse_robot_uin_ranges,
 )
 from edream.config import AppConfig, MemoryConfig, QQOneBotConfig
 from edream.llm import MockProvider
@@ -111,6 +113,49 @@ def test_parse_rejects_non_message_events():
     assert parse_onebot_event(
         {"post_type": "message", "message_type": "group", "user_id": 1, "message": "hi"}
     ) is None  # 缺 group_id
+
+
+def test_robot_uin_ranges_parsing_and_membership():
+    """官方机器人 QQ 号段：解析 minUin/maxUin，命中即视为官方机器人。"""
+    ranges = parse_robot_uin_ranges(
+        [{"minUin": "3328144510", "maxUin": "3328144510"}, {"minUin": 2854196301, "maxUin": 2854196400}]
+    )
+    assert ranges == [(3328144510, 3328144510), (2854196301, 2854196400)]
+    assert in_robot_uin_ranges(3328144510, ranges) is True
+    assert in_robot_uin_ranges("2854196301", ranges) is True
+    assert in_robot_uin_ranges(10001, ranges) is False
+    # 协议端返回乱序 / 缺字段时不算号段，不能把普通用户误判成机器人
+    assert parse_robot_uin_ranges([{"minUin": 5, "maxUin": 1}, {"minUin": "x"}, "junk"]) == []
+    assert in_robot_uin_ranges("not-a-number", ranges) is False
+
+
+async def test_official_bot_messages_are_ignored():
+    """QQ 官方机器人发来的消息直接忽略：不入队、不唤醒、不回复。"""
+    adapter = _make_adapter()
+    adapter._robot_uin_ranges = [(3328144510, 3328144510)]
+    adapter._dispatch_frame(
+        {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 555,
+            "user_id": 3328144510,
+            "self_id": 10001,
+            "message": "[CQ:at,qq=10001] /ba 十连",
+        }
+    )
+    assert len(adapter._agent.queue) == 0  # type: ignore[attr-defined]
+    # 普通群友的同一条消息照常入队
+    adapter._dispatch_frame(
+        {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 555,
+            "user_id": 10002,
+            "self_id": 10001,
+            "message": "你好",
+        }
+    )
+    assert len(adapter._agent.queue) == 1  # type: ignore[attr-defined]
 
 
 def test_outbound_payload_builders():

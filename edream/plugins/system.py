@@ -19,7 +19,7 @@ from edream.plugins.registry import CommandEntry
 
 MANIFEST: dict[str, Any] = {
     "name": "system",
-    "version": "0.6.0",
+    "version": "0.6.1",
     "description": "系统指令：指令帮助、运行状态、管理员名单与运行维护",
     "author": "MuHan Studio",
     "api_version": 1,

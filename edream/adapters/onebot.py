@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import logging
@@ -40,6 +41,35 @@ _RECONNECT_MAX_SECONDS = 60.0
 _AT_CQ_RE = re.compile(r"\[CQ:at,([^\]]*)\]")
 # 缺 self_id 的告警只打一次，避免每条消息刷一行
 _warned_missing_self_id = False
+# NapCat / LLBot 扩展动作：官方机器人 QQ 号段（OneBot v11 标准没有「发送者是不是机器人」字段）
+_ROBOT_UIN_RANGE_ACTION = "get_robot_uin_range"
+
+
+def parse_robot_uin_ranges(data: Any) -> list[tuple[int, int]]:
+    """解析 ``get_robot_uin_range`` 的 data：``[{"minUin": ..., "maxUin": ...}, ...]``。"""
+    ranges: list[tuple[int, int]] = []
+    if not isinstance(data, list):
+        return ranges
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        try:
+            low = int(item.get("minUin"))  # type: ignore[arg-type]
+            high = int(item.get("maxUin"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if low <= high:
+            ranges.append((low, high))
+    return ranges
+
+
+def in_robot_uin_ranges(user_id: Any, ranges: list[tuple[int, int]]) -> bool:
+    """发送者是否落在官方机器人 QQ 号段内。"""
+    try:
+        uin = int(str(user_id).strip())
+    except (TypeError, ValueError):
+        return False
+    return any(low <= uin <= high for low, high in ranges)
 
 
 def _cq_at_target(params: str) -> str:
@@ -291,6 +321,8 @@ class OneBotAdapter(QQAdapter):
         self._pending: dict[str, asyncio.Future] = {}
         self._echo_counter = itertools.count(1)
         self._approve_tasks: set[asyncio.Task] = set()
+        # 官方机器人 QQ 号段：连上协议端后取一次，取不到就不过滤
+        self._robot_uin_ranges: list[tuple[int, int]] = []
 
     @property
     def detail(self) -> str:
@@ -350,7 +382,16 @@ class OneBotAdapter(QQAdapter):
                     self._ws = ws
                     interval = base  # 连上了就归位，下次断开从基础间隔重新退避
                     logger.info("OneBot 协议端已连接")
-                    await self._recv_loop(ws)
+                    # 接收循环必须先跑起来：取号段要等协议端回包，没人收帧就永远等不到
+                    recv_task = asyncio.create_task(self._recv_loop(ws))
+                    try:
+                        await self._refresh_robot_uin_ranges(ws)
+                        await recv_task
+                    finally:
+                        if not recv_task.done():
+                            recv_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await recv_task
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — 网络异常一律退避重连
@@ -396,7 +437,32 @@ class OneBotAdapter(QQAdapter):
             logger.warning("OneBot 上报帧解析失败，已忽略")
             return
         if parsed is not None:
+            if in_robot_uin_ranges(parsed.sender_id, self._robot_uin_ranges):
+                # 群里另一个 QQ 官方机器人发的消息：直接忽略，不进队列也不唤醒
+                logger.info("已忽略 QQ 官方机器人发来的消息")
+                return
             self.ingest(parsed)
+
+    async def _refresh_robot_uin_ranges(self, ws: Any) -> None:
+        """取官方机器人 QQ 号段（NapCat / LLBot 扩展）；协议端不支持就不过滤。"""
+        echo = f"edream-{next(self._echo_counter)}"
+        try:
+            result = await self._send_frame(
+                ws,
+                {"action": _ROBOT_UIN_RANGE_ACTION, "params": {}},
+                echo,
+                "获取官方机器人号段失败",
+            )
+        except Exception as exc:  # noqa: BLE001 — 扩展动作缺失 / 超时：降级为不过滤
+            logger.info(
+                "协议端不支持 %s，官方机器人消息不做过滤: %s",
+                _ROBOT_UIN_RANGE_ACTION,
+                type(exc).__name__,
+            )
+            self._robot_uin_ranges = []
+            return
+        self._robot_uin_ranges = parse_robot_uin_ranges(result.get("data"))
+        logger.info("已加载官方机器人号段: %d 段", len(self._robot_uin_ranges))
 
     def _handle_request(self, data: dict) -> None:
         """处理上报请求：好友请求按配置自动同意；群请求与其它类型忽略。"""

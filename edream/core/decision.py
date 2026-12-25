@@ -42,6 +42,18 @@ _TOOL_TAG_RE = re.compile(
     r"<(tool_calls?|function_calls?)\b[^>]*>[\s\S]*?(?:</\1\s*>|$)", re.IGNORECASE
 )
 _FENCED_BLOCK_RE = re.compile(r"```[^\n`]*\n?([\s\S]*?)```")
+# 整条都是括号内心戏（如「（安静结束，无发送）」「(不关我事，潜水)」）：模型本意是不发消息。
+# 框架自己的兜底回复（工具超限等）不算内心戏，照常发送。
+_INNER_MONOLOGUE_RE = re.compile(r"^[（(][^（）()]*[)）]$")
+_FRAMEWORK_REPLIES = frozenset({_TOOL_LIMIT_REPLY, _TOOL_BUDGET_REPLY, _TOOL_REPEAT_REPLY})
+
+
+def is_inner_monologue(text: str) -> bool:
+    """整条回复是否只是括号里的内心戏（模型在表示「这轮不发言」）。"""
+    body = (text or "").strip()
+    if not body or body in _FRAMEWORK_REPLIES:
+        return False
+    return bool(_INNER_MONOLOGUE_RE.match(body))
 
 
 def _is_tool_call_dict(item: Any) -> bool:
@@ -391,6 +403,10 @@ class DecisionEngine:
         reply = strip_tool_markup(reply)
         if not reply.strip():
             return Decision(action="silence", reason="模型返回空回复")
+        if is_inner_monologue(reply):
+            # 「（安静结束，无发送）」这类整条括号内容是模型的内心戏，不是要发出去的话
+            logger.info("模型只返回了括号内心戏，本轮不发送")
+            return Decision(action="silence", reason="模型表示这轮不发言")
         segments: tuple[str, ...] = ()
         if self._segmented_reply:
             # 分段由框架决定：模型只负责把话说完，切段与防碎片在这里做

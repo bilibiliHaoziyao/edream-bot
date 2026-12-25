@@ -5,7 +5,13 @@ from __future__ import annotations
 from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget
 from edream.config import AppConfig, ConversationConfig, MemoryConfig, ReplyConfig, WakeConfig
 from edream.core import AgentCore, MessageEvent
-from edream.core.wake import evaluate, is_command, leading_wake_word, strip_wake_word
+from edream.core.wake import (
+    evaluate,
+    is_command,
+    leading_wake_word,
+    strip_wake_word,
+    unknown_commands,
+)
 from edream.llm import LLMProvider, MockProvider
 from edream.memory.profile import UserProfileStore
 
@@ -104,6 +110,46 @@ def test_wake_word_helpers():
     assert leading_wake_word("你好忆梦", words) is None
     assert strip_wake_word("忆梦，help me", words) == "help me"
     assert strip_wake_word("没有唤醒词", words) == "没有唤醒词"
+
+
+def test_unknown_commands_are_flagged_only_for_stray_slash_messages():
+    """没登记的 /指令（@ 的不是忆梦）要能认出来，交给模型只会编出错误内容。"""
+    wake = WakeConfig()
+    stray = _group("/ba 十连", user="u2")
+    # 群里 @ 别人 + /指令：发给别的机器人的，标成待丢弃
+    assert unknown_commands([stray], wake) == [stray]
+    # @ 了忆梦自己、或点名后省略斜杠、控制台、唤醒词句首：都照常交给模型
+    assert unknown_commands([_group("/ba 十连", is_at=True)], wake) == []
+    assert unknown_commands([_group("忆梦 /ba 十连")], WakeConfig(words=["忆梦"])) == []
+    assert unknown_commands(
+        [MessageEvent(platform="console", user_id="me", content="/ba 十连")], wake
+    ) == []
+    assert unknown_commands([_group("今天周五")], wake) == []
+    assert unknown_commands([_group("/ba 十连")], WakeConfig(enabled=False)) == []
+
+
+async def test_unknown_command_does_not_reach_the_model():
+    """截图复现：@ 别的机器人 + /ba 指令 → 忆梦不该被唤醒、更不该编出抽卡结果。"""
+    llm = CountingProvider()
+    agent, adapter = _make_agent(llm=llm)
+    adapter.ingest(ParsedInbound("group", "555", "u2", "/ba 十连", msg_id="m1"))
+
+    decision = await agent.run_once()
+
+    assert decision is not None and decision.action == "silence"
+    assert llm.calls == 0 and adapter.sent == []
+
+
+async def test_unknown_command_at_self_still_reaches_the_model():
+    """@ 了忆梦自己的 /指令 照常交给模型：这是用户明确在跟忆梦说话。"""
+    llm = CountingProvider()
+    agent, adapter = _make_agent(llm=llm)
+    adapter.ingest(ParsedInbound("group", "555", "u1", "/ba 十连", msg_id="m1", is_at=True))
+
+    decision = await agent.run_once()
+
+    assert decision is not None and decision.action == "reply"
+    assert llm.calls == 1
 
 
 # ---------- 心跳路径 ----------
