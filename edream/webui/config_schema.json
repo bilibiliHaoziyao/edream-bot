@@ -18,7 +18,8 @@
     { "key": "adapters", "label": "平台接入", "desc": "添加式平台实例，在「设置 → 平台接入」里管理", "hidden": true },
     { "key": "webui", "label": "管理面板", "desc": "本面板的监听地址、端口与访问令牌" },
     { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" },
-    { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" }
+    { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" },
+    { "key": "search", "label": "联网搜索", "desc": "内置 web_search / web_fetch 的搜索后端与抓取参数" }
   ],
   "groups": {
     "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
@@ -327,7 +328,38 @@
 
     "plugins.astrbot.admins": { "label": "AstrBot 管理员", "type": "strlist", "hint": "AstrBot 插件里标了「仅管理员」的指令只对这些用户 id 生效；控制台（对话页 / CLI）始终算管理员" },
 
-    "preset.mode": { "label": "当前预设", "type": "select", "hint": "改这个值等于切换预设，会把该模式对应的字段一并覆盖；推荐在「预设」页切换，能看到会改哪些项", "options": [{"value": "aggressive", "label": "激进模式（功能全开，最费词元）"}, {"value": "balanced", "label": "均衡模式（功能与词元平衡）"}, {"value": "economy", "label": "经济模式（最省词元）"}] }
+    "preset.mode": { "label": "当前预设", "type": "select", "hint": "改这个值等于切换预设，会把该模式对应的字段一并覆盖；推荐在「预设」页切换，能看到会改哪些项", "options": [{"value": "aggressive", "label": "激进模式（功能全开，最费词元）"}, {"value": "balanced", "label": "均衡模式（功能与词元平衡）"}, {"value": "economy", "label": "经济模式（最省词元）"}] },
+
+    "search.backend": {
+      "label": "搜索后端",
+      "type": "select",
+      "hint": "选择联网搜索服务；选「关闭」时不注册 web_search 工具，web_fetch 仍可用",
+      "options": [
+        { "value": "off", "label": "关闭" },
+        { "value": "bocha", "label": "博查（Bocha）" },
+        { "value": "tavily", "label": "Tavily" },
+        { "value": "deepseek", "label": "DeepSeek 网页搜索" },
+        { "value": "custom", "label": "自定义端点" }
+      ]
+    },
+    "search.api_key": { "label": "搜索 API 密钥", "type": "secret", "hint": "所选后端的 API Key；DeepSeek 后端可留空（复用当前模型服务密钥）" },
+    "search.base_url": { "label": "自定义端点地址", "type": "str", "hint": "仅 backend=custom 时使用，例如 https://api.example.com" },
+    "search.max_results": { "label": "默认返回条数", "type": "int", "min": 1, "max": 50, "hint": "模型未指定条数时使用" },
+    "search.timeout": { "label": "搜索超时", "type": "float", "min": 1, "max": 120, "hint": "单位：秒" },
+    "search.method": { "label": "自定义请求方法", "type": "select", "hint": "仅 backend=custom 时使用", "options": [{ "value": "POST", "label": "POST" }, { "value": "GET", "label": "GET" }] },
+    "search.path": { "label": "自定义接口路径", "type": "str", "hint": "拼在端点地址之后的路径，例如 /v1/search" },
+    "search.auth_header": { "label": "鉴权头名称", "type": "str", "hint": "例如 Authorization 或 X-API-Key" },
+    "search.auth_prefix": { "label": "鉴权值前缀", "type": "str", "hint": "例如「Bearer 」（带空格）；直接放密钥可留空" },
+    "search.query_field": { "label": "搜索词字段名", "type": "str", "hint": "请求参数 / 请求体里放搜索词的字段名，例如 query" },
+    "search.count_field": { "label": "条数字段名", "type": "str", "hint": "放返回条数的字段名；留空则不传条数" },
+    "search.results_path": { "label": "结果数组路径", "type": "str", "hint": "响应 JSON 里结果数组的点路径，例如 data.webPages.value 或 results" },
+    "search.title_field": { "label": "标题字段名", "type": "str", "hint": "每条结果里标题的字段名，例如 name 或 title" },
+    "search.url_field": { "label": "链接字段名", "type": "str", "hint": "每条结果里链接的字段名，例如 url 或 link" },
+    "search.snippet_field": { "label": "摘要字段名", "type": "str", "hint": "每条结果里摘要的字段名，例如 summary 或 snippet；可留空" },
+    "search.extra_headers": { "label": "额外请求头", "type": "text", "hint": "每行一条「Key: Value」；值里可用 {api_key} 引用上面的密钥" },
+    "search.fetch_enabled": { "label": "启用网页抓取", "type": "bool", "hint": "开启后模型可用 web_fetch 读取公开网页正文（不能访问内网地址）" },
+    "search.fetch_timeout": { "label": "网页抓取超时", "type": "float", "min": 1, "max": 120, "hint": "单位：秒" },
+    "search.max_fetch_chars": { "label": "网页正文最大字符数", "type": "int", "min": 500, "max": 50000, "hint": "抓取结果回喂模型前截断到该长度" }
   },
   "key_labels": {
     "isolated": "本群独立会话",

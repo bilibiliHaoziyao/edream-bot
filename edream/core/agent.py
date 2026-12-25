@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Any, Awaitable, Callable, Sequence
 
 from edream.config import AppConfig
+from edream.config.persona_default import migrate_persona_prompt
 from edream.core.agent_delivery import AgentDeliveryMixin
 from edream.core.conversation import (
     LEGACY_KEY,
@@ -129,7 +130,14 @@ class AgentCore(AgentDeliveryMixin):
         if persona_store is not None:
             restored = persona_store.get()
             if restored:
-                self.set_persona_prompt(restored)
+                # 人格库里的旧版出厂人设（群友玩梗角色卡）也一并迁移到新默认
+                migrated = migrate_persona_prompt(restored)
+                self.set_persona_prompt(migrated or restored)
+                if migrated and migrated != restored:
+                    try:
+                        persona_store.save(migrated)
+                    except Exception:  # noqa: BLE001 — 迁移落库失败不影响本次运行
+                        logger.exception("旧版默认人格迁移落库失败")
         self.reflection: ReflectionTask | None = None
         if (
             config.memory.enabled
@@ -202,7 +210,20 @@ class AgentCore(AgentDeliveryMixin):
                 self.decision_engine.set_emotion_engine(None)
         if "relation.tier_boundaries" in keys and self.relation_engine is not None:
             self.relation_engine.set_tier_boundaries(self._config.relation.tier_boundaries)
+        if any(key.startswith("search.") for key in keys) and self._plugins is not None:
+            # 搜索后端开 / 关会增删 web_search 工具：重载内置搜索插件让工具表跟着变
+            self._spawn(self._reload_builtin_plugin("web_search"))
         logger.info("运行时配置已热更: %s", ",".join(sorted(keys)))
+
+    async def _reload_builtin_plugin(self, name: str) -> None:
+        """重载指定内置插件；插件不存在或未注册时静默跳过。"""
+        reload = getattr(self._plugins, "reload", None)
+        if not callable(reload):
+            return
+        try:
+            await reload(name)
+        except Exception as exc:  # noqa: BLE001 — 内置插件不存在（未注册）或重载失败只记日志
+            logger.info("内置插件 %s 未重载: %s", name, exc)
 
     def _spawn(self, coro: Any) -> None:
         """把热更产生的异步收尾挂到当前事件循环；没有循环时只记日志，不阻塞调用方。"""

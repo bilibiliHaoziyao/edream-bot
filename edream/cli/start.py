@@ -28,6 +28,7 @@ from edream.memory.profile import UserProfileStore
 from edream.plugins import PluginHost, PluginManager, default_plugins_dir
 from edream.plugins import builtin as builtin_plugins
 from edream.plugins import system as system_plugins
+from edream.plugins import web_search as web_search_plugins
 from edream.plugins.feed_video import BilibiliClient, FeedDedupStore, FeedVideoPlugin
 from edream.webui_api import create_webui_app
 
@@ -112,6 +113,8 @@ async def run_start(args: argparse.Namespace) -> int:
     manager.register_builtin(builtin_plugins.MANIFEST, builtin_plugins.setup)
     # 系统指令的指令名可让位：用户插件同名时优先，用户插件不会因此加载失败
     manager.register_builtin(system_plugins.MANIFEST, system_plugins.setup, yield_commands=True)
+    # 联网搜索与网页抓取：web_search 仅在配置了搜索后端时注册，web_fetch 跟随 fetch_enabled
+    manager.register_builtin(web_search_plugins.MANIFEST, web_search_plugins.setup)
     await manager.load_all()
 
     # 工具来源：插件工具 + Agent 内置工具（默认关闭）+ MCP 工具（默认关闭）

@@ -13,7 +13,6 @@ import importlib
 import importlib.util
 import inspect
 import io
-import ipaddress
 import json
 import logging
 import os
@@ -25,7 +24,6 @@ from dataclasses import dataclass, field
 from functools import cmp_to_key
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -33,6 +31,7 @@ from edream.async_utils import run_with_timeout
 from edream.config import DEFAULT_CONFIG_FILENAME
 from edream.core.admin import is_admin
 from edream.core.wake import evaluate, strip_wake_word
+from edream.net_safety import UnsafeURLError, ensure_public_url
 from edream.plugins.context import HookResult, PluginContext, PluginHost
 from edream.plugins.manifest import (
     ASTRBOT_METADATA_FILENAMES,
@@ -70,43 +69,6 @@ def default_plugins_dir(config_path: str | Path | None) -> Path:
         cwd_candidate = Path.cwd() / DEFAULT_CONFIG_FILENAME
         base = cwd_candidate.parent if cwd_candidate.is_file() else Path.home() / ".edream"
     return base / "plugins"
-
-
-async def _ensure_public_url(url: str) -> None:
-    """下载前校验 host：插件包不能来自内网 / 回环 / 链路本地 / 保留地址（SSRF 防护）。"""
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").strip().strip("[]")
-        port = parts.port
-    except ValueError as exc:
-        raise PluginError(f"下载地址不合法: {url!r}（{exc}）") from exc
-    if not host:
-        raise PluginError(f"下载地址缺少主机名: {url!r}")
-    addresses: list[str] = []
-    try:
-        addresses.append(str(ipaddress.ip_address(host)))
-    except ValueError:
-        try:
-            infos = await asyncio.get_running_loop().getaddrinfo(
-                host, port or (443 if parts.scheme == "https" else 80)
-            )
-        except OSError as exc:
-            raise PluginError(f"无法解析下载地址 {host!r}: {exc}") from exc
-        addresses = [str(info[4][0]) for info in infos]
-    for raw in addresses:
-        try:
-            ip = ipaddress.ip_address(raw.split("%", 1)[0])
-        except ValueError:
-            raise PluginError(f"下载地址 {url!r} 解析出非法 IP: {raw!r}") from None
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
-            raise PluginError(f"插件下载地址不能是内网/回环地址: {url}（解析到 {ip}）")
 
 
 @dataclass
@@ -614,7 +576,8 @@ class PluginManager:
             return f"工具 {entry.name} 执行超时"
         except Exception as exc:  # noqa: BLE001
             logger.exception("插件 %s 的工具 %s 异常", entry.plugin, entry.name)
-            return f"工具 {entry.name} 执行失败: {exc}"
+            # 异常原文可能带路径 / 凭证：只回喂类型，细节留日志
+            return f"工具 {entry.name} 执行失败（{type(exc).__name__}）"
         return "" if result is None else str(result)
 
     def match_command(self, event: Any) -> tuple[CommandEntry, str] | None:
@@ -642,7 +605,8 @@ class PluginManager:
             return f"（插件 {entry.plugin} 的 /{entry.name} 响应超时）"
         except Exception as exc:  # noqa: BLE001
             logger.exception("插件 %s 的指令 /%s 异常", entry.plugin, entry.name)
-            return f"（插件 {entry.plugin} 的 /{entry.name} 执行失败：{exc}）"
+            # 异常原文可能带路径 / 凭证：用户侧只保留类型
+            return f"（插件 {entry.plugin} 的 /{entry.name} 执行失败：{type(exc).__name__}）"
         if result is FALL_THROUGH:
             return FALL_THROUGH
         return str(result) if result else None
@@ -893,7 +857,10 @@ class PluginManager:
         try:
             async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
                 for _ in range(MAX_REDIRECTS + 1):
-                    await _ensure_public_url(current)
+                    try:
+                        await ensure_public_url(current)
+                    except UnsafeURLError as exc:
+                        raise PluginError(str(exc)) from exc
                     async with client.stream("GET", current) as resp:
                         location = resp.headers.get("location")
                         if resp.status_code in _REDIRECT_STATUS and location:
