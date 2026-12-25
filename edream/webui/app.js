@@ -2,8 +2,8 @@
    慕寒忆梦 · WebUI 管理面板逻辑
    原生 JS：hash 路由 + 五视图渲染 + fetch（相对路径，同源部署）
    API 契约以后端为准，错误统一 {"detail":"..."}
-   视觉层：蔚蓝档案风格组件（ba/ba.css + ba/ba-variants.css），
-   模板直接用 .ba-button / .ba-panel / .ba-input / .ba-options 等类名。
+   视觉层：Microsoft Fluent 2 设计令牌与组件（fluent.css），
+   模板使用 .fx-button / .fx-card / .fx-input / .fx-tabs 等 Fluent 类名。
    ============================================================ */
 'use strict';
 
@@ -64,17 +64,17 @@ let tokenPromptBlocked = false;
 
 function openTokenDialog() {
   return new Promise((resolve) => {
-    const host = document.querySelector('.ba-theme') || document.body;
+    const host = document.querySelector('.fx-theme') || document.body;
     const wrap = document.createElement('div');
     wrap.className = 'token-modal';
-    wrap.innerHTML = `<div class="ba-panel panel token-modal__box" role="dialog" aria-modal="true" aria-labelledby="token-modal-title">
+    wrap.innerHTML = `<div class="fx-card panel token-modal__box" role="dialog" aria-modal="true" aria-labelledby="token-modal-title">
       <header class="panel-head">${icon('i-alert', 'panel-icon')}<h3 id="token-modal-title">需要访问令牌</h3></header>
       <div class="panel-body">
-        <p class="ba-help">后端已启用访问令牌（配置项 webui.token），输入后继续。</p>
-        <input class="ba-input" type="password" id="token-modal-input" autocomplete="off" aria-label="访问令牌">
+        <p class="fx-help">后端已启用访问令牌（配置项 webui.token），输入后继续。</p>
+        <input class="fx-input" type="password" id="token-modal-input" autocomplete="off" aria-label="访问令牌">
         <div class="token-modal__actions">
-          <button type="button" class="ba-button ba-button--secondary" id="token-modal-cancel">取消</button>
-          <button type="button" class="ba-button" id="token-modal-ok">确定</button>
+          <button type="button" class="fx-button fx-button--secondary" id="token-modal-cancel">取消</button>
+          <button type="button" class="fx-button fx-button--primary" id="token-modal-ok">确定</button>
         </div>
       </div>
     </div>`;
@@ -215,11 +215,11 @@ function toast(msg, kind = 'success') {
 /* ---------------- 状态块 ---------------- */
 
 function loadingBox(text = '加载中…') {
-  return `<div class="state"><span class="ba-spinner" aria-hidden="true"></span><span>${esc(text)}</span></div>`;
+  return `<div class="state"><span class="fx-spinner" aria-hidden="true"></span><span>${esc(text)}</span></div>`;
 }
 
 function errorState(err, retryFn) {
-  const retry = retryFn ? `<button class="ba-button ba-button--secondary ba-button--sm" id="retry-btn">重试</button>` : '';
+  const retry = retryFn ? `<button class="fx-button fx-button--secondary fx-button--sm" id="retry-btn">重试</button>` : '';
   return `<div class="state state-error">${icon('i-alert', 'state-icon')}
     <span>加载失败</span>
     <span class="state-detail">${esc(err && err.message ? err.message : String(err))}</span>
@@ -253,12 +253,12 @@ function closeModal() {
    （例如「先选预设 → 再填配置」）。 */
 function openConfigModal({ title, html = '', size = 'md', onClose = null }) {
   closeModal();
-  const host = document.querySelector('.ba-theme') || document.body;
+  const host = document.querySelector('.fx-theme') || document.body;
   const wrap = document.createElement('div');
   wrap.className = 'ed-modal';
-  wrap.innerHTML = `<div class="ba-panel panel ed-modal__box ed-modal__box--${esc(size)}" role="dialog" aria-modal="true" aria-labelledby="ed-modal-title">
+  wrap.innerHTML = `<div class="fx-card panel ed-modal__box ed-modal__box--${esc(size)}" role="dialog" aria-modal="true" aria-labelledby="ed-modal-title">
     <header class="panel-head">${icon('i-config', 'panel-icon')}<h3 id="ed-modal-title">${esc(title)}</h3>
-      <div class="head-side"><button type="button" class="ba-button ba-button--secondary ba-button--sm" data-modal-close aria-label="关闭弹窗">关闭</button></div>
+      <div class="head-side"><button type="button" class="fx-button fx-button--secondary fx-button--sm" data-modal-close aria-label="关闭弹窗">关闭</button></div>
     </header>
     <div class="panel-body ed-modal__body">${html}</div>
   </div>`;
@@ -554,7 +554,7 @@ function relationCardHTML(r) {
       <b class="metric-value">${numOrDash(value)}</b>
     </div>`;
   };
-  return `<article class="ba-panel relation-card">
+  return `<article class="fx-card relation-card">
     <div class="relation-top">
       <span class="relation-user">${esc(r.user_id || '未知用户')}</span>
       ${tierBadge(r.tier, r.tier_label)}
@@ -576,7 +576,7 @@ function relationsSectionHTML(data) {
       ? `<div class="grid-plugins">${items.map(relationCardHTML).join('')}</div>`
       : emptyBox('暂无关系数据');
   }
-  return `<section class="ba-panel panel">
+  return `<section class="fx-card panel">
     <header class="panel-head">${icon('i-user', 'panel-icon')}<h3>关系分数</h3>
       <div class="head-side"><span class="badge badge-blue">好感 / 信任 / 综合</span></div>
     </header>
@@ -621,7 +621,7 @@ function proactiveSectionHTML(data) {
   }
   const enabledBadge = !failed && typeof data.enabled === 'boolean'
     ? `<span class="badge ${data.enabled ? 'badge-on' : 'badge-off'}">${data.enabled ? '已启用' : '未启用'}</span>` : '';
-  return `<section class="ba-panel panel">
+  return `<section class="fx-card panel">
     <header class="panel-head">${icon('i-zap', 'panel-icon')}<h3>主动状态</h3>
       <div class="head-side">${enabledBadge}</div>
     </header>
@@ -662,12 +662,12 @@ function dashboardHTML(status, dash, relations, proactive) {
     : emptyBox('暂无情绪记录');
 
   return `
-  <section class="ba-card hero-card">
-    <div class="ba-card__content">
+  <section class="fx-card hero-card">
+    <div class="hero-card__content">
       <h3>忆梦正在运行</h3>
       <p>当前人格「${esc(persona)}」 · 已陪伴 ${esc(fmtUptime(status.uptime_s))} · 版本 ${esc(version)}</p>
     </div>
-    <a class="ba-button ba-button--card" href="#/chat">去对话</a>
+    <a class="fx-button fx-button--primary" href="#/chat">去对话</a>
   </section>
 
   <div class="grid-stats">
@@ -680,23 +680,23 @@ function dashboardHTML(status, dash, relations, proactive) {
 
   <div class="grid-two">
     <div class="stack">
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>注意力队列</h3>
           <div class="head-side"><span class="badge badge-blue">每 10 秒自动刷新</span></div>
         </header>
         <div class="panel-body flush">${kvTable(queue)}</div>
       </section>
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-dashboard', 'panel-icon')}<h3>适配器状态</h3></header>
         ${adapterRows}
       </section>
     </div>
     <div class="stack">
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>情绪记录</h3></header>
         ${emotionList}
       </section>
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>记忆统计</h3></header>
         <div class="panel-body">
           <div class="mem-stats">
@@ -705,7 +705,7 @@ function dashboardHTML(status, dash, relations, proactive) {
           </div>
         </div>
       </section>
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-user', 'panel-icon')}<h3>人格设定</h3></header>
         <div class="panel-body"><p class="persona-text">${esc(dash.persona_prompt || '暂无人格设定')}</p></div>
       </section>
@@ -721,18 +721,18 @@ let chatUserId = 'user_001';
 
 async function renderChat(view) {
   view.innerHTML = `
-  <section class="ba-panel panel chat-panel">
+  <section class="fx-card panel chat-panel">
     <div class="chat-toolbar">
       <label class="chat-user" for="chat-user"><span>对话用户</span>
-        <input class="ba-input" type="text" id="chat-user" value="${esc(chatUserId)}" placeholder="输入 user_id">
+        <input class="fx-input" type="text" id="chat-user" value="${esc(chatUserId)}" placeholder="输入 user_id">
       </label>
-      <button class="ba-button ba-button--secondary ba-button--sm" id="chat-history-btn">${icon('i-refresh')}加载历史</button>
+      <button class="fx-button fx-button--secondary fx-button--sm" id="chat-history-btn">${icon('i-refresh')}加载历史</button>
     </div>
     <div class="chat-relation" id="chat-relation"><span class="hint">当前关系：加载中…</span></div>
     <div class="chat-box" id="chat-box"></div>
     <div class="chat-inputbar">
-      <input class="ba-input" type="text" id="chat-input" placeholder="给忆梦发一条消息…" autocomplete="off">
-      <button class="ba-button" id="chat-send-btn">${icon('i-send')}发送</button>
+      <input class="fx-input" type="text" id="chat-input" placeholder="给忆梦发一条消息…" autocomplete="off">
+      <button class="fx-button fx-button--primary" id="chat-send-btn">${icon('i-send')}发送</button>
     </div>
   </section>`;
 
@@ -898,20 +898,20 @@ function inferFieldType(value) {
 
 function strListRowHTML(value) {
   return `<div class="list-row">
-    <input class="ba-input" type="text" data-list-item value="${esc(value == null ? '' : value)}" aria-label="列表项">
-    <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-list-remove>删除</button>
+    <input class="fx-input" type="text" data-list-item value="${esc(value == null ? '' : value)}" aria-label="列表项">
+    <button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-list-remove>删除</button>
   </div>`;
 }
 
 function strListHTML(path, items) {
   const rows = (Array.isArray(items) ? items : []).map(strListRowHTML).join('');
   return `<div class="list-editor" data-list="${esc(path)}">${rows}
-    <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-list-add>添加一项</button>
+    <button type="button" class="fx-button fx-button--secondary fx-button--sm" data-list-add>添加一项</button>
   </div>`;
 }
 
 function jsonEditorHTML(path, value) {
-  return `<textarea class="ba-input json" data-json="${esc(path)}" spellcheck="false">${esc(JSON.stringify(value === undefined ? null : value, null, 2))}</textarea>
+  return `<textarea class="fx-input json" data-json="${esc(path)}" spellcheck="false">${esc(JSON.stringify(value === undefined ? null : value, null, 2))}</textarea>
     <span class="label-hint">JSON 格式，修改需谨慎</span>`;
 }
 
@@ -931,24 +931,24 @@ function serverCardHTML(schema, server) {
   return `<div class="server-card" data-server-row>
     <div class="server-head">
       <span class="server-title">服务器 <b data-server-index></b></span>
-      <label class="ba-switch"><input type="checkbox" data-sfield="enabled" ${server.enabled !== false ? 'checked' : ''}><span>${label('enabled')}</span></label>
-      <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-server-remove>删除</button>
+      <label class="fx-switch"><input type="checkbox" data-sfield="enabled" ${server.enabled !== false ? 'checked' : ''}><span>${label('enabled')}</span></label>
+      <button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-server-remove>删除</button>
     </div>
     <div class="server-grid">
       <label class="server-field"><span class="server-label">${label('name')}${hint('name')}</span>
-        <input class="ba-input" type="text" data-sfield="name" value="${esc(server.name || '')}"></label>
+        <input class="fx-input" type="text" data-sfield="name" value="${esc(server.name || '')}"></label>
       <label class="server-field"><span class="server-label">${label('transport')}</span>
-        <select class="ba-input" data-sfield="transport">${options}</select></label>
+        <select class="fx-input" data-sfield="transport">${options}</select></label>
       <label class="server-field"><span class="server-label">${label('timeout')}</span>
-        <input class="ba-input" type="number" step="any" min="0" data-sfield="timeout" value="${esc(server.timeout == null ? 30 : server.timeout)}"></label>
+        <input class="fx-input" type="number" step="any" min="0" data-sfield="timeout" value="${esc(server.timeout == null ? 30 : server.timeout)}"></label>
       <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('command')}${hint('command')}</span>
-        <input class="ba-input" type="text" data-sfield="command" value="${esc(server.command || '')}"></label>
+        <input class="fx-input" type="text" data-sfield="command" value="${esc(server.command || '')}"></label>
       <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('args')}${hint('args')}</span>
-        <textarea class="ba-input" data-sfield="args" rows="3">${esc(args)}</textarea></label>
+        <textarea class="fx-input" data-sfield="args" rows="3">${esc(args)}</textarea></label>
       <label class="server-field" data-stdio-only${stdioHidden}><span class="server-label">${label('env')}${hint('env')}</span>
-        <textarea class="ba-input" data-sfield="env" rows="3">${esc(env)}</textarea></label>
+        <textarea class="fx-input" data-sfield="env" rows="3">${esc(env)}</textarea></label>
       <label class="server-field" data-remote-only${remoteHidden}><span class="server-label">${label('url')}${hint('url')}</span>
-        <input class="ba-input" type="text" data-sfield="url" value="${esc(server.url || '')}"></label>
+        <input class="fx-input" type="text" data-sfield="url" value="${esc(server.url || '')}"></label>
     </div>
   </div>`;
 }
@@ -956,14 +956,14 @@ function serverCardHTML(schema, server) {
 function serversHTML(schema, path, servers) {
   const rows = (Array.isArray(servers) ? servers : []).map((s) => serverCardHTML(schema, s || {})).join('');
   return `<div class="servers" data-servers="${esc(path)}">${rows}
-    <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-server-add>添加 MCP 服务器</button>
+    <button type="button" class="fx-button fx-button--secondary fx-button--sm" data-server-add>添加 MCP 服务器</button>
   </div>`;
 }
 
 function groupMapHTML(schema, path, groups) {
   const entries = Object.entries(groups || {});
   if (!entries.length) {
-    return `<p class="ba-help">暂无逐群配置。如需单独设置某个群，可在配置文件的 [conversation.groups."群号"] 中添加。</p>`;
+    return `<p class="fx-help">暂无逐群配置。如需单独设置某个群，可在配置文件的 [conversation.groups."群号"] 中添加。</p>`;
   }
   return entries.map(([gid, group]) => {
     const cfg = group && typeof group === 'object' ? group : {};
@@ -980,12 +980,12 @@ function controlHTML(schema, path, value, type, id) {
   const spec = schema.fields[path] || {};
   const common = `data-path="${esc(path)}"`;
   if (type === 'bool') {
-    return { hasId: true, html: `<span class="ba-switch">
+    return { hasId: true, html: `<span class="fx-switch">
       <input type="checkbox" id="${esc(id)}" ${common} data-vtype="bool" ${value ? 'checked' : ''}>
     </span>` };
   }
   if (type === 'nullbool') {
-    return { hasId: true, html: `<select class="ba-input" id="${esc(id)}" ${common} data-vtype="nullbool">
+    return { hasId: true, html: `<select class="fx-input" id="${esc(id)}" ${common} data-vtype="nullbool">
       <option value="" ${value == null ? 'selected' : ''}>跟随默认</option>
       <option value="true" ${value === true ? 'selected' : ''}>本群独立会话</option>
       <option value="false" ${value === false ? 'selected' : ''}>本群不独立</option>
@@ -995,7 +995,7 @@ function controlHTML(schema, path, value, type, id) {
     const attrs = [`step="${type === 'int' ? '1' : 'any'}"`];
     if (typeof spec.min === 'number') attrs.push(`min="${spec.min}"`);
     if (typeof spec.max === 'number') attrs.push(`max="${spec.max}"`);
-    return { hasId: true, html: `<input class="ba-input" type="number" id="${esc(id)}" ${common}
+    return { hasId: true, html: `<input class="fx-input" type="number" id="${esc(id)}" ${common}
       data-vtype="num" data-ntype="${type}" ${attrs.join(' ')} value="${esc(value == null ? '' : value)}">` };
   }
   if (type === 'select') {
@@ -1003,21 +1003,21 @@ function controlHTML(schema, path, value, type, id) {
     const known = options.some((o) => o.value === value);
     const extra = known ? '' : `<option value="${esc(value)}" selected>${esc(value)}（当前值）</option>`;
     const body = options.map((o) => `<option value="${esc(o.value)}" ${o.value === value ? 'selected' : ''}>${esc(o.label || o.value)}</option>`).join('');
-    return { hasId: true, html: `<select class="ba-input" id="${esc(id)}" ${common} data-vtype="str">${extra}${body}</select>` };
+    return { hasId: true, html: `<select class="fx-input" id="${esc(id)}" ${common} data-vtype="str">${extra}${body}</select>` };
   }
   if (type === 'text') {
-    return { hasId: true, html: `<textarea class="ba-input${path.endsWith('prompt') ? ' prompt' : ''}" id="${esc(id)}" ${common} data-vtype="str">${esc(value)}</textarea>` };
+    return { hasId: true, html: `<textarea class="fx-input${path.endsWith('prompt') ? ' prompt' : ''}" id="${esc(id)}" ${common} data-vtype="str">${esc(value)}</textarea>` };
   }
   if (type === 'secret') {
     /* 已保存的密钥只回掩码：显示成占位符而不是真实值；没动过就原样提交掩码 */
     const masked = value === SECRET_MASK;
-    return { hasId: true, html: `<input class="ba-input" type="password" id="${esc(id)}" ${common} data-vtype="str" data-secret="1"${masked ? ' data-masked="1"' : ''} autocomplete="off" value="${esc(masked ? '' : value)}"${masked ? ` placeholder="${SECRET_MASK}"` : ''}>` };
+    return { hasId: true, html: `<input class="fx-input" type="password" id="${esc(id)}" ${common} data-vtype="str" data-secret="1"${masked ? ' data-masked="1"' : ''} autocomplete="off" value="${esc(masked ? '' : value)}"${masked ? ` placeholder="${SECRET_MASK}"` : ''}>` };
   }
   if (type === 'strlist') return { hasId: false, html: strListHTML(path, value) };
   if (type === 'servers') return { hasId: false, html: serversHTML(schema, path, value) };
   if (type === 'group_map') return { hasId: false, html: groupMapHTML(schema, path, value) };
   if (type === 'json') return { hasId: false, html: jsonEditorHTML(path, value) };
-  return { hasId: true, html: `<input class="ba-input" type="text" id="${esc(id)}" ${common} data-vtype="str" value="${esc(value)}">` };
+  return { hasId: true, html: `<input class="fx-input" type="text" id="${esc(id)}" ${common} data-vtype="str" value="${esc(value)}">` };
 }
 
 /* 预设共管字段的标注：path -> { label, matched, preset_value }，由 /api/presets 提供 */
@@ -1074,18 +1074,18 @@ function configEntriesHTML(schema, basePath, obj) {
 
 function configSectionHTML(schema, section, obj) {
   const resetBtn = section.key === 'persona'
-    ? `<div class="panel-body"><button type="button" class="ba-button ba-button--secondary ba-button--sm" id="persona-reset-btn">恢复默认人设</button>
-       <button type="button" class="ba-button ba-button--secondary ba-button--sm" id="persona-tune-btn">人设微调</button>
+    ? `<div class="panel-body"><button type="button" class="fx-button fx-button--secondary fx-button--sm" id="persona-reset-btn">恢复默认人设</button>
+       <button type="button" class="fx-button fx-button--secondary fx-button--sm" id="persona-tune-btn">人设微调</button>
        <span class="label-hint">「恢复默认人设」把「人格设定」恢复为出厂默认文本；「人设微调」按 5–10 条示例生成人设补充</span></div>`
     : section.key === 'tts'
-      ? `<div class="panel-body"><button type="button" class="ba-button ba-button--secondary ba-button--sm" id="tts-preview-btn">试听语音</button>
+      ? `<div class="panel-body"><button type="button" class="fx-button fx-button--secondary fx-button--sm" id="tts-preview-btn">试听语音</button>
        <span class="label-hint">用当前配置合成一句测试语音，播放确认音色与接口是否可用</span>
        <div id="tts-preview-result"></div></div>`
       : '';
-  return `<section class="ba-options-panel config-section" data-section="${esc(section.key)}" role="tabpanel" hidden>
-    <div class="ba-option-group">
-      <h3 class="ba-option-title">${esc(section.label)}</h3>
-      ${section.desc ? `<p class="ba-help section-desc">${esc(section.desc)}</p>` : ''}
+  return `<section class="fx-panel config-section" data-section="${esc(section.key)}" role="tabpanel" hidden>
+    <div class="fx-group">
+      <h3 class="fx-group-title">${esc(section.label)}</h3>
+      ${section.desc ? `<p class="fx-help section-desc">${esc(section.desc)}</p>` : ''}
       ${resetBtn}
       ${configEntriesHTML(schema, section.key, obj)}
     </div>
@@ -1296,20 +1296,20 @@ async function previewTts(btn) {
 /* 人设微调弹窗：填 5–10 条他人消息 + 期望输出，生成人设补充并追加进「人格设定」 */
 function personaTuneFormHTML() {
   const rows = Array.from({ length: 5 }, (_, index) => `<div class="list-row">
-    <input class="ba-input" type="text" data-tune-msg aria-label="他人消息第 ${index + 1} 条">
-    <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-tune-remove>删除</button>
+    <input class="fx-input" type="text" data-tune-msg aria-label="他人消息第 ${index + 1} 条">
+    <button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-tune-remove>删除</button>
   </div>`).join('');
   return `<form class="adapter-form" id="persona-tune-form" onsubmit="return false">
-    <p class="ba-help">填写 5–10 条他人说过的话，再写一句期望忆梦怎么回的（语气 / 用词 / 态度），模型会总结一段人设补充，追加到「人格设定」里。</p>
+    <p class="fx-help">填写 5–10 条他人说过的话，再写一句期望忆梦怎么回的（语气 / 用词 / 态度），模型会总结一段人设补充，追加到「人格设定」里。</p>
     <div class="list-editor" data-tune-messages>${rows}
-      <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-tune-add>添加一条消息</button>
+      <button type="button" class="fx-button fx-button--secondary fx-button--sm" data-tune-add>添加一条消息</button>
     </div>
     <label class="field field-wide"><span class="field-label"><span class="label-text">期望输出</span>
       <span class="label-hint">描述你希望忆梦在这类对话里的做法或回复风格</span></span>
-      <span class="field-control"><textarea class="ba-input" id="persona-tune-expected" rows="3" placeholder="例如：先接住对方的情绪，再用轻松的语气回应，不要长篇大论"></textarea></span></label>
+      <span class="field-control"><textarea class="fx-input" id="persona-tune-expected" rows="3" placeholder="例如：先接住对方的情绪，再用轻松的语气回应，不要长篇大论"></textarea></span></label>
     <div class="form-row">
-      <button type="button" class="ba-button ba-button--secondary" id="persona-tune-cancel">取消</button>
-      <button type="button" class="ba-button" id="persona-tune-save">生成并应用</button>
+      <button type="button" class="fx-button fx-button--secondary" id="persona-tune-cancel">取消</button>
+      <button type="button" class="fx-button fx-button--primary" id="persona-tune-save">生成并应用</button>
     </div>
     <div id="persona-tune-error"></div>
   </form>`;
@@ -1341,8 +1341,8 @@ function openPersonaTune(onDone) {
         return;
       }
       btn.insertAdjacentHTML('beforebegin', `<div class="list-row">
-        <input class="ba-input" type="text" data-tune-msg aria-label="他人消息">
-        <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-tune-remove>删除</button>
+        <input class="fx-input" type="text" data-tune-msg aria-label="他人消息">
+        <button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-tune-remove>删除</button>
       </div>`);
       guard();
       return;
@@ -1427,30 +1427,29 @@ async function renderConfig(view) {
 
     view.innerHTML = `
       <div class="config-root${configState.showKeys ? ' show-keys' : ''}" id="config-root">
-        <section class="ba-panel panel config-toolbar">
+        <section class="fx-card panel config-toolbar">
           <header class="panel-head">${icon('i-config', 'panel-icon')}<h3>忆梦配置</h3>
             <div class="head-side">
               <span class="badge badge-warn" id="config-dirty" hidden>有未保存的修改</span>
-              <label class="ba-switch"><input type="checkbox" id="config-show-keys" ${configState.showKeys ? 'checked' : ''}><span>显示字段名</span></label>
-              <button class="ba-button ba-button--secondary" id="config-reload-btn">${icon('i-refresh')}重新载入</button>
-              <button class="ba-button" id="config-save-btn">${icon('i-save')}保存配置</button>
+              <label class="fx-switch"><input type="checkbox" id="config-show-keys" ${configState.showKeys ? 'checked' : ''}><span>显示字段名</span></label>
+              <button class="fx-button fx-button--secondary" id="config-reload-btn">${icon('i-refresh')}重新载入</button>
+              <button class="fx-button fx-button--primary" id="config-save-btn">${icon('i-save')}保存配置</button>
             </div>
           </header>
           <div class="panel-body config-search">
-            <input class="ba-input" type="search" id="config-search" placeholder="搜索设置项，例如：端口、记忆、免打扰" aria-label="搜索设置项" value="${esc(configState.query)}">
+            <input class="fx-input" type="search" id="config-search" placeholder="搜索设置项，例如：端口、记忆、免打扰" aria-label="搜索设置项" value="${esc(configState.query)}">
             <span class="hint" id="config-search-count"></span>
           </div>
           ${schemaOk ? '' : '<div class="panel-body"><div class="error-banner">配置说明加载失败，暂时显示原始字段名。</div></div>'}
           ${configNoticeHTML()}
         </section>
-        <div class="ba-options config-options">
-          <nav class="ba-options-nav config-nav" id="config-nav" aria-label="配置分组">
+        <div class="fx-split config-options">
+          <nav class="fx-tabs config-nav" id="config-nav" aria-label="配置分组">
             <div class="config-nav-inner" role="tablist" aria-label="配置分组">
-              ${sections.map((s) => `<button type="button" role="tab" class="ba-options-tab config-nav-item" data-target="${esc(s.key)}" aria-selected="false">${esc(s.label)}</button>`).join('')}
+              ${sections.map((s) => `<button type="button" role="tab" class="fx-tab config-nav-item" data-target="${esc(s.key)}" aria-selected="false">${esc(s.label)}</button>`).join('')}
             </div>
-            <svg class="ba-motifs" aria-hidden="true"><use href="ba/icons/navigation.svg#motifs"/></svg>
           </nav>
-          <div class="ba-options-pane config-panes">
+          <div class="fx-pane config-panes">
             ${sections.map((s) => configSectionHTML(schemaData, s, config[s.key])).join('')}
           </div>
         </div>
@@ -1611,7 +1610,7 @@ function adapterCardHTML(inst) {
   const callback = inst.callback && inst.callback.url
     ? `<div class="adapter-callback"><span class="label-hint">回调地址 <code>${esc(inst.callback.url)}</code>${inst.callback.note ? `，${esc(inst.callback.note)}` : ''}</span></div>`
     : '';
-  return `<article class="ba-panel plugin-card">
+  return `<article class="fx-card plugin-card">
     <div class="plugin-top">
       ${icon('i-activity', 'panel-icon')}
       <span class="plugin-name">${esc(inst.name)}</span>
@@ -1623,17 +1622,17 @@ function adapterCardHTML(inst) {
     ${riskNoticeHTML(inst.risk)}
     ${callback}
     <div class="plugin-foot">
-      <button class="ba-button ba-button--sm ba-button--secondary" data-adapter-act="edit" data-id="${esc(inst.id)}"${inst.type_available ? '' : ' disabled'}>编辑</button>
-      <button class="ba-button ba-button--sm ba-button--secondary" data-adapter-act="toggle" data-id="${esc(inst.id)}">${inst.enabled ? '停用' : '启用'}</button>
-      <button class="ba-button ba-button--sm ba-button--secondary" data-adapter-act="restart" data-id="${esc(inst.id)}">重启</button>
-      <button class="ba-button ba-button--sm ba-button--white btn-danger" data-adapter-act="delete" data-id="${esc(inst.id)}">删除</button>
+      <button class="fx-button fx-button--secondary fx-button--sm" data-adapter-act="edit" data-id="${esc(inst.id)}"${inst.type_available ? '' : ' disabled'}>编辑</button>
+      <button class="fx-button fx-button--secondary fx-button--sm" data-adapter-act="toggle" data-id="${esc(inst.id)}">${inst.enabled ? '停用' : '启用'}</button>
+      <button class="fx-button fx-button--secondary fx-button--sm" data-adapter-act="restart" data-id="${esc(inst.id)}">重启</button>
+      <button class="fx-button fx-button--secondary fx-button--sm btn-danger" data-adapter-act="delete" data-id="${esc(inst.id)}">删除</button>
     </div>
   </article>`;
 }
 
 function adapterTypeCardHTML(type) {
   const docsUrl = safeUrl(type.docs_url);
-  return `<article class="ba-panel plugin-card">
+  return `<article class="fx-card plugin-card">
     <div class="plugin-top">
       ${icon('i-plugin', 'panel-icon')}
       <span class="plugin-name">${esc(type.label)}</span>
@@ -1642,8 +1641,8 @@ function adapterTypeCardHTML(type) {
     <p class="plugin-desc">${esc(type.description || '')}</p>
     ${riskNoticeHTML(type.risk)}
     <div class="plugin-foot">
-      <button class="ba-button ba-button--sm" data-adapter-add="${esc(type.type)}">添加</button>
-      ${docsUrl ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(docsUrl)}" target="_blank" rel="noopener noreferrer">接入文档</a>` : ''}
+      <button class="fx-button fx-button--primary fx-button--sm" data-adapter-add="${esc(type.type)}">添加</button>
+      ${docsUrl ? `<a class="fx-button fx-button--secondary fx-button--sm" href="${esc(docsUrl)}" target="_blank" rel="noopener noreferrer">接入文档</a>` : ''}
     </div>
   </article>`;
 }
@@ -1656,20 +1655,20 @@ function adapterFieldHTML(field, value, masked) {
   const common = `id="${id}" data-afield="${esc(field.name)}" data-ftype="${esc(field.type)}"`;
   let control;
   if (field.type === 'bool') {
-    control = `<span class="ba-switch"><input type="checkbox" ${common}${value ? ' checked' : ''}><span>开启</span></span>`;
+    control = `<span class="fx-switch"><input type="checkbox" ${common}${value ? ' checked' : ''}><span>开启</span></span>`;
   } else if (field.type === 'select') {
     const options = (field.options || []).map((option) => `<option value="${esc(option.value)}"${String(option.value) === String(value) ? ' selected' : ''}>${esc(option.label || option.value)}</option>`).join('');
-    control = `<select class="ba-input" ${common}>${options}</select>`;
+    control = `<select class="fx-input" ${common}>${options}</select>`;
   } else if (field.type === 'int' || field.type === 'float') {
-    control = `<input class="ba-input" type="number" step="${field.type === 'int' ? '1' : 'any'}" ${common} value="${esc(value == null ? '' : value)}">`;
+    control = `<input class="fx-input" type="number" step="${field.type === 'int' ? '1' : 'any'}" ${common} value="${esc(value == null ? '' : value)}">`;
   } else if (field.type === 'text' || field.type === 'strlist') {
     const text = Array.isArray(value) ? value.join('\n') : (value == null ? '' : String(value));
-    control = `<textarea class="ba-input" rows="3" ${common}${field.type === 'strlist' ? ' placeholder="每行一个"' : ''}>${esc(text)}</textarea>`;
+    control = `<textarea class="fx-input" rows="3" ${common}${field.type === 'strlist' ? ' placeholder="每行一个"' : ''}>${esc(text)}</textarea>`;
   } else if (field.type === 'secret') {
-    control = `<div class="form-row"><input class="ba-input" type="password" autocomplete="off" ${common} data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">
-      ${masked ? `<button type="button" class="ba-button ba-button--sm ba-button--white btn-danger" data-clear-secret="${esc(field.name)}">清除</button>` : ''}</div>`;
+    control = `<div class="form-row"><input class="fx-input" type="password" autocomplete="off" ${common} data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">
+      ${masked ? `<button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-clear-secret="${esc(field.name)}">清除</button>` : ''}</div>`;
   } else {
-    control = `<input class="ba-input" type="text" ${common} value="${esc(value == null ? '' : value)}">`;
+    control = `<input class="fx-input" type="text" ${common} value="${esc(value == null ? '' : value)}">`;
   }
   return `<div class="field">
     <div class="field-label"><span class="label-text">${esc(field.label)}</span>${required}${hint}</div>
@@ -1684,25 +1683,25 @@ function adapterFormHTML(type, inst) {
     field.type === 'secret' && config[field.name] === SECRET_MASK,
   )).join('');
   return `<div class="adapter-form" id="adapter-form" data-type="${esc(type.type)}"${inst ? ` data-id="${esc(inst.id)}"` : ''}>
-    ${type.description ? `<p class="ba-help">${esc(type.description)}</p>` : ''}
+    ${type.description ? `<p class="fx-help">${esc(type.description)}</p>` : ''}
     ${riskNoticeHTML(type.risk)}
     ${fields}
     <div class="field">
       <label class="field-label" for="af-name"><span class="label-text">显示名称</span><span class="label-hint">选填；留空用平台类型名</span></label>
-      <div class="field-control"><input class="ba-input" type="text" id="af-name" value="${esc(inst ? inst.name : '')}"></div>
+      <div class="field-control"><input class="fx-input" type="text" id="af-name" value="${esc(inst ? inst.name : '')}"></div>
     </div>
     ${inst ? '' : `<div class="field">
       <label class="field-label" for="af-id"><span class="label-text">实例 id</span><span class="label-hint">选填；小写字母、数字、下划线、连字符。留空自动生成。它是消息的路由键，添加后不能改</span></label>
-      <div class="field-control"><input class="ba-input" type="text" id="af-id" placeholder="${esc(type.type)}"></div>
+      <div class="field-control"><input class="fx-input" type="text" id="af-id" placeholder="${esc(type.type)}"></div>
     </div>`}
     <div class="field">
       <div class="field-label"><span class="label-text">启用</span><span class="label-hint">关闭后保留配置但不启动</span></div>
-      <div class="field-control"><span class="ba-switch"><input type="checkbox" id="af-enabled"${!inst || inst.enabled ? ' checked' : ''}><span>保存后立即启动</span></span></div>
+      <div class="field-control"><span class="fx-switch"><input type="checkbox" id="af-enabled"${!inst || inst.enabled ? ' checked' : ''}><span>保存后立即启动</span></span></div>
     </div>
     <div id="adapter-form-error"></div>
     <div class="plugin-foot">
-      <button type="button" class="ba-button" id="adapter-save">${icon('i-save')}保存</button>
-      <button type="button" class="ba-button ba-button--secondary" id="adapter-cancel">取消</button>
+      <button type="button" class="fx-button fx-button--primary" id="adapter-save">${icon('i-save')}保存</button>
+      <button type="button" class="fx-button fx-button--secondary" id="adapter-cancel">取消</button>
     </div>
   </div>`;
 }
@@ -1827,15 +1826,15 @@ async function renderPlatforms(view) {
     const instances = Array.isArray(data.instances) ? data.instances : [];
     const types = Array.isArray(data.types) ? data.types : [];
     view.innerHTML = `
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>已添加的平台</h3>
           <div class="head-side">
-            <button class="ba-button ba-button--sm" id="adapters-add-btn">${icon('i-plugin')}添加平台</button>
-            <button class="ba-button ba-button--secondary ba-button--sm" id="adapters-refresh">${icon('i-refresh')}刷新</button>
+            <button class="fx-button fx-button--primary fx-button--sm" id="adapters-add-btn">${icon('i-plugin')}添加平台</button>
+            <button class="fx-button fx-button--secondary fx-button--sm" id="adapters-refresh">${icon('i-refresh')}刷新</button>
           </div>
         </header>
         <div class="panel-body">
-          <p class="ba-help">添加、修改、停用、删除都即时生效，不用重启服务；同一种平台可以添加多个实例。</p>
+          <p class="fx-help">添加、修改、停用、删除都即时生效，不用重启服务；同一种平台可以添加多个实例。</p>
           ${instances.length ? `<div class="grid-plugins">${instances.map(adapterCardHTML).join('')}</div>` : emptyBox('还没有添加任何平台接入，点右上角「添加平台」开始')}
         </div>
       </section>`;
@@ -1857,7 +1856,7 @@ async function renderPlatforms(view) {
       title: '选择要添加的平台',
       size: 'lg',
       html: types.length
-        ? `<p class="ba-help">选一种平台，接着填写它的配置；填好必填项才能保存。</p>
+        ? `<p class="fx-help">选一种平台，接着填写它的配置；填好必填项才能保存。</p>
            <div class="grid-plugins">${types.map(adapterTypeCardHTML).join('')}</div>`
         : emptyBox('没有可添加的平台类型（插件未加载或已卸载）'),
     });
@@ -1930,7 +1929,7 @@ function providerCardHTML(provider) {
   const effort = provider.thinking_effort
     ? `<span class="badge badge-blue">思考：${esc(THINKING_EFFORT_LABELS[provider.thinking_effort] || provider.thinking_effort)}</span>`
     : '';
-  return `<article class="ba-panel plugin-card${provider.active ? ' preset-card--active' : ''}">
+  return `<article class="fx-card plugin-card${provider.active ? ' preset-card--active' : ''}">
     <div class="plugin-top">
       ${icon('i-database', 'panel-icon')}
       <span class="plugin-name">${esc(provider.name)}</span>
@@ -1939,9 +1938,9 @@ function providerCardHTML(provider) {
     </div>
     <div class="plugin-counts">${isMock ? '离线 Mock' : esc(provider.base_url)} · 模型 <code>${esc(provider.model || '未选')}</code></div>
     <div class="plugin-foot">
-      ${provider.active ? '' : `<button class="ba-button ba-button--sm" data-provider-act="activate" data-id="${esc(provider.id)}">设为当前</button>`}
-      <button class="ba-button ba-button--sm ba-button--secondary" data-provider-act="edit" data-id="${esc(provider.id)}">编辑</button>
-      ${provider.active ? '' : `<button class="ba-button ba-button--sm ba-button--white btn-danger" data-provider-act="delete" data-id="${esc(provider.id)}">删除</button>`}
+      ${provider.active ? '' : `<button class="fx-button fx-button--primary fx-button--sm" data-provider-act="activate" data-id="${esc(provider.id)}">设为当前</button>`}
+      <button class="fx-button fx-button--secondary fx-button--sm" data-provider-act="edit" data-id="${esc(provider.id)}">编辑</button>
+      ${provider.active ? '' : `<button class="fx-button fx-button--secondary fx-button--sm btn-danger" data-provider-act="delete" data-id="${esc(provider.id)}">删除</button>`}
     </div>
   </article>`;
 }
@@ -1954,12 +1953,12 @@ function deepseekStatusHTML(ds) {
   const balance = ds.balance
     ? (ds.balance.balances || []).map((b) => `<span class="relation-inline">${esc(b.currency)} 余额 <b>${esc(b.total)}</b>（赠金 ${esc(b.granted)} / 充值 ${esc(b.topped_up)}）</span>`).join(' ')
     : `<span class="hint">${esc(ds.error || '未配置密钥，无法查询余额')}</span>`;
-  return `<section class="ba-panel panel">
+  return `<section class="fx-card panel">
     <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>DeepSeek 服务状态</h3>
       <div class="head-side">${badge}</div>
     </header>
     <div class="panel-body">
-      <p class="ba-help">${esc(ds.window || '')}（周末全天空闲；空闲时段价格为高峰的一半）</p>
+      <p class="fx-help">${esc(ds.window || '')}（周末全天空闲；空闲时段价格为高峰的一半）</p>
       ${balance}
     </div>
   </section>`;
@@ -1982,7 +1981,7 @@ function thinkingEffortOptionsHTML(current) {
 
 function providerPresetCardHTML(preset) {
   const keyUrl = safeUrl(preset.key_url);
-  return `<article class="ba-panel plugin-card">
+  return `<article class="fx-card plugin-card">
     <div class="plugin-top">
       ${icon('i-zap', 'panel-icon')}
       <span class="plugin-name">${esc(preset.label)}</span>
@@ -1991,8 +1990,8 @@ function providerPresetCardHTML(preset) {
     </div>
     <p class="plugin-desc">${esc(preset.note || preset.base_url || '选这个预设后只需要填 API Key')}</p>
     <div class="plugin-foot">
-      <button class="ba-button ba-button--sm" data-provider-add="${esc(preset.key)}">添加</button>
-      ${keyUrl ? `<a class="ba-button ba-button--sm ba-button--secondary" href="${esc(keyUrl)}" target="_blank" rel="noopener noreferrer">获取密钥</a>` : ''}
+      <button class="fx-button fx-button--primary fx-button--sm" data-provider-add="${esc(preset.key)}">添加</button>
+      ${keyUrl ? `<a class="fx-button fx-button--secondary fx-button--sm" href="${esc(keyUrl)}" target="_blank" rel="noopener noreferrer">获取密钥</a>` : ''}
     </div>
   </article>`;
 }
@@ -2005,54 +2004,54 @@ function providerFormHTML(data, presetKey, provider) {
   const masked = isEdit && provider.api_key === SECRET_MASK;
   const models = isEdit ? (provider.models || []) : [];
   const connection = isMock
-    ? '<p class="ba-help">离线 Mock：不联网，按固定规则回话，用于演示与自检。</p>'
+    ? '<p class="fx-help">离线 Mock：不联网，按固定规则回话，用于演示与自检。</p>'
     : `<div class="field">
       <label class="field-label" for="pf-base-url"><span class="label-text">接口地址</span><span class="badge badge-warn">必填</span><span class="label-hint">OpenAI 兼容接口的根地址，通常以 /v1 结尾</span></label>
-      <div class="field-control"><input class="ba-input" type="text" id="pf-base-url" value="${esc(isEdit ? provider.base_url : (preset ? preset.base_url : ''))}" placeholder="https://api.example.com/v1"></div>
+      <div class="field-control"><input class="fx-input" type="text" id="pf-base-url" value="${esc(isEdit ? provider.base_url : (preset ? preset.base_url : ''))}" placeholder="https://api.example.com/v1"></div>
     </div>
     <div class="field">
       <label class="field-label" for="pf-api-key"><span class="label-text">API 密钥</span><span class="label-hint">${preset && preset.local ? '本地推理一般留空即可' : '只保存在本机配置文件'}</span></label>
       <div class="field-control"><div class="form-row">
-        <input class="ba-input" type="password" id="pf-api-key" autocomplete="off" data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">
-        ${masked ? '<button type="button" class="ba-button ba-button--sm ba-button--white btn-danger" id="pf-clear-key">清除</button>' : ''}
+        <input class="fx-input" type="password" id="pf-api-key" autocomplete="off" data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">
+        ${masked ? '<button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" id="pf-clear-key">清除</button>' : ''}
       </div></div>
     </div>
     <div class="field">
       <label class="field-label" for="pf-model"><span class="label-text">模型</span><span class="badge badge-warn">必填</span><span class="label-hint">${preset && !preset.models_api ? esc(preset.note || '该服务没有模型列表接口，请手动填写模型名') : '可以先「获取模型列表」，再从下拉里选'}</span></label>
       <div class="field-control"><div class="form-row">
-        <input class="ba-input" type="text" id="pf-model" list="pf-models" value="${esc(isEdit ? provider.model : '')}" placeholder="例如 gpt-4o-mini">
-        <button type="button" class="ba-button ba-button--sm ba-button--secondary" id="pf-fetch">获取模型列表</button>
+        <input class="fx-input" type="text" id="pf-model" list="pf-models" value="${esc(isEdit ? provider.model : '')}" placeholder="例如 gpt-4o-mini">
+        <button type="button" class="fx-button fx-button--secondary fx-button--sm" id="pf-fetch">获取模型列表</button>
       </div><datalist id="pf-models">${models.map((model) => `<option value="${esc(model)}"></option>`).join('')}</datalist></div>
     </div>`;
   return `<div class="adapter-form" id="provider-form" data-preset="${esc(isEdit ? '' : presetKey)}"${isEdit ? ` data-id="${esc(provider.id)}"` : ''}>
-    ${preset && preset.note ? `<p class="ba-help">${esc(preset.note)}</p>` : ''}
+    ${preset && preset.note ? `<p class="fx-help">${esc(preset.note)}</p>` : ''}
     ${connection}
     <div class="field">
       <label class="field-label" for="pf-name"><span class="label-text">显示名称</span><span class="label-hint">选填；留空用服务 id</span></label>
-      <div class="field-control"><input class="ba-input" type="text" id="pf-name" value="${esc(isEdit ? provider.name : '')}"></div>
+      <div class="field-control"><input class="fx-input" type="text" id="pf-name" value="${esc(isEdit ? provider.name : '')}"></div>
     </div>
     ${isEdit ? '' : `<div class="field">
       <label class="field-label" for="pf-id"><span class="label-text">服务 id</span><span class="label-hint">选填；小写字母、数字、下划线、连字符。留空用预设名，添加后不能改</span></label>
-      <div class="field-control"><input class="ba-input" type="text" id="pf-id" placeholder="${esc(presetKey || 'llm')}"></div>
+      <div class="field-control"><input class="fx-input" type="text" id="pf-id" placeholder="${esc(presetKey || 'llm')}"></div>
     </div>`}
     <div class="field">
       <label class="field-label" for="pf-thinking-effort"><span class="label-text">思考强度</span><span class="label-hint">单独控制本服务的推理强度；「跟随全局配置」用「配置 → 语言模型 → 思考强度」</span></label>
-      <div class="field-control"><select class="ba-input" id="pf-thinking-effort">${thinkingEffortOptionsHTML(isEdit ? (provider.thinking_effort || '') : '')}</select></div>
+      <div class="field-control"><select class="fx-input" id="pf-thinking-effort">${thinkingEffortOptionsHTML(isEdit ? (provider.thinking_effort || '') : '')}</select></div>
     </div>
     <div class="field">
       <div class="field-label"><span class="label-text">原生联网搜索</span><span class="label-hint">仅支持的服务需要（小米 MiMo / DeepSeek）：由服务端工具直接联网搜索，本地工具不再提供 web_search</span></div>
-      <div class="field-control"><span class="ba-switch"><input type="checkbox" id="pf-native-search"${isEdit && provider.native_search ? ' checked' : ''}><span>启用服务端联网搜索</span></span></div>
+      <div class="field-control"><span class="fx-switch"><input type="checkbox" id="pf-native-search"${isEdit && provider.native_search ? ' checked' : ''}><span>启用服务端联网搜索</span></span></div>
     </div>
     <div class="field">
       <div class="field-label"><span class="label-text">设为当前服务</span><span class="label-hint">${isEdit ? '当前服务不能在这里取消；先在卡片上切换到其它服务' : '保存后立即生效，不用重启'}</span></div>
-      <div class="field-control"><span class="ba-switch"><input type="checkbox" id="pf-activate"${isEdit ? ' disabled' : ' checked'}><span>${isEdit ? '当前服务' : '保存后立即使用'}</span></span></div>
+      <div class="field-control"><span class="fx-switch"><input type="checkbox" id="pf-activate"${isEdit ? ' disabled' : ' checked'}><span>${isEdit ? '当前服务' : '保存后立即使用'}</span></span></div>
     </div>
     <div id="pf-result"></div>
     <div id="pf-error"></div>
     <div class="plugin-foot">
-      ${isMock ? '' : '<button type="button" class="ba-button ba-button--secondary" id="pf-test">测试连接</button>'}
-      <button type="button" class="ba-button" id="pf-save">${icon('i-save')}保存</button>
-      <button type="button" class="ba-button ba-button--secondary" id="pf-cancel">取消</button>
+      ${isMock ? '' : '<button type="button" class="fx-button fx-button--secondary" id="pf-test">测试连接</button>'}
+      <button type="button" class="fx-button fx-button--primary" id="pf-save">${icon('i-save')}保存</button>
+      <button type="button" class="fx-button fx-button--secondary" id="pf-cancel">取消</button>
     </div>
   </div>`;
 }
@@ -2074,15 +2073,15 @@ async function renderModels(view) {
     view.innerHTML = `
       ${data.legacy ? `<div class="notice notice-warn">${icon('i-alert')}<span>当前仍在使用旧配置（llm.provider / base_url / api_key / model）。在下面添加第一个模型服务后，它会自动成为当前服务，旧字段跟着当前服务走。</span></div>` : ''}
       ${ds && ds.is_deepseek ? deepseekStatusHTML(ds) : ''}
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>已添加的模型服务</h3>
           <div class="head-side">
-            <button class="ba-button ba-button--sm" id="providers-add-btn">${icon('i-zap')}添加模型服务</button>
-            <button class="ba-button ba-button--secondary ba-button--sm" id="providers-refresh">${icon('i-refresh')}刷新</button>
+            <button class="fx-button fx-button--primary fx-button--sm" id="providers-add-btn">${icon('i-zap')}添加模型服务</button>
+            <button class="fx-button fx-button--secondary fx-button--sm" id="providers-refresh">${icon('i-refresh')}刷新</button>
           </div>
         </header>
         <div class="panel-body">
-          <p class="ba-help">切换当前服务即时生效，不用重启；决策、情绪、关系、反思等所有组件一起跟着换。</p>
+          <p class="fx-help">切换当前服务即时生效，不用重启；决策、情绪、关系、反思等所有组件一起跟着换。</p>
           ${providers.length ? `<div class="grid-plugins">${providers.map(providerCardHTML).join('')}</div>` : emptyBox('还没有添加模型服务，点右上角「添加模型服务」开始')}
         </div>
       </section>`;
@@ -2243,7 +2242,7 @@ async function renderModels(view) {
       title: '选择模型服务预设',
       size: 'lg',
       html: presets.length
-        ? `<p class="ba-help">选一个预设，接口地址会自动填好，你只需要补密钥与模型名。</p>
+        ? `<p class="fx-help">选一个预设，接口地址会自动填好，你只需要补密钥与模型名。</p>
            <div class="grid-plugins">${presets.map(providerPresetCardHTML).join('')}</div>`
         : emptyBox('没有可用的模型服务预设'),
     });
@@ -2310,7 +2309,7 @@ function pluginCardHTML(p) {
   const unsupported = (p.unsupported || []).length
     ? `<div class="plugin-error">${icon('i-alert')}<span>未转译的处理器：${esc(p.unsupported.join('、'))}</span></div>` : '';
   const actionBtn = (act, label, danger) => (
-    `<button class="ba-button ba-button--sm ${danger ? 'ba-button--white btn-danger' : 'ba-button--secondary'}" data-act="${act}" data-name="${esc(p.name)}">${label}</button>`
+    `<button class="fx-button fx-button--sm ${danger ? 'fx-button--secondary btn-danger' : 'fx-button--secondary'}" data-act="${act}" data-name="${esc(p.name)}">${label}</button>`
   );
   // 更新类按钮只在「有更新地址」或「有备份」时出现，避免点了才报错；
   // AstrBot 插件的 repo 是仓库主页而不是发布清单，在线更新一定失败，所以不显示
@@ -2331,9 +2330,9 @@ function pluginCardHTML(p) {
     : `${Object.keys(PLUGIN_ACTIONS).map((act) => actionBtn(act, PLUGIN_ACTION_LABELS[act], act === 'uninstall')).join('')}${updateButtons}${updateHint}`;
   const configFields = (p.config && Array.isArray(p.config.fields)) ? p.config.fields : [];
   const configBtn = configFields.length
-    ? `<button class="ba-button ba-button--sm ba-button--secondary" data-plugin-config="${esc(p.name)}">配置（${configFields.length} 项）</button>`
+    ? `<button class="fx-button fx-button--secondary fx-button--sm" data-plugin-config="${esc(p.name)}">配置（${configFields.length} 项）</button>`
     : '';
-  return `<article class="ba-panel plugin-card">
+  return `<article class="fx-card plugin-card">
     <div class="plugin-top">
       ${icon('i-plugin', 'panel-icon')}
       <span class="plugin-name">${esc(p.name || '未命名插件')}</span>
@@ -2356,23 +2355,23 @@ function pluginConfigControlHTML(field, value) {
   const key = esc(field.key || '');
   const id = `pcfg-${key}`;
   if (field.type === 'bool') {
-    return `<span class="ba-switch"><input type="checkbox" id="${id}" data-pcfg="${key}" ${value ? 'checked' : ''}><span>${esc(field.label || key)}</span></span>`;
+    return `<span class="fx-switch"><input type="checkbox" id="${id}" data-pcfg="${key}" ${value ? 'checked' : ''}><span>${esc(field.label || key)}</span></span>`;
   }
   if (field.type === 'select') {
     const options = (field.options || []).map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''}>${esc(o.label || o.value)}</option>`).join('');
-    return `<select class="ba-input" id="${id}" data-pcfg="${key}">${options}</select>`;
+    return `<select class="fx-input" id="${id}" data-pcfg="${key}">${options}</select>`;
   }
   if (field.type === 'text') {
-    return `<textarea class="ba-input" id="${id}" data-pcfg="${key}" rows="3">${esc(value == null ? '' : value)}</textarea>`;
+    return `<textarea class="fx-input" id="${id}" data-pcfg="${key}" rows="3">${esc(value == null ? '' : value)}</textarea>`;
   }
   if (field.type === 'int' || field.type === 'float') {
-    return `<input class="ba-input" type="number" step="${field.type === 'int' ? '1' : 'any'}" id="${id}" data-pcfg="${key}" value="${esc(value == null ? 0 : value)}">`;
+    return `<input class="fx-input" type="number" step="${field.type === 'int' ? '1' : 'any'}" id="${id}" data-pcfg="${key}" value="${esc(value == null ? 0 : value)}">`;
   }
   if (field.type === 'strlist') {
     const text = Array.isArray(value) ? value.join('\n') : String(value == null ? '' : value);
-    return `<textarea class="ba-input" id="${id}" data-pcfg="${key}" data-pcfg-type="strlist" rows="3" placeholder="每行一项">${esc(text)}</textarea>`;
+    return `<textarea class="fx-input" id="${id}" data-pcfg="${key}" data-pcfg-type="strlist" rows="3" placeholder="每行一项">${esc(text)}</textarea>`;
   }
-  return `<input class="ba-input" type="text" id="${id}" data-pcfg="${key}" value="${esc(value == null ? '' : value)}">`;
+  return `<input class="fx-input" type="text" id="${id}" data-pcfg="${key}" value="${esc(value == null ? '' : value)}">`;
 }
 
 async function openPluginConfig(name, onDone) {
@@ -2390,7 +2389,7 @@ async function openPluginConfig(name, onDone) {
   }
   const values = data.values || {};
   const html = `<form class="adapter-form" id="plugin-config-form" onsubmit="return false">
-    <p class="ba-help">插件「${esc(name)}」的配置保存在插件目录的 <code>.data/${esc(name)}/config.json</code>，保存后会自动重载插件。</p>
+    <p class="fx-help">插件「${esc(name)}」的配置保存在插件目录的 <code>.data/${esc(name)}/config.json</code>，保存后会自动重载插件。</p>
     ${fields.map((field) => `<div class="field">
       <label class="field-label" for="pcfg-${esc(field.key)}"><span class="label-text">${esc(field.label || field.key)}</span>
         ${field.hint ? `<span class="label-hint">${esc(field.hint)}</span>` : ''}</label>
@@ -2398,8 +2397,8 @@ async function openPluginConfig(name, onDone) {
     </div>`).join('')}
     <div id="pcfg-error"></div>
     <div class="plugin-foot">
-      <button type="button" class="ba-button" id="pcfg-save">${icon('i-save')}保存</button>
-      <button type="button" class="ba-button ba-button--secondary" id="pcfg-cancel">取消</button>
+      <button type="button" class="fx-button fx-button--primary" id="pcfg-save">${icon('i-save')}保存</button>
+      <button type="button" class="fx-button fx-button--secondary" id="pcfg-cancel">取消</button>
     </div>
   </form>`;
   const modal = openConfigModal({ title: `配置插件「${name}」`, size: 'md', html });
@@ -2460,27 +2459,27 @@ async function renderPlugins(view) {
     const nativeList = list.filter((item) => item.kind !== 'astrbot');
     const astrbotList = list.filter((item) => item.kind === 'astrbot');
     const pluginSection = (title, hint, group, emptyText) => `
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>${title}</h3></header>
         <div class="panel-body">
-          <p class="ba-help">${hint}</p>
+          <p class="fx-help">${hint}</p>
           ${group.length === 0
             ? emptyBox(emptyText)
             : `<div class="grid-plugins">${group.map(pluginCardHTML).join('')}</div>`}
         </div>
       </section>`;
     view.innerHTML = `
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>安装插件</h3></header>
         <div class="panel-body">
           <div class="plugin-install-row">
-            <label class="ba-button ba-button--secondary ba-button--sm">选择文件（.zip / .py）
+            <label class="fx-button fx-button--secondary fx-button--sm">选择文件（.zip / .py）
               <input type="file" id="plugin-file" accept=".zip,.py" hidden>
             </label>
-            <input class="ba-input plugin-url-input" id="plugin-url" placeholder="或填插件直链 URL（.zip / .py）">
-            <button class="ba-button ba-button--sm" id="plugin-inspect">预览权限</button>
+            <input class="fx-input plugin-url-input" id="plugin-url" placeholder="或填插件直链 URL（.zip / .py）">
+            <button class="fx-button fx-button--primary fx-button--sm" id="plugin-inspect">预览权限</button>
           </div>
-          <p class="ba-help">插件与主服务同进程运行，装上即拥有它声明的能力，请确认来源可信。原生包用 plugin.toml 清单；AstrBot 插件用 metadata.yaml，后端会自动识别并经转译层加载。</p>
+          <p class="fx-help">插件与主服务同进程运行，装上即拥有它声明的能力，请确认来源可信。原生包用 plugin.toml 清单；AstrBot 插件用 metadata.yaml，后端会自动识别并经转译层加载。</p>
           <div id="plugin-preview"></div>
         </div>
       </section>
@@ -2516,8 +2515,8 @@ async function renderPlugins(view) {
         <p class="plugin-desc">${esc(manifest.description || '暂无描述')}</p>
         <div class="plugin-perms">${perms}</div>
         <div class="plugin-foot">
-          <button class="ba-button ba-button--sm" id="plugin-confirm">确认安装</button>
-          <button class="ba-button ba-button--secondary ba-button--sm" id="plugin-cancel">取消</button>
+          <button class="fx-button fx-button--primary fx-button--sm" id="plugin-confirm">确认安装</button>
+          <button class="fx-button fx-button--secondary fx-button--sm" id="plugin-cancel">取消</button>
         </div>
       </div>`;
       const confirmBtn = $('#plugin-confirm', preview);
@@ -2626,9 +2625,9 @@ async function renderPresets(view) {
     const diffs = diffCount(mode);
     const tokenText = PRESET_TOKEN_TEXT[mode.token_level] || '';
     const button = active
-      ? `<button class="ba-button ba-button--sm ba-button--secondary" data-preset="${esc(mode.key)}" data-label="${esc(mode.label)}" data-diffs="${diffs}">${diffs ? `对齐到本预设（${diffs} 项不同）` : '重新应用本预设'}</button>`
-      : `<button class="ba-button ba-button--sm" data-preset="${esc(mode.key)}" data-label="${esc(mode.label)}" data-diffs="${diffs}">切换到此预设（会改 ${diffs} 项）</button>`;
-    return `<article class="ba-panel plugin-card${active ? ' preset-card--active' : ''}">
+      ? `<button class="fx-button fx-button--secondary fx-button--sm" data-preset="${esc(mode.key)}" data-label="${esc(mode.label)}" data-diffs="${diffs}">${diffs ? `对齐到本预设（${diffs} 项不同）` : '重新应用本预设'}</button>`
+      : `<button class="fx-button fx-button--primary fx-button--sm" data-preset="${esc(mode.key)}" data-label="${esc(mode.label)}" data-diffs="${diffs}">切换到此预设（会改 ${diffs} 项）</button>`;
+    return `<article class="fx-card plugin-card${active ? ' preset-card--active' : ''}">
       <div class="plugin-top">
         ${icon('i-zap', 'panel-icon')}
         <span class="plugin-name">${esc(mode.label)}</span>
@@ -2652,15 +2651,15 @@ async function renderPresets(view) {
   }).join('');
 
   view.innerHTML = `
-    <section class="ba-panel panel">
+    <section class="fx-card panel">
       <header class="panel-head">${icon('i-zap', 'panel-icon')}<h3>预设</h3></header>
       <div class="panel-body">
-        <p class="ba-help">预设把「功能开多少」打包成三种模式。切换会<strong>覆盖</strong>该模式对应的 ${paths.length} 个配置字段，之后仍可在「配置」页单独微调；被预设接管的字段在配置页带「预设」标记，手动改过的标「已自定义」。</p>
-        <p class="ba-help">当前预设：<strong>${esc(data.active_label)}</strong>${data.customized ? `，有 ${esc(data.customized)} 项与预设不一致` : '，全部字段与预设一致'}。</p>
+        <p class="fx-help">预设把「功能开多少」打包成三种模式。切换会<strong>覆盖</strong>该模式对应的 ${paths.length} 个配置字段，之后仍可在「配置」页单独微调；被预设接管的字段在配置页带「预设」标记，手动改过的标「已自定义」。</p>
+        <p class="fx-help">当前预设：<strong>${esc(data.active_label)}</strong>${data.customized ? `，有 ${esc(data.customized)} 项与预设不一致` : '，全部字段与预设一致'}。</p>
       </div>
     </section>
     <div class="grid-plugins">${cards}</div>
-    <section class="ba-panel panel">
+    <section class="fx-card panel">
       <header class="panel-head">${icon('i-config', 'panel-icon')}<h3>当前预设接管的字段</h3></header>
       <div class="panel-body flush"><div class="table-wrap"><table class="preset-table">
         <thead><tr><th>字段</th><th>当前值</th><th>预设值</th><th>状态</th></tr></thead>
@@ -2701,14 +2700,14 @@ async function renderStickers(view) {
     const data = await getJSON('/api/stickers');
     const items = Array.isArray(data.items) ? data.items : [];
     view.innerHTML = `
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-plugin', 'panel-icon')}<h3>表情包</h3>
           <div class="head-side"><span class="badge ${data.enabled ? 'badge-on' : 'badge-off'}">${data.enabled ? '已启用' : '未启用'}</span></div>
         </header>
         <div class="panel-body">
-          <p class="ba-help">表情包目录：<code>${esc(data.dir || '')}</code>。文件名即表情名，可用 <code>_</code> / <code>-</code> / 空格分隔触发词（例如 <code>开心_偷笑.png</code>）。模型回复可写 <code>[表情:名字]</code> 点名附带；启用开关与随机概率在「配置项 → 表情包」里改。</p>
+          <p class="fx-help">表情包目录：<code>${esc(data.dir || '')}</code>。文件名即表情名，可用 <code>_</code> / <code>-</code> / 空格分隔触发词（例如 <code>开心_偷笑.png</code>）。模型回复可写 <code>[表情:名字]</code> 点名附带；启用开关与随机概率在「配置项 → 表情包」里改。</p>
           <div class="plugin-install-row">
-            <label class="ba-button ba-button--secondary ba-button--sm">上传表情图片
+            <label class="fx-button fx-button--secondary fx-button--sm">上传表情图片
               <input type="file" id="sticker-file" accept=".png,.jpg,.jpeg,.gif,.webp" hidden>
             </label>
             <span class="hint" id="sticker-status"></span>
@@ -2718,7 +2717,7 @@ async function renderStickers(view) {
                 <div class="sticker-name">${esc(item.name)}</div>
                 <div class="sticker-meta">${esc(item.file)} · ${Math.max(1, Math.round((item.size || 0) / 1024))} KB</div>
                 <div class="sticker-keywords">${(item.keywords || []).length ? (item.keywords || []).map((k) => `<span class="badge badge-blue">${esc(k)}</span>`).join(' ') : '<span class="hint">无关键词</span>'}</div>
-                <div class="plugin-foot"><button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-sticker-delete="${esc(item.file)}">删除</button></div>
+                <div class="plugin-foot"><button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-sticker-delete="${esc(item.file)}">删除</button></div>
               </article>`).join('')}</div>`
             : emptyBox('还没有表情图片，点上方「上传表情图片」添加')}
         </div>
@@ -2771,8 +2770,8 @@ function memoryItemHTML(item) {
     <td data-label="会话">${chat}</td>
     <td data-label="时间">${esc(fmtTs(item.ts))}</td>
     <td data-label="操作">
-      <button type="button" class="ba-button ba-button--secondary ba-button--sm" data-memory-act="edit">编辑</button>
-      <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-memory-act="delete">删除</button>
+      <button type="button" class="fx-button fx-button--secondary fx-button--sm" data-memory-act="edit">编辑</button>
+      <button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-memory-act="delete">删除</button>
     </td>
   </tr>`;
 }
@@ -2782,7 +2781,7 @@ function insightsHTML(insights) {
   if (!items.length) return emptyBox('还没有反思要点：点「立即反思」或等反思任务跑一轮');
   return `<ul class="insight-list">${items.map((text) => `<li>
     <span class="insight-text">${esc(text)}</span>
-    <button type="button" class="ba-button ba-button--white ba-button--sm btn-danger" data-insight-delete="${esc(text)}">删除</button>
+    <button type="button" class="fx-button fx-button--secondary fx-button--sm btn-danger" data-insight-delete="${esc(text)}">删除</button>
   </li>`).join('')}</ul>`;
 }
 
@@ -2808,9 +2807,9 @@ async function renderMemories(view) {
     const from = items.length ? state.offset + 1 : 0;
     const to = state.offset + items.length;
     const pager = `<div class="plugin-foot memory-pager">
-      <button type="button" class="ba-button ba-button--secondary ba-button--sm" id="memory-prev" ${state.offset <= 0 ? 'disabled' : ''}>上一页</button>
+      <button type="button" class="fx-button fx-button--secondary fx-button--sm" id="memory-prev" ${state.offset <= 0 ? 'disabled' : ''}>上一页</button>
       <span class="hint">第 ${from}–${to} 条 / 共 ${total} 条</span>
-      <button type="button" class="ba-button ba-button--secondary ba-button--sm" id="memory-next" ${to >= total ? 'disabled' : ''}>下一页</button>
+      <button type="button" class="fx-button fx-button--secondary fx-button--sm" id="memory-next" ${to >= total ? 'disabled' : ''}>下一页</button>
     </div>`;
     const body = failed
       ? `<div class="error-banner">${icon('i-alert')}<span>长期记忆加载失败：${esc(data.__error.message || data.__error)}</span></div>`
@@ -2822,23 +2821,23 @@ async function renderMemories(view) {
         : `${emptyBox(state.q.trim() ? '没有匹配的记忆' : '记忆库还是空的')}${pager}`;
 
     view.innerHTML = `
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>长期记忆</h3>
           <div class="head-side"><span class="badge badge-blue">记忆库版本 v${esc(version)}</span></div>
         </header>
         <div class="panel-body memory-toolbar">
           <label class="memory-field"><span class="label-text">用户过滤</span>
-            <input class="ba-input" type="text" id="memory-user" placeholder="user_id，留空看全部" value="${esc(state.userId)}"></label>
+            <input class="fx-input" type="text" id="memory-user" placeholder="user_id，留空看全部" value="${esc(state.userId)}"></label>
           <label class="memory-field memory-field--grow"><span class="label-text">搜索</span>
-            <input class="ba-input" type="text" id="memory-q" placeholder="关键词或语义查询" value="${esc(state.q)}"></label>
-          <label class="ba-switch"><input type="checkbox" id="memory-semantic" ${state.semantic ? 'checked' : ''}><span>向量搜索</span></label>
-          <button type="button" class="ba-button" id="memory-search-btn">${icon('i-refresh')}查询</button>
-          <button type="button" class="ba-button ba-button--secondary" id="memory-add-btn">新增记忆</button>
-          <button type="button" class="ba-button ba-button--secondary" id="memory-reflect-btn">立即反思</button>
+            <input class="fx-input" type="text" id="memory-q" placeholder="关键词或语义查询" value="${esc(state.q)}"></label>
+          <label class="fx-switch"><input type="checkbox" id="memory-semantic" ${state.semantic ? 'checked' : ''}><span>向量搜索</span></label>
+          <button type="button" class="fx-button fx-button--primary" id="memory-search-btn">${icon('i-refresh')}查询</button>
+          <button type="button" class="fx-button fx-button--secondary" id="memory-add-btn">新增记忆</button>
+          <button type="button" class="fx-button fx-button--secondary" id="memory-reflect-btn">立即反思</button>
         </div>
         <div class="panel-body flush" id="memory-list">${body}</div>
       </section>
-      <section class="ba-panel panel">
+      <section class="fx-card panel">
         <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>反思要点（常驻注入）</h3>
           <div class="head-side"><span class="hint">这些要点会随记忆库版本变化重新注入 system prompt</span></div>
         </header>
@@ -2940,21 +2939,21 @@ function openMemoryForm(item, onDone) {
     html: `<form class="adapter-form" id="memory-form" onsubmit="return false">
       ${isEdit ? '' : `<label class="field field-wide"><span class="field-label"><span class="label-text">归属 user_id</span>
         <span class="label-hint">OneBot 填 QQ 号；记忆按 user_id 归属</span></span>
-        <span class="field-control"><input class="ba-input" type="text" id="memory-form-user"></span></label>
+        <span class="field-control"><input class="fx-input" type="text" id="memory-form-user"></span></label>
         <label class="field field-wide"><span class="field-label"><span class="label-text">昵称（可选）</span></span>
-        <span class="field-control"><input class="ba-input" type="text" id="memory-form-name"></span></label>
+        <span class="field-control"><input class="fx-input" type="text" id="memory-form-name"></span></label>
         <label class="field field-wide"><span class="field-label"><span class="label-text">会话类型</span></span>
-        <span class="field-control"><select class="ba-input" id="memory-form-chat">
+        <span class="field-control"><select class="fx-input" id="memory-form-chat">
           <option value="private">私聊</option><option value="group">群聊</option>
         </select></span></label>
         <label class="field field-wide"><span class="field-label"><span class="label-text">群号（群聊时填）</span></span>
-        <span class="field-control"><input class="ba-input" type="text" id="memory-form-group"></span></label>`}
+        <span class="field-control"><input class="fx-input" type="text" id="memory-form-group"></span></label>`}
       <label class="field field-wide"><span class="field-label"><span class="label-text">记忆内容</span>
         <span class="label-hint">修改后会重新计算向量，检索按新内容生效</span></span>
-        <span class="field-control"><textarea class="ba-input" id="memory-form-text" rows="4">${esc(item ? item.text : '')}</textarea></span></label>
+        <span class="field-control"><textarea class="fx-input" id="memory-form-text" rows="4">${esc(item ? item.text : '')}</textarea></span></label>
       <div class="form-row">
-        <button type="button" class="ba-button ba-button--secondary" id="memory-form-cancel">取消</button>
-        <button type="button" class="ba-button" id="memory-form-save">保存</button>
+        <button type="button" class="fx-button fx-button--secondary" id="memory-form-cancel">取消</button>
+        <button type="button" class="fx-button fx-button--primary" id="memory-form-save">保存</button>
       </div>
       <div id="memory-form-error"></div>
     </form>`,
@@ -3023,20 +3022,20 @@ async function renderAdmins(view) {
   const commands = Array.isArray(data.commands) ? data.commands : [];
 
   view.innerHTML = `
-    <section class="ba-panel panel">
+    <section class="fx-card panel">
       <header class="panel-head">${icon('i-user', 'panel-icon')}<h3>管理员</h3></header>
       <div class="panel-body">
-        <p class="ba-help admin-help">管理员可以执行带 🔒 的敏感指令：${commands.map((name) => `<code>/${esc(name)}</code>`).join(' ')}。面板「对话」页与命令行始终是管理员，不用在这里填写。</p>
-        <p class="ba-help">用户 id 怎么找：OneBot 接入填 <strong>QQ 号</strong>，QQ 官方机器人填 <strong>openid</strong>。让对方给忆梦发一句 <code>/status</code>，回复里会带上他自己的用户 id。</p>
+        <p class="fx-help admin-help">管理员可以执行带 🔒 的敏感指令：${commands.map((name) => `<code>/${esc(name)}</code>`).join(' ')}。面板「对话」页与命令行始终是管理员，不用在这里填写。</p>
+        <p class="fx-help">用户 id 怎么找：OneBot 接入填 <strong>QQ 号</strong>，QQ 官方机器人填 <strong>openid</strong>。让对方给忆梦发一句 <code>/status</code>，回复里会带上他自己的用户 id。</p>
         <label class="field-label" for="admins-input">
           <span class="label-text">管理员用户 id</span>
           <code class="field-key">admin.users</code>
           <span class="label-hint">每行一个；留空表示没有平台管理员</span>
         </label>
-        <textarea class="ba-input" id="admins-input" spellcheck="false" autocomplete="off" placeholder="例如：&#10;10001&#10;10002">${esc(users.join('\n'))}</textarea>
+        <textarea class="fx-input" id="admins-input" spellcheck="false" autocomplete="off" placeholder="例如：&#10;10001&#10;10002">${esc(users.join('\n'))}</textarea>
         <div class="plugin-foot admin-foot">
-          <button class="ba-button" id="admins-save-btn">${icon('i-save')}保存</button>
-          <button class="ba-button ba-button--secondary" id="admins-reload-btn">${icon('i-refresh')}重新载入</button>
+          <button class="fx-button fx-button--primary" id="admins-save-btn">${icon('i-save')}保存</button>
+          <button class="fx-button fx-button--secondary" id="admins-reload-btn">${icon('i-refresh')}重新载入</button>
           <span class="topbar-hint" id="admins-count"></span>
         </div>
       </div>
@@ -3097,27 +3096,27 @@ async function renderAlerts(view) {
     `<option value="${esc(option.value)}"${String(data.security) === option.value ? ' selected' : ''}>${esc(option.label)}</option>`).join('');
 
   view.innerHTML = `
-    <section class="ba-panel panel">
+    <section class="fx-card panel">
       <header class="panel-head">${icon('i-alert', 'panel-icon')}<h3>下线提醒</h3></header>
       <div class="panel-body">
-        <p class="ba-help">某个平台接入从「可连接」掉成「不可连接」并持续「掉线确认时长」后，会给下面填的管理员邮箱发一封提醒邮件。启动时就没连上的不算掉线；一次掉线只发一封，恢复连接后才会再提醒。保存后立即生效，不用重启。</p>
+        <p class="fx-help">某个平台接入从「可连接」掉成「不可连接」并持续「掉线确认时长」后，会给下面填的管理员邮箱发一封提醒邮件。启动时就没连上的不算掉线；一次掉线只发一封，恢复连接后才会再提醒。保存后立即生效，不用重启。</p>
         <div class="field">
           <div class="field-label"><span class="label-text">启用</span><span class="label-hint">关闭时保留配置，但不发送任何邮件</span></div>
-          <div class="field-control"><span class="ba-switch"><input type="checkbox" id="al-enabled"${data.enabled ? ' checked' : ''}><span>平台掉线时邮件通知管理员</span></span></div>
+          <div class="field-control"><span class="fx-switch"><input type="checkbox" id="al-enabled"${data.enabled ? ' checked' : ''}><span>平台掉线时邮件通知管理员</span></span></div>
         </div>
-        ${alertFieldHTML('al-emails', '管理员邮箱', 'alerts.emails', '收件人，每行一个', `<textarea class="ba-input" id="al-emails" rows="3" spellcheck="false" autocomplete="off" placeholder="例如：&#10;admin@example.com">${esc((data.emails || []).join('\n'))}</textarea>`)}
-        ${alertFieldHTML('al-host', '发信服务器', 'alerts.smtp_host', 'SMTP 主机名或 IP', `<input class="ba-input" type="text" id="al-host" autocomplete="off" placeholder="smtp.qq.com" value="${esc(data.smtp_host || '')}">`)}
-        ${alertFieldHTML('al-port', '发信端口', 'alerts.smtp_port', 'SSL 一般填 465，STARTTLS 一般填 587', `<input class="ba-input" type="number" step="1" id="al-port" value="${esc(data.smtp_port)}">`)}
-        ${alertFieldHTML('al-security', '加密方式', 'alerts.security', '与发信服务器一致；明文只用于本机中继', `<select class="ba-input" id="al-security">${securityOptions}</select>`)}
-        ${alertFieldHTML('al-user', '登录用户名', 'alerts.smtp_user', '留空表示发信服务器不需要登录', `<input class="ba-input" type="text" id="al-user" autocomplete="off" value="${esc(data.smtp_user || '')}">`)}
-        ${alertFieldHTML('al-password', '登录密码', 'alerts.smtp_password', '邮箱密码或授权码；已保存时留空保持不变，改动后清空即清除', `<input class="ba-input" type="password" id="al-password" autocomplete="off" data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">`)}
-        ${alertFieldHTML('al-from', '发件人地址', 'alerts.from_addr', '留空则用登录用户名作为发件人', `<input class="ba-input" type="text" id="al-from" autocomplete="off" value="${esc(data.from_addr || '')}">`)}
-        ${alertFieldHTML('al-timeout', '发信超时（秒）', 'alerts.timeout', '1 ~ 120', `<input class="ba-input" type="number" step="any" id="al-timeout" value="${esc(data.timeout)}">`)}
-        ${alertFieldHTML('al-grace', '掉线确认时长（秒）', 'alerts.grace_seconds', '掉线持续这么久才发，防止网络抖动时刷屏', `<input class="ba-input" type="number" step="any" id="al-grace" value="${esc(data.grace_seconds)}">`)}
+        ${alertFieldHTML('al-emails', '管理员邮箱', 'alerts.emails', '收件人，每行一个', `<textarea class="fx-input" id="al-emails" rows="3" spellcheck="false" autocomplete="off" placeholder="例如：&#10;admin@example.com">${esc((data.emails || []).join('\n'))}</textarea>`)}
+        ${alertFieldHTML('al-host', '发信服务器', 'alerts.smtp_host', 'SMTP 主机名或 IP', `<input class="fx-input" type="text" id="al-host" autocomplete="off" placeholder="smtp.qq.com" value="${esc(data.smtp_host || '')}">`)}
+        ${alertFieldHTML('al-port', '发信端口', 'alerts.smtp_port', 'SSL 一般填 465，STARTTLS 一般填 587', `<input class="fx-input" type="number" step="1" id="al-port" value="${esc(data.smtp_port)}">`)}
+        ${alertFieldHTML('al-security', '加密方式', 'alerts.security', '与发信服务器一致；明文只用于本机中继', `<select class="fx-input" id="al-security">${securityOptions}</select>`)}
+        ${alertFieldHTML('al-user', '登录用户名', 'alerts.smtp_user', '留空表示发信服务器不需要登录', `<input class="fx-input" type="text" id="al-user" autocomplete="off" value="${esc(data.smtp_user || '')}">`)}
+        ${alertFieldHTML('al-password', '登录密码', 'alerts.smtp_password', '邮箱密码或授权码；已保存时留空保持不变，改动后清空即清除', `<input class="fx-input" type="password" id="al-password" autocomplete="off" data-masked="${masked ? '1' : '0'}" placeholder="${masked ? '已保存，留空保持不变' : ''}">`)}
+        ${alertFieldHTML('al-from', '发件人地址', 'alerts.from_addr', '留空则用登录用户名作为发件人', `<input class="fx-input" type="text" id="al-from" autocomplete="off" value="${esc(data.from_addr || '')}">`)}
+        ${alertFieldHTML('al-timeout', '发信超时（秒）', 'alerts.timeout', '1 ~ 120', `<input class="fx-input" type="number" step="any" id="al-timeout" value="${esc(data.timeout)}">`)}
+        ${alertFieldHTML('al-grace', '掉线确认时长（秒）', 'alerts.grace_seconds', '掉线持续这么久才发，防止网络抖动时刷屏', `<input class="fx-input" type="number" step="any" id="al-grace" value="${esc(data.grace_seconds)}">`)}
         <div class="plugin-foot admin-foot">
-          <button class="ba-button" id="al-save-btn">${icon('i-save')}保存</button>
-          <button class="ba-button ba-button--secondary" id="al-test-btn">${icon('i-activity')}发送测试邮件</button>
-          <button class="ba-button ba-button--secondary" id="al-reload-btn">${icon('i-refresh')}重新载入</button>
+          <button class="fx-button fx-button--primary" id="al-save-btn">${icon('i-save')}保存</button>
+          <button class="fx-button fx-button--secondary" id="al-test-btn">${icon('i-activity')}发送测试邮件</button>
+          <button class="fx-button fx-button--secondary" id="al-reload-btn">${icon('i-refresh')}重新载入</button>
           <span class="topbar-hint">测试邮件按已保存的配置发送</span>
         </div>
       </div>
@@ -3207,10 +3206,10 @@ const LOG_LEVEL_CLASS = {
 
 async function renderLogs(view) {
   view.innerHTML = `
-  <section class="ba-panel panel">
+  <section class="fx-card panel">
     <div class="log-tools">
-      <button class="ba-button ba-button--secondary ba-button--sm" id="log-refresh-btn">${icon('i-refresh')}刷新</button>
-      <label class="ba-switch">
+      <button class="fx-button fx-button--secondary fx-button--sm" id="log-refresh-btn">${icon('i-refresh')}刷新</button>
+      <label class="fx-switch">
         <input type="checkbox" id="log-auto"><span>自动刷新（10 秒）</span>
       </label>
       <span class="spacer"></span>

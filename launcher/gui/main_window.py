@@ -67,8 +67,8 @@ from launcher.core.log_buffer import LogBuffer
 from launcher.core.paths import config_path
 from launcher.core.process import RESTART_EXIT_CODE, ServiceProcess
 from launcher.core.settings import LauncherSettings
-from launcher.gui import ba, style
-from launcher.gui.ba import BaCheckBox, ElidedLabel, SectionTitle, SkewButton
+from launcher.gui import fluent, style
+from launcher.gui.fluent import ElidedLabel, FluentCheckBox, FluentButton
 from launcher.gui.widgets import TOOLBAR_BUTTON_HEIGHT, ConfigForm, LogView, StatusCard
 
 PAGE_CONSOLE = 0
@@ -394,8 +394,7 @@ class MainWindow(QMainWindow):
         self._config_form.load(view)
 
     def _build_ui(self) -> None:
-        central = ba.BaBackground(self)
-        central.setObjectName("contentRoot")
+        central = fluent.FluentBackground(self)
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
@@ -403,15 +402,25 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         # 顶栏：全程序唯一的主标题标志（现场绘制），右侧是服务状态与最近一条消息
-        self._topbar = ba.TopBar(central)
+        self._topbar = fluent.FluentTopBar(central)
         top = QHBoxLayout(self._topbar)
-        top.setContentsMargins(36, 10, 36, 10)
-        top.setSpacing(18)
+        top.setContentsMargins(24, 10, 24, 10)
+        top.setSpacing(12)
         top.addWidget(
-            ba.brand_logo_label("慕寒", "忆梦", 72, self._topbar),
+            fluent.brand_mark_label("忆", self._topbar),
             0,
             Qt.AlignmentFlag.AlignVCenter,
         )
+        brand_text = QVBoxLayout()
+        brand_text.setContentsMargins(0, 0, 0, 0)
+        brand_text.setSpacing(0)
+        brand_name = QLabel("慕寒忆梦", self._topbar)
+        brand_name.setObjectName("panelTitle")
+        brand_caption = QLabel("EDREAM · LAUNCHER", self._topbar)
+        brand_caption.setObjectName("cardLabel")
+        brand_text.addWidget(brand_name)
+        brand_text.addWidget(brand_caption)
+        top.addLayout(brand_text)
         top.addStretch(1)
 
         # 最近一条消息右对齐贴在状态胶囊左侧，过长时省略并放进 tooltip
@@ -464,7 +473,7 @@ class MainWindow(QMainWindow):
         root.addWidget(content, 1)
 
         # 主功能导航：底部图标栏；管理面板页自带 WebUI 外壳，隐藏启动器的顶栏与底栏
-        self._nav = ba.BottomNav(central)
+        self._nav = fluent.NavigationBar(central)
         for text, icon_name, page in (
             ("控制台", "console", PAGE_CONSOLE),
             ("配置", "config", PAGE_CONFIG),
@@ -493,7 +502,7 @@ class MainWindow(QMainWindow):
         self.show_page(PAGE_CONSOLE)
 
     def _page_header(self, page: QWidget, title: str, subtitle: str) -> None:
-        page.layout().addWidget(SectionTitle(title, page))
+        page.layout().addWidget(fluent.TitleLabel(title, page))
         subtitle_label = QLabel(subtitle, page)
         subtitle_label.setObjectName("pageSubtitle")
         subtitle_label.setWordWrap(True)
@@ -520,16 +529,12 @@ class MainWindow(QMainWindow):
         action_row = QHBoxLayout()
         action_row.setSpacing(10)
 
-        self._start_button = SkewButton(
-            "启动服务", fill=style.BTN_CYAN, angle=style.ANGLE_CARD
-        )
+        self._start_button = FluentButton("启动服务", variant="primary")
         self._start_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._start_button.setMinimumWidth(150)
         self._start_button.clicked.connect(self._start_service)
 
-        self._stop_button = SkewButton(
-            "停止服务", fill=style.BTN_WHITE, angle=style.ANGLE_CARD, danger=True
-        )
+        self._stop_button = FluentButton("停止服务", variant="secondary", danger=True)
         self._stop_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._stop_button.setMinimumWidth(150)
         self._stop_button.clicked.connect(self._stop_service)
@@ -538,9 +543,7 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self._stop_button)
         actions.addLayout(action_row)
 
-        self._panel_button = SkewButton(
-            "打开管理面板", fill=style.BTN_PALE, angle=style.ANGLE_CARD
-        )
+        self._panel_button = FluentButton("打开管理面板", variant="secondary")
         self._panel_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._panel_button.clicked.connect(self._open_panel)
         actions.addWidget(self._panel_button)
@@ -577,9 +580,7 @@ class MainWindow(QMainWindow):
             ("刷新", self._refresh_panel),
             ("在浏览器打开", self._open_panel_external),
         ):
-            button = SkewButton(
-                text, fill=style.BTN_PALE, angle=0, min_height=TOOLBAR_BUTTON_HEIGHT
-            )
+            button = FluentButton(text, variant="secondary", compact=True)
             button.clicked.connect(slot)
             bar.addWidget(button)
         bar.addStretch(1)
@@ -610,7 +611,7 @@ class MainWindow(QMainWindow):
         self._overlay_detail.setMaximumWidth(420)
         self._overlay_detail.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        overlay_back = SkewButton("返回控制台", fill=style.BTN_PALE)
+        overlay_back = FluentButton("返回控制台", variant="secondary")
         overlay_back.clicked.connect(lambda _checked=False: self._show_page(PAGE_CONSOLE))
         overlay_back.setFixedWidth(170)
 
@@ -676,7 +677,7 @@ class MainWindow(QMainWindow):
         hint.setWordWrap(True)
         footer.addWidget(hint, 1)
 
-        self._save_button = SkewButton("保存配置", fill=style.BTN_CYAN)
+        self._save_button = FluentButton("保存配置", variant="primary")
         self._save_button.setMinimumHeight(style.ACTION_BUTTON_HEIGHT)
         self._save_button.setMinimumWidth(150)
         self._save_button.clicked.connect(self._save_config)
@@ -744,10 +745,10 @@ class MainWindow(QMainWindow):
 
         action_row = QHBoxLayout()
         action_row.setSpacing(12)
-        self._core_install_button = SkewButton("下载核心", fill=style.BTN_CYAN)
+        self._core_install_button = FluentButton("下载核心", variant="primary")
         self._core_install_button.clicked.connect(self._install_core)
 
-        self._core_check_button = SkewButton("检查更新", fill=style.BTN_PALE)
+        self._core_check_button = FluentButton("检查更新", variant="secondary")
         self._core_check_button.clicked.connect(self._check_core_update)
 
         action_row.addWidget(self._core_install_button, 1)
@@ -757,7 +758,7 @@ class MainWindow(QMainWindow):
 
         local_row = QHBoxLayout()
         local_row.setSpacing(12)
-        self._core_local_button = SkewButton("本地安装核心…", fill=style.BTN_PALE)
+        self._core_local_button = FluentButton("本地安装核心…", variant="secondary")
         self._core_local_button.clicked.connect(self._install_core_local)
         local_row.addWidget(self._core_local_button)
         local_hint = QLabel("离线或手动下载了核心包？选本地 .zip 或已解压目录安装。", page)
@@ -780,12 +781,12 @@ class MainWindow(QMainWindow):
 
         options = QHBoxLayout()
         options.setSpacing(16)
-        self._direct_first_check = BaCheckBox("优先直连 GitHub", page)
-        self._auto_update_check = BaCheckBox("启动时自动检查更新（核心与启动器）", page)
+        self._direct_first_check = FluentCheckBox("优先直连 GitHub", page)
+        self._auto_update_check = FluentCheckBox("启动时自动检查更新（核心与启动器）", page)
         options.addWidget(self._direct_first_check)
         options.addWidget(self._auto_update_check)
         options.addStretch(1)
-        self._save_settings_button = SkewButton("保存下载源设置", fill=style.BTN_PALE)
+        self._save_settings_button = FluentButton("保存下载源设置", variant="secondary")
         self._save_settings_button.clicked.connect(self._save_core_settings)
         options.addWidget(self._save_settings_button)
         layout.addLayout(options)
@@ -846,10 +847,10 @@ class MainWindow(QMainWindow):
         update_row = QHBoxLayout()
         update_row.setContentsMargins(0, 4, 0, 0)
         update_row.setSpacing(12)
-        self._launcher_check_button = SkewButton("检查启动器更新", fill=style.BTN_PALE)
+        self._launcher_check_button = FluentButton("检查启动器更新", variant="secondary")
         self._launcher_check_button.setMinimumWidth(170)
         self._launcher_check_button.clicked.connect(self._check_launcher_update)
-        self._launcher_download_button = SkewButton("下载新版本", fill=style.BTN_CYAN)
+        self._launcher_download_button = FluentButton("下载新版本", variant="primary")
         self._launcher_download_button.setMinimumWidth(170)
         self._launcher_download_button.clicked.connect(self._open_launcher_download)
         self._launcher_download_button.hide()  # 有新版本时才出现
@@ -861,10 +862,10 @@ class MainWindow(QMainWindow):
         links = QHBoxLayout()
         links.setContentsMargins(0, 6, 0, 0)
         links.setSpacing(12)
-        bilibili = SkewButton("打开 B站主页", fill=style.BTN_CYAN)
+        bilibili = FluentButton("打开 B站主页", variant="primary")
         bilibili.setMinimumWidth(170)
         bilibili.clicked.connect(lambda _checked=False: self._open_url(BILIBILI_URL))
-        github = SkewButton("打开 GitHub 仓库", fill=style.BTN_PALE)
+        github = FluentButton("打开 GitHub 仓库", variant="secondary")
         github.setMinimumWidth(170)
         github.clicked.connect(lambda _checked=False: self._open_url(GITHUB_URL))
         links.addWidget(bilibili)
@@ -881,7 +882,7 @@ class MainWindow(QMainWindow):
         for caption_text, value_text in (
             ("作者", "B站 UP 主 慕寒_Official"),
             ("许可证", "GPL-3.0-or-later"),
-            ("界面", "蔚蓝档案（Blue Archive）风格 · 素材与图标来自 ba-frontend-style（MIT）"),
+            ("界面", "Microsoft Fluent 2 设计 · 图标来自 Fluent System Icons（MIT）"),
         ):
             row = QHBoxLayout()
             row.setSpacing(16)

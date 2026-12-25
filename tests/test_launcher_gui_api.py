@@ -3,7 +3,7 @@
 背景：GUI 代码此前从未被测试实例化，打包后真实运行才暴露 QTextEdit/QPlainTextEdit
 的方法误用（setMaximumBlockCount / append / LineWrapMode 枚举）与无托盘环境下
 _tray_* action 未初始化。这些测试不 import PySide6，因此在任何 CI 环境都能跑，
-锁住这几类回归；蔚蓝档案化之后另加关于页 B站 入口、导航图标与打包清单的契约。
+锁住这几类回归；Microsoft Fluent 2 化之后另加关于页 B站 入口、导航图标与打包清单的契约。
 
 真实实例化验证由 launcher.yml 的 offscreen GUI 冒烟步骤覆盖。
 """
@@ -78,18 +78,22 @@ def test_about_page_links_to_bilibili_homepage():
     assert "_open_url(BILIBILI_URL)" in src
 
 
-def test_bottom_nav_icons_exist():
-    """底部图标栏的五张独立 SVG（QtSvg 不支持外部 symbol，必须拆开）。"""
+def test_nav_icons_exist():
+    """顶部导航的五张独立 Fluent SVG（QtSvg 不支持外部 symbol，必须拆开）。"""
     for name in ("console", "config", "logs", "core", "about"):
         assert (LAUNCHER_GUI / "assets" / "nav" / f"{name}.svg").is_file()
+    # 许可文件随图标一起分发
+    assert (LAUNCHER_GUI / "assets" / "nav" / "Fluent-System-Icons-LICENSE.txt").is_file()
 
 
-def test_launcher_spec_bundles_ba_assets():
-    """打包清单必须带 QtSvg、BA 素材目录与导航图标，否则 exe 里背景与图标全空。"""
+def test_launcher_spec_bundles_fluent_assets():
+    """打包清单必须带 QtSvg 与 Fluent 导航图标，且不再打包 BA 素材。"""
     spec = (LAUNCHER_GUI.parent / "launcher.spec").read_text(encoding="utf-8")
     assert '"PySide6.QtSvg"' in spec
-    assert 'os.path.join("edream", "webui", "ba")' in spec
     assert 'os.path.join("launcher", "gui", "assets", "nav")' in spec
+    assert 'os.path.join("edream", "webui", "ba")' not in spec
+    assert not (LAUNCHER_GUI / "ba.py").exists()
+    assert (LAUNCHER_GUI / "fluent.py").is_file()
 
 
 def test_about_page_can_check_for_launcher_updates():
@@ -205,7 +209,7 @@ def test_launcher_icons_are_unified():
     assert "app.setWindowIcon(app_icon())" in src
     # 打包后运行期要能读到 app.png
     spec = (root / "launcher.spec").read_text(encoding="utf-8")
-    datas = spec.split("ba_datas = [", 1)[1].split("]", 1)[0]
+    datas = spec.split("fluent_datas = [", 1)[1].split("]", 1)[0]
     assert '"app.png"' in datas
 
 
@@ -533,7 +537,7 @@ def test_launcher_spec_does_not_collect_missing_qtweb_dir():
     assert 'subdir="QtWebEngine"' not in spec
     assert "collect_data_files" not in spec
     assert "app.ico" in spec  # EXE(icon=...) 仍要用
-    datas = spec.split("ba_datas = [", 1)[1].split("]", 1)[0]
+    datas = spec.split("fluent_datas = [", 1)[1].split("]", 1)[0]
     assert "app.ico" not in datas, "app.ico 不该进 datas（运行期不读，白带 270KB）"
 
 

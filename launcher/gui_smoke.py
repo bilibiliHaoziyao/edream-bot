@@ -24,13 +24,13 @@ def main() -> int:
     from edream.config.loader import MCPServerConfig
     from launcher.core.config_editor import default_view
     from launcher.gui import style
-    from launcher.gui.ba import (
-        BaCheckBox,
-        BottomNav,
-        EntryCard,
-        SectionTitle,
-        SkewButton,
-        brand_logo_pixmap,
+    from launcher.gui.fluent import (
+        FluentButton,
+        FluentCheckBox,
+        NavigationBar,
+        TitleLabel,
+        brand_mark_label,
+        nav_icon,
     )
     from launcher.gui.main_window import MainWindow
     from launcher.gui.widgets import ConfigForm, LogView, StatusCard
@@ -41,13 +41,13 @@ def main() -> int:
     StatusCard()
     form = ConfigForm()
 
-    # BA 自绘部件：四种按钮底色与危险态、斜面标题、入口卡、底部图标栏、勾选框、主标题标志。
-    for fill in (style.BTN_CYAN, style.BTN_PALE, style.BTN_WHITE, style.BTN_YELLOW):
-        SkewButton("按钮", fill=fill)
-    SkewButton("删除", fill=style.BTN_WHITE, danger=True)
-    SectionTitle("控制台")
-    EntryCard()
-    nav = BottomNav()
+    # Fluent 2 部件：三种按钮变体与危险态、紧凑按钮、页面标题、顶部导航、勾选框、主标记与图标。
+    for variant in ("primary", "secondary", "subtle"):
+        FluentButton("按钮", variant=variant)
+    FluentButton("删除", variant="secondary", danger=True)
+    FluentButton("紧凑", variant="secondary", compact=True)
+    TitleLabel("控制台")
+    nav = NavigationBar()
     for text, icon_name in (
         ("控制台", "console"),
         ("配置", "config"),
@@ -56,11 +56,13 @@ def main() -> int:
         ("关于", "about"),
     ):
         nav.add_item(text, icon_name, 0)
+        if nav_icon(icon_name, 20).isNull():
+            raise AssertionError(f"nav icon {icon_name} should render")
     nav.finish()
     nav.set_current(0)
-    BaCheckBox("勾选")
-    if brand_logo_pixmap("慕寒", "忆梦", 1).isNull():
-        raise AssertionError("brand logo should render")
+    FluentCheckBox("勾选")
+    if brand_mark_label("忆").width() <= 0:
+        raise AssertionError("brand mark should render")
     for kwargs in ({"tail_limit": 5}, {"compact": True, "with_controls": False, "tail_limit": 5}):
         view = LogView(**kwargs)
         view.set_lines(["line-1", "line-2"])

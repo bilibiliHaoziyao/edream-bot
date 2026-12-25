@@ -7,7 +7,7 @@
 
 **我们将打破传统 AI 一问一答的对话模式，让 AI 能停下来，看看你的消息。**
 
-当前版本：核心 0.5.1 / 启动器 1.0.0.9（详见 [CHANGELOG](CHANGELOG.md)）
+当前版本：核心 0.6.0 / 启动器 1.1.0.0（详见 [CHANGELOG](CHANGELOG.md)）
 
 ## 功能一览
 
@@ -19,7 +19,7 @@
 | 平台接入 | QQ 双轨（官方 Bot / OneBot v11）、微信个人号、企业微信智能机器人、抖音私信、哔哩哔哩私信 |
 | 拓展能力 | 插件系统（可安装 / 可自编写 / 可更新回滚）、Agent 文档助手、MCP 客户端、AstrBot 插件兼容 |
 | 内容与进化 | 自我进化（反思任务）+ B站视频投喂 + 配置热更新 |
-| 管理界面 | WebUI 管理面板（蔚蓝档案风格）+ Windows 启动器 |
+| 管理界面 | WebUI 管理面板（Microsoft Fluent 2 风格）+ Windows 启动器（Fluent 2 风格） |
 
 ## 快速开始
 
@@ -410,22 +410,27 @@ WebUI 配置页的字段表在 `edream/webui/config_schema.json`，新增配置�
 
 ## 界面风格
 
-WebUI 管理面板与 Windows 启动器都是蔚蓝档案（Blue Archive）风格。
+WebUI 管理面板与 Windows 启动器都采用 **Microsoft Fluent 2** 设计语言（项目官网仍保留原有蔚蓝档案风格）。
 
 | 位置 | 说明 |
 |---|---|
-| WebUI | 白底顶栏 + 左侧三角拼片、网格场景背景与呼吸亮带；主标题标志「慕寒忆梦」现场绘制；底部图标栏导航（仪表盘 / 对话 / 设置 / 插件 / 日志，配置、预设、管理员收进「设置」中心）；斜面入口卡与按钮；配置页是浅青分类侧栏 + 浅灰内框的设置外壳；鼠标点击光效（ba-click-fx 原版引擎） |
-| 启动器 | 顶栏（主标题标志 + 服务状态 + 最近消息）、底部图标栏（控制台 / 配置 / 日志 / 核心 / 关于）、QPainter 自绘的斜面按钮 / 标题牌 / 入口卡、场景背景；「关于」页可跳转 B站主页与 GitHub |
+| WebUI | Fluent 2 浅色 / 深色主题（跟随系统）、顶部 NavigationView 导航（仪表盘 / 对话 / 设置 / 插件 / 日志，3px 品牌色选中指示条），配置页是垂直 Pivot 分类 + 内容区，卡片与浮层用 4px / 8px 圆角与官方阴影阶梯 |
+| 启动器 | Fluent 2 浅色界面：顶栏（品牌标记 + 服务状态 + 最近消息）、顶部导航（控制台 / 配置 / 日志 / 核心 / 关于）、Fluent 按钮（primary / secondary / danger）、Fluent 勾选框与输入框；「关于」页可跳转 B站主页与 GitHub |
 
-- 按钮只用青蓝 / 浅蓝 / 白 / 黄四种底色，错误与警告只用文字、图标、描边表达。
-- 素材与代码来源：[ba-frontend-style](https://github.com/Tommhy0/ba-frontend-style) v3.3.3（MIT）、[bluearchive-logo](https://github.com/nulla2011/bluearchive-logo)（MIT）、[ba-click-fx](https://github.com/CialloKing/ba-click-fx) 1.3.9（MIT），许可文件随 `edream/webui/ba/` 一起分发；不带任何字体文件，标题用系统字体绘制。
-- 限制：点击光效需要通过 HTTP 访问 WebUI（`file://` 下不初始化）；启动器是原生界面，没有移植粒子层，背景呼吸在窗口不可见时暂停。
+设计令牌与规范来源（均为微软官方文档 / 仓库）：
+
+- **设计系统**：[Fluent 2 Design System](https://fluent2.microsoft.design/)（Color、Typography、Elevation、Motion、Design tokens）
+- **颜色与主题令牌**：[@fluentui/tokens](https://github.com/microsoft/fluentui/tree/master/packages/tokens) 的 `webLightTheme` / `webDarkTheme`（品牌色 `brandWeb` `#0f6cbd` 色阶、中性色 `colorNeutral*` alias 令牌），组件样式参考 Fluent UI React（Button / Input / Switch / Badge / Card / Dialog）
+- **圆角**：[Corner radius](https://learn.microsoft.com/en-us/windows/apps/design/style/rounded-corner)（控件 4px、浮层 8px）；**字号阶**：[Typography](https://learn.microsoft.com/en-us/windows/apps/design/style/typography)（Segoe UI Variable，简体中文回落 Microsoft YaHei UI）
+- **控件尺寸与密度**：[Control size and density](https://learn.microsoft.com/en-us/windows/apps/design/style/spacing)（40px 网格）；**导航**：[NavigationView](https://learn.microsoft.com/en-us/windows/apps/design/controls/navigationview)；**对话框**：[Dialogs](https://learn.microsoft.com/en-us/windows/apps/design/controls/dialogs-and-flyouts/dialogs)
+- **图标**：[Microsoft Fluent System Icons](https://github.com/microsoft/fluentui-system-icons)（MIT，许可随 `launcher/gui/assets/nav/Fluent-System-Icons-LICENSE.txt` 分发）
+- **无障碍**：支持 `prefers-color-scheme: dark` 深色主题与 `prefers-reduced-motion: reduce` 减少动态效果
 
 ## 开发
 
 ```bash
 pip install -e ".[dev,agent,mcp]"
-pytest -v                # 836 个单元测试
+pytest -v                # 1104 个单元测试
 ```
 
 欢迎贡献！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；变更记录见 [CHANGELOG.md](CHANGELOG.md)。

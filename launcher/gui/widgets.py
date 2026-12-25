@@ -1,7 +1,7 @@
 """可复用 GUI 组件：状态卡、日志视图、配置表单。
 
 只依赖 PySide6 与 launcher.core；样式全部引用 style.py 的令牌/QSS，
-斜面与勾选框等自绘部件来自 launcher.gui.ba。
+按钮、勾选框与导航等 Fluent 部件来自 launcher.gui.fluent。
 """
 
 from __future__ import annotations
@@ -35,9 +35,9 @@ from launcher.core.config_editor import (
     MCPServerConfig,
 )
 from launcher.gui import style
-from launcher.gui.ba import BaCheckBox, EntryCard, Motifs, SkewButton
+from launcher.gui.fluent import FluentButton, FluentCheckBox
 
-TOOLBAR_BUTTON_HEIGHT = 36
+TOOLBAR_BUTTON_HEIGHT = style.BUTTON_HEIGHT_COMPACT
 
 
 def _fill_numeric(widget: QWidget, value: object) -> tuple[bool, float]:
@@ -51,12 +51,17 @@ def _fill_numeric(widget: QWidget, value: object) -> tuple[bool, float]:
     return abs(shown - float(value)) > 1e-9, shown
 
 
-class StatusCard(EntryCard):
-    """控制台入口卡：服务状态 / 版本 / 端口 / WebUI 地址，右侧由主窗口放操作按钮。"""
+class StatusCard(QFrame):
+    """控制台概览卡：服务状态 / 版本 / 端口 / WebUI 地址，右侧由主窗口放操作按钮。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("panel")
         self.setMinimumWidth(560)
+
+        self._card_layout = QHBoxLayout(self)
+        self._card_layout.setContentsMargins(20, 16, 20, 16)
+        self._card_layout.setSpacing(24)
 
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
@@ -103,7 +108,11 @@ class StatusCard(EntryCard):
             self._values[key] = value
 
         layout.addWidget(grid)
-        self.content_layout().addLayout(layout, 1)
+        self._card_layout.addLayout(layout, 1)
+
+    def content_layout(self) -> QHBoxLayout:
+        """卡片内容区：左侧概览、右侧操作按钮。"""
+        return self._card_layout
 
     def set_data(self, *, status: str, port: int, webui_address: str, version: str) -> None:
         """更新四个展示字段；版本是核心版本（启动器版本留在关于页）。
@@ -151,14 +160,12 @@ class LogView(QFrame):
             header.addWidget(title)
             header.addStretch(1)
 
-            self._auto_scroll_check = BaCheckBox("自动滚动")
+            self._auto_scroll_check = FluentCheckBox("自动滚动")
             self._auto_scroll_check.setChecked(True)
             self._auto_scroll_check.toggled.connect(self.set_auto_scroll)
             header.addWidget(self._auto_scroll_check)
 
-            clear_button = SkewButton(
-                "清空视图", fill=style.BTN_PALE, angle=0, min_height=TOOLBAR_BUTTON_HEIGHT
-            )
+            clear_button = FluentButton("清空视图", variant="secondary", compact=True)
             clear_button.clicked.connect(self.clear_view)
             header.addWidget(clear_button)
             layout.addLayout(header)
@@ -232,10 +239,8 @@ class MCPServerCard(QFrame):
         title.setObjectName("serverTitle")
         self._name = QLineEdit(self)
         self._name.setPlaceholderText("只能包含字母、数字、下划线、连字符")
-        self._enabled = BaCheckBox("启用", self)
-        remove = SkewButton(
-            "删除", fill=style.BTN_WHITE, angle=0, danger=True, min_height=TOOLBAR_BUTTON_HEIGHT
-        )
+        self._enabled = FluentCheckBox("启用", self)
+        remove = FluentButton("删除", variant="secondary", danger=True, compact=True)
         remove.clicked.connect(lambda: self.remove_requested.emit(self))
         head.addWidget(title)
         head.addWidget(self._name, 1)
@@ -344,9 +349,7 @@ class MCPServersEditor(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(10)
 
-        self._add_button = SkewButton(
-            "添加 MCP 服务器", fill=style.BTN_PALE, angle=0, min_height=TOOLBAR_BUTTON_HEIGHT
-        )
+        self._add_button = FluentButton("添加 MCP 服务器", variant="secondary", compact=True)
         self._add_button.clicked.connect(self._on_add)
         self._layout.addWidget(self._add_button, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -430,7 +433,7 @@ class ConfigForm(QWidget):
         nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         nav_scroll.setFixedWidth(196)
         nav_palette = nav_scroll.viewport().palette()
-        nav_palette.setColor(QPalette.ColorRole.Base, QColor(style.RAIL_BG))
+        nav_palette.setColor(QPalette.ColorRole.Base, QColor(style.BACKGROUND_2))
         nav_scroll.viewport().setPalette(nav_palette)
 
         nav = QWidget(nav_scroll)
@@ -462,6 +465,7 @@ class ConfigForm(QWidget):
             group_layout = self._add_group(pane, group_name)
             tab = QPushButton(group_name, nav)
             tab.setObjectName("optionsTab")
+            tab.setProperty("fx", "pivot")
             tab.setCheckable(True)
             tab.setCursor(Qt.CursorShape.PointingHandCursor)
             tab.clicked.connect(
@@ -496,7 +500,6 @@ class ConfigForm(QWidget):
             group_layout.addStretch(1)
 
         nav_layout.addStretch(1)
-        nav_layout.addWidget(Motifs(nav), 0, Qt.AlignmentFlag.AlignLeft)
 
         nav_scroll.setWidget(nav)
         scroll.setWidget(host)
@@ -558,7 +561,7 @@ class ConfigForm(QWidget):
 
     def _build_widget(self, spec: FieldSpec) -> QWidget:
         if spec.kind == "bool":
-            widget: QWidget = BaCheckBox(self)
+            widget: QWidget = FluentCheckBox(self)
         elif spec.kind == "select":
             combo = QComboBox(self)
             for value, label in spec.options:
