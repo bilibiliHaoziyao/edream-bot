@@ -81,6 +81,16 @@ group_prompt = ""                # 群聊专属人设补充（留空不追加）
 show_time = true                 # 每次决策把当前时间写进提示词
 timezone = ""                    # 注入时间的时区（如 Asia/Shanghai），留空用系统本地时区
 
+[tts]                             # 语音播报：把回复合成语音发出去（OneBot 发语音，其它平台降级文本）
+mode = "off"                      # off（始终关）/ always（始终开）/ probability（按概率）
+probability = 0.3                 # 「按概率」模式下的合成概率
+api_style = "auto"                # auto（按接口地址识别）/ openai_speech（/audio/speech）/ mimo_chat（MiMo chat 音频）
+base_url = "https://api.xiaomimimo.com/v1"
+api_key = ""                      # 语音接口密钥
+model = "mimo-v2.5-tts"
+voice = "mimo_default"            # 音色：mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦 …
+format = "wav"                    # wav / mp3 / opus
+
 [search]                          # 联网搜索（内置 web_search / web_fetch）
 backend = "off"                   # off / bocha / tavily / deepseek / custom
 api_key = ""                      # 搜索服务密钥（deepseek 后端可复用当前模型服务密钥）
@@ -203,8 +213,31 @@ LLM 接入同样是**添加式**的：面板「设置 → 模型服务」右上�
 
 - **19 个内置预设**：OpenAI、DeepSeek、硅基流动、智谱、Kimi、阿里云百炼、火山方舟、阶跃星辰、腾讯混元、百度千帆、讯飞星辰、Anthropic、Gemini，以及本地的 Ollama / LM Studio / llama.cpp / vLLM，还有「自定义 OpenAI 兼容」与离线 Mock。接口地址自动填好；没有模型列表接口的服务会标出「模型名手填」。
 - **切换即时生效**：`llm.*` 不需要重启。当前服务由一个路由器持有，决策、情绪兜底、关系打分、隐私改写、反思任务都从它取，切换时不会「一半组件用旧服务」；旧服务等在途调用结束后再关闭。
-- **各家参数差异自动兼容**：被服务方点名拒绝时自动降级（`max_tokens` → `max_completion_tokens` → 不传，去掉 `temperature`），并记住结果；测试请求不带 `temperature` / `tools`，以 HTTP 200 为连通。
+- **各家参数差异自动兼容**：被服务方点名拒绝时自动降级（`max_tokens` → `max_completion_tokens` → 不传，去掉 `temperature`，去掉 `reasoning_effort` / `thinking`），并记住结果；测试请求不带 `temperature` / `tools`，以 HTTP 200 为连通。
 - **旧配置照常可用**：`[llm] provider / base_url / api_key / model` 仍是当前服务的镜像，CLI 的 `--provider` / `--model` / `--base-url` / `--api-key` 覆盖参数与启动器配置页都照常工作。
+
+### 思考强度
+
+`[llm] thinking_effort` 有七个档位：`default`（不发送任何字段）/ `off`（关闭思考）/ `low` / `medium` / `high` / `xhigh`（极致）/ `custom`（用 `thinking_effort_custom` 的文本原样发送）。每个模型服务还能在表单里单独覆盖（留空跟随全局）。
+
+| 服务 | 发送字段 |
+|---|---|
+| DeepSeek | `thinking: {"type": "enabled" \| "disabled"}` + `reasoning_effort`（low / medium / high / max） |
+| 其它 OpenAI 兼容服务 | `reasoning_effort`（none / low / medium / high / max） |
+
+面板「模型服务」页对当前服务是 DeepSeek 时会显示状态卡：北京时间周一至周五 9:00–12:00、14:00–18:00 判为高峰时段，其余（含周末）为空闲时段（空闲价格是高峰的一半），并调用 `GET /user/balance` 显示账户余额。
+
+### 图片与视频识别
+
+`[llm] vision` 默认开启：OneBot 收到的图片 / 视频消息会把地址透传到事件（`images` / `videos`，也支持 CQ 码与 `base64://`），决策时以 OpenAI 兼容的多模态内容数组（`image_url` / `video_url`）发给模型；模型不支持时请在「配置 → 语言模型」里关掉。只有媒体没有文字的消息会以 `[图片×N]` 占位进提示词。
+
+### 语音播报（TTS）
+
+`[tts]` 控制把回复合成语音发出去：`mode` 可选 `off`（始终关）/ `always`（始终开）/ `probability`（按 `probability` 概率）。接口风格 `api_style` 默认 `auto`：小米 MiMo 地址走 `chat/completions` 音频模式（`mimo-v2.5-tts`，返回 base64 音频），其它地址走 OpenAI 兼容 `POST /audio/speech`。OneBot 平台以 `record` 段发语音，其它平台或合成失败时自动降级为发文本。面板「配置 → 语音播报」里有「试听语音」按钮。
+
+### /model 指令
+
+管理员可用 `/model` 查看全部模型服务与当前服务，`/model <服务id>` 切换服务，`/model <服务id> <模型名>` 同时切换模型；改动写入配置并即时生效。
 
 ## 唤醒词、指令与管理员
 
@@ -234,6 +267,7 @@ LLM 接入同样是**添加式**的：面板「设置 → 模型服务」右上�
 | `/preset [模式]` | 管理员 | 查看或切换预设 |
 | `/restart` | 管理员 | 重启服务（先回一句「正在重启」，几秒后自动回来） |
 | `/shutdown` | 管理员 | 关闭服务（需要手动重新启动） |
+| `/model [服务id] [模型名]`（别名 `模型`） | 管理员 | 查看或切换模型服务 / 模型 |
 
 定时重启在配置 `[ops]`（面板「设置 → 配置项 → 核心运维」）里设置：`restart_interval_hours`（固定间隔，小时）或 `restart_at`（每天 `HH:MM`），热更即时生效。
 

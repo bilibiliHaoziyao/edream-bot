@@ -29,6 +29,8 @@ def provider_settings(llm: LLMConfig, provider: ProviderConfig) -> LLMConfig:
         temperature=llm.temperature,
         max_tokens=llm.max_tokens,
         timeout=llm.timeout,
+        thinking_effort=llm.thinking_effort,
+        thinking_effort_custom=llm.thinking_effort_custom,
     )
 
 
@@ -45,6 +47,7 @@ def build_provider(llm: LLMConfig, provider: ProviderConfig) -> LLMProvider:
             settings,
             headers=dict(provider.headers),
             native_search=getattr(provider, "native_search", False),
+            thinking_effort=getattr(provider, "thinking_effort", ""),
         )
     return factory(settings)  # type: ignore[arg-type]
 

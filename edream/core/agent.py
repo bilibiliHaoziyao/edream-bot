@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Sequence
@@ -105,6 +106,7 @@ class AgentCore(AgentDeliveryMixin):
             segmented_reply=config.reply.segmented,
             max_segments=config.reply.max_segments,
             segment_min_chars=config.reply.segment_min_chars,
+            vision=config.llm.vision,
         )
         self.conversation_store = ConversationStore(config.core.short_term_window)
         self.conversation_store.bind_config(config.conversation)
@@ -155,6 +157,8 @@ class AgentCore(AgentDeliveryMixin):
         # 反思要点注入缓存：记忆库版本号变化时重新生成
         self._insights_version = -1
         self._insights_body = ""
+        self._tts: Any | None = None
+        self._tts_config: Any | None = None
 
     # ---------- 装配 ----------
 
@@ -254,6 +258,8 @@ class AgentCore(AgentDeliveryMixin):
         if any(key.startswith("llm.") for key in keys) and self._llm_router is not None:
             # 模型服务热切换：重建失败时路由器保持原服务不动，只记日志
             self._spawn(self.reload_llm())
+        if any(key.startswith("llm.") for key in keys):
+            self.decision_engine.set_vision(self._config.llm.vision)
         if any(key.startswith("emotion.") for key in keys):
             if self._config.emotion.enabled:
                 fallback = (
@@ -663,7 +669,9 @@ class AgentCore(AgentDeliveryMixin):
         if not delivered:
             return decision  # 未送达不写记忆；决策结果仍按 M0-M2 语义返回
         self.conversation_store.append_pair(
-            key, "\n".join(event.content for event in events), reply
+            key,
+            "\n".join(event.content or event.media_placeholders() for event in events),
+            reply,
         )
         for event in events:
             self._bump_profile(event)
@@ -751,6 +759,8 @@ class AgentCore(AgentDeliveryMixin):
         """分段回复：段与段之间按上一段字数停顿；单条走原路径，不引入等待。"""
         if not segments:
             return False
+        if await self._try_voice(event, segments):
+            return True
         if len(segments) == 1:
             return await self._dispatch_reply(event, segments[0])
         return await send_segments(
@@ -760,6 +770,47 @@ class AgentCore(AgentDeliveryMixin):
             base=self._config.reply.segment_delay,
             cap=self._config.reply.segment_delay_max,
         )
+
+    def _tts_client(self) -> Any | None:
+        """按当前配置构建 TTS 客户端（关闭时返回 None）。"""
+        tts = self._config.tts
+        if not tts.enabled:
+            return None
+        from edream.tts import TtsClient
+
+        if self._tts is None or self._tts_config != tts:
+            self._tts = TtsClient(tts)
+            self._tts_config = copy.copy(tts)
+        return self._tts
+
+    async def _try_voice(self, event: MessageEvent, segments: Sequence[str]) -> bool:
+        """TTS 语音发送：条件满足且平台支持时用语音代替文本；任何失败都降级为文本。"""
+        from edream.tts import TtsError, should_synthesize
+
+        config = self._config.tts
+        if not should_synthesize(config):
+            return False
+        handler = self._reply_handlers.get(event.platform)
+        adapter = getattr(handler, "__self__", None)
+        send_voice = getattr(adapter, "send_voice", None)
+        if not callable(send_voice):
+            return False
+        text = " ".join(part for part in segments if part).strip()
+        if not text:
+            return False
+        client = self._tts_client()
+        if client is None:
+            return False
+        try:
+            audio, fmt = await client.synthesize(text)
+            sent = await send_voice(event, audio, fmt)
+        except TtsError as exc:
+            logger.warning("语音合成失败，降级为文本：%s", exc)
+            return False
+        except Exception as exc:  # noqa: BLE001 — 语音链路异常一律降级文本
+            logger.warning("语音发送失败，降级为文本：%s", type(exc).__name__)
+            return False
+        return bool(sent)
 
     async def deliver_reply(
         self, event: MessageEvent, reply: str, *, remember: bool = True
@@ -823,6 +874,13 @@ class AgentCore(AgentDeliveryMixin):
         if self._bg_tasks:
             await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
             self._bg_tasks.clear()
+        if self._tts is not None:
+            try:
+                await self._tts.close()
+            except Exception:  # noqa: BLE001 — 关闭 TTS 连接失败不影响停机
+                logger.warning("关闭 TTS 连接失败")
+            self._tts = None
+            self._tts_config = None
         logger.info("忆梦大脑已停止")
 
     async def _heartbeat_loop(self) -> None:

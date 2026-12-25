@@ -459,6 +459,7 @@ class ProviderIn(BaseModel):
     models: list[str] = Field(default_factory=list)
     headers: dict[str, str] = Field(default_factory=dict)
     native_search: bool = False
+    thinking_effort: str = ""
     activate: bool = False
 
 
@@ -729,6 +730,30 @@ def create_webui_app(
         if requested_mode is not None:
             response["preset"] = {"mode": requested_mode, "changed": preset_changed}
         return response
+
+    @app.post("/api/tts/preview", dependencies=[Depends(auth)])
+    async def tts_preview() -> dict[str, Any]:
+        """用当前 tts 配置合成一句测试语音（面板「试听语音」用，返回 base64）。"""
+        import base64
+
+        from edream.tts import TtsClient, TtsError, mime_for
+
+        client = TtsClient(config.tts)
+        try:
+            try:
+                audio, fmt = await client.synthesize("你好，我是忆梦，这是一段试听语音。")
+            except TtsError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            except Exception as exc:  # noqa: BLE001 — 合成失败返回 400 给面板提示
+                raise HTTPException(status_code=400, detail=f"语音合成失败（{type(exc).__name__}）")
+        finally:
+            await client.close()
+        return {
+            "format": fmt,
+            "mime": mime_for(fmt),
+            "audio_b64": base64.b64encode(audio).decode("ascii"),
+            "bytes": len(audio),
+        }
 
     @app.post("/api/persona/reset", dependencies=[Depends(auth)])
     async def persona_reset() -> dict[str, Any]:
@@ -1006,6 +1031,7 @@ def create_webui_app(
             "models": list(provider.models),
             "headers": headers,
             "native_search": bool(getattr(provider, "native_search", False)),
+            "thinking_effort": str(getattr(provider, "thinking_effort", "") or ""),
             "active": provider.id == active_id,
         }
 
@@ -1021,6 +1047,8 @@ def create_webui_app(
                 "temperature": config.llm.temperature,
                 "max_tokens": config.llm.max_tokens,
                 "timeout": config.llm.timeout,
+                "thinking_effort": config.llm.thinking_effort,
+                "thinking_effort_custom": config.llm.thinking_effort_custom,
             },
         }
 
@@ -1111,6 +1139,31 @@ def create_webui_app(
         provider = next((item for item in config.llm.providers if item.id == body.id), None)
         return provider.api_key if provider is not None else ""
 
+    @app.get("/api/providers/deepseek-status", dependencies=[Depends(auth)])
+    async def providers_deepseek_status() -> dict[str, Any]:
+        """DeepSeek 当前时段（高峰 / 空闲）与账户余额；其它服务只返回 is_deepseek=False。"""
+        from edream.llm.deepseek_status import fetch_balance, is_deepseek_base, peak_state
+
+        current = config.llm.active_provider()
+        state = peak_state()
+        result: dict[str, Any] = {
+            "is_deepseek": is_deepseek_base(current.base_url),
+            "peak": state.peak,
+            "label": state.label,
+            "window": state.window,
+            "balance": None,
+            "error": "",
+        }
+        if result["is_deepseek"] and current.api_key:
+            try:
+                result["balance"] = await fetch_balance(current.base_url, current.api_key)
+            except ValueError as exc:
+                result["error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001 — 查询失败不让接口 500
+                logging.getLogger("edream.webui").warning("DeepSeek 余额查询失败: %s", type(exc).__name__)
+                result["error"] = str(exc) if str(exc).startswith("余额查询失败") else "余额查询失败"
+        return result
+
     @app.get("/api/providers", dependencies=[Depends(auth)])
     async def providers_get() -> dict[str, Any]:
         """内置预设 + 已添加的模型服务 + 当前服务（密钥回掩码）。"""
@@ -1160,6 +1213,7 @@ def create_webui_app(
                 models=[item.strip() for item in body.models if item.strip()],
                 headers=headers,
                 native_search=body.native_search,
+                thinking_effort=body.thinking_effort.strip(),
             )
             await _check_provider(provider)
             providers = [*config.llm.providers, provider]
@@ -1189,6 +1243,7 @@ def create_webui_app(
             models=[item.strip() for item in body.models if item.strip()] or list(existing.models),
             headers=headers,
             native_search=body.native_search,
+            thinking_effort=body.thinking_effort.strip(),
         )
         async with config_lock:
             await _check_provider(updated)

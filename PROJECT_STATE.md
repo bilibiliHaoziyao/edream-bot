@@ -4,9 +4,22 @@
 
 ## 当前阶段
 
-**0.6.0 适配路线图 · 阶段五（长期记忆管理）已完成，待推送**：分支 `feat/phase-5-memory`；阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
+**0.6.0 适配路线图 · 阶段六（模型与多模态）已完成，待推送**：分支 `feat/phase-6-model-multimodal`；阶段五（PR #6 033e33b）、阶段四（PR #5 6d88d0b）、阶段三（PR #4 299dd27）、阶段二（PR #3 3e54ba0）、阶段一（PR #2 89d3fcc）已合并进 `develop`。
 
-## 已完成补充（0.6.0 路线图 · 阶段五：长期记忆管理，2026-12-25）
+## 已完成补充（0.6.0 路线图 · 阶段六：模型与多模态，2026-12-25）
+
+- 分支 `feat/phase-6-model-multimodal`（基于 develop 033e33b）
+- **思考强度**：`[llm] thinking_effort`（`default` / `off` / `low` / `medium` / `high` / `xhigh` / `custom`）+ `thinking_effort_custom`；`ProviderConfig.thinking_effort` 服务级覆盖（留空跟随全局）；新模块 `edream/llm/thinking.py`（`thinking_payload`：DeepSeek 发 `thinking.type` + `reasoning_effort`，其它服务只发 `reasoning_effort`）；`OpenAICompatProvider` 发送并在 400 点名 `reasoning_effort` / `thinking` 时降级并记住；`/api/providers` 增删改查与卡片展示都带思考强度
+- **DeepSeek 闲时高峰 + 余额**：新模块 `edream/llm/deepseek_status.py`（`peak_state`：北京时间工作日 9–12 / 14–18 为高峰、其余含周末为空闲，给出下一时段；`fetch_balance`：`GET {base_url}/user/balance` 解析 `balance_infos`）；`GET /api/providers/deepseek-status`；面板模型服务页对 DeepSeek 当前服务显示状态卡（高峰 / 空闲徽标 + 余额）
+- **`/model` 指令**（`edream/plugins/system.py`）：`/model` 列出服务与当前模型；`/model <服务id> [模型名]` 切换并落盘；仅管理员
+- **图片 / 视频识别**：`ParsedInbound` / `MessageEvent` 新增 `images` / `videos`；OneBot `extract_onebot_media`（消息段与 CQ 码、`base64://` 转 data URI）；`MessageEvent.media_placeholders`（`[图片×N]` / `[视频×N]` 占位）；`DecisionEngine` 新增 `vision` 开关与 `set_vision`，有媒体时 user 消息改为 OpenAI 兼容 content 数组（`image_url` / `video_url`），`llm_request` 钩子仍拿文本、`image_urls` 带图片地址；`[llm] vision` 配置热更同步
+- **TTS 分页 / 语音播报**：新配置段 `[tts]`（`mode`: off / always / probability、`probability`、`api_style`: auto / openai_speech / mimo_chat、`base_url`、`api_key`、`model`、`voice`、`format`、`style_prompt`、`max_chars`、`timeout`）；新模块 `edream/tts.py`（`TtsClient` 支持小米 MiMo `chat/completions` 音频模式与 OpenAI 兼容 `/audio/speech`；`should_synthesize`、`clean_speak_text`、`TtsError`）；`AgentCore._try_voice` 在 `_dispatch_segments` 里优先发语音，`BaseAdapter.send_voice` 默认不支持、`OneBotAdapter.send_voice` 用 `record` 段发 `base64://`（`build_voice_segment` / `build_send_voice_msg`），失败或平台不支持自动降级文本；`POST /api/tts/preview` + 配置页「语音播报」分组「试听语音」按钮
+- **WebUI**：`config_schema.json` 新增「语音播报」分组与 12 个字段、`llm.thinking_effort` / `llm.thinking_effort_custom` / `llm.vision`；模型服务卡片带思考强度徽标、编辑表单新增思考强度下拉与 DeepSeek 状态卡；配置页「语音播报」分组带试听按钮
+- **测试**：新增 `tests/test_phase6_model_multimodal.py`（19 项：思考强度校验与映射、provider 发送与覆盖、400 降级记住、闲时高峰时段、余额解析、/model 列表与切换、OneBot 媒体解析、多模态 content 数组与开关、纯媒体占位与钩子 image_urls、ingest 透传、TTS 配置与概率、MiMo / OpenAI 两种接口、语音 payload、Agent 语音与降级占位、试听接口、DeepSeek 状态接口、providers API 思考强度往返）；全量 **1089 passed**
+- **验证**：无头浏览器（Chrome + playwright）走通：模型服务页状态卡 / 思考强度徽标 / 编辑下拉回填、配置页语言模型思考强度与视觉开关、语音播报分组试听按钮生成 audio；控制台与网络零错误（脚本 `/workspace/.scratch/phase6_verify.py`，截图 `/workspace/.scratch/phase6-shots/`）
+- **待办**：推送分支并开 PR 到 `develop`；阶段七～八继续
+
+## 上一阶段（阶段五，已合并 develop 033e33b）
 
 - 分支 `feat/phase-5-memory`（基于 develop 6d88d0b）
 - **记忆库增删改查**（`edream/memory/store.py`）：

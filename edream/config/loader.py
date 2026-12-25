@@ -24,6 +24,9 @@ from edream.config.persona_default import DEFAULT_PERSONA_PROMPT, migrate_person
 from edream.config.presets import PRESET_KEYS
 
 DEFAULT_CONFIG_FILENAME = "edream.toml"
+# 思考强度可选值：default 不发字段；off 关闭思考；low/medium/high/xhigh 对应服务商档位；
+# custom 用 thinking_effort_custom 里的自定义文本原样发送
+THINKING_EFFORT_OPTIONS = ("default", "off", "low", "medium", "high", "xhigh", "custom")
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 # 平台实例 / 模型服务的 id：小写字母、数字、下划线、连字符
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -100,6 +103,8 @@ class ProviderConfig:
     # 模型原生联网：由服务端工具完成搜索（MiMo web_search / DeepSeek deepseek_web_search），
     # 默认关闭——只有明确支持的服务才由用户打开，其它服务收到非 function 工具会 400
     native_search: bool = False
+    # 思考强度：留空跟随 llm.thinking_effort；填了就用本服务自己的值
+    thinking_effort: str = ""
 
     def validate(self) -> None:
         label = f"llm.providers[{self.id}]"
@@ -128,6 +133,11 @@ class LLMConfig:
     temperature: float = 0.8
     max_tokens: int = 1024
     timeout: float = 60.0
+    # 思考强度：default（不发）/ off / low / medium / high / xhigh / custom（填自定义文本）
+    thinking_effort: str = "default"
+    thinking_effort_custom: str = ""
+    # 图片 / 视频识别（多模态输入）：开启后带媒体的消息按 image_url / video_url 发给模型
+    vision: bool = True
     providers: list[ProviderConfig] = field(default_factory=list)
     active: str = ""
 
@@ -186,6 +196,11 @@ class LLMConfig:
             raise ValueError("llm.max_tokens 必须大于 0")
         if self.timeout <= 0:
             raise ValueError("llm.timeout 必须大于 0")
+        if self.thinking_effort not in THINKING_EFFORT_OPTIONS:
+            raise ValueError(
+                f"未知的 llm.thinking_effort: {self.thinking_effort!r}，"
+                f"可选: {' / '.join(THINKING_EFFORT_OPTIONS)}"
+            )
 
 
 @dataclass
@@ -733,6 +748,56 @@ class PluginsConfig:
 
 
 @dataclass
+class TtsConfig:
+    """语音播报（TTS）：把忆梦的回复转成语音发出去。
+
+    mode:
+        - ``off``         : 始终只发文本
+        - ``always``      : 每次回复都合成语音
+        - ``probability`` : 按 probability 的概率合成
+    api_style:
+        - ``auto``         : 按接口地址识别（小米 MiMo 走 chat/completions 音频模式，其它走 /audio/speech）
+        - ``openai_speech``: OpenAI 兼容 POST {base_url}/audio/speech
+        - ``mimo_chat``    : 小米 MiMo 的 chat/completions + audio 参数（返回 base64 音频）
+    """
+
+    mode: str = "off"
+    probability: float = 0.3
+    api_style: str = "auto"
+    base_url: str = "https://api.xiaomimimo.com/v1"
+    api_key: str = ""
+    model: str = "mimo-v2.5-tts"
+    voice: str = "mimo_default"
+    format: str = "wav"
+    style_prompt: str = ""
+    max_chars: int = 200
+    timeout: float = 30.0
+
+    def validate(self) -> None:
+        if self.mode not in TTS_MODES:
+            raise ValueError(f"tts.mode 必须是 {' / '.join(TTS_MODES)} 之一，实际 {self.mode!r}")
+        _require_number(self.probability, "tts.probability", 0.0, 1.0)
+        if self.api_style not in TTS_API_STYLES:
+            raise ValueError(
+                f"tts.api_style 必须是 {' / '.join(TTS_API_STYLES)} 之一，实际 {self.api_style!r}"
+            )
+        _require_http_url(self.base_url, "tts.base_url", ("http://", "https://"))
+        if self.format not in TTS_FORMATS:
+            raise ValueError(f"tts.format 必须是 {' / '.join(TTS_FORMATS)} 之一，实际 {self.format!r}")
+        _require_int(self.max_chars, "tts.max_chars", 1, 4000)
+        _require_number(self.timeout, "tts.timeout", 1.0, 300.0)
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "off"
+
+
+TTS_MODES = ("off", "always", "probability")
+TTS_API_STYLES = ("auto", "openai_speech", "mimo_chat")
+TTS_FORMATS = ("wav", "mp3", "opus")
+
+
+@dataclass
 class AdapterInstanceConfig:
     """一个平台接入实例（「添加式」：同一种平台可以添加多个）。
 
@@ -838,6 +903,7 @@ class AppConfig:
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     ops: OpsConfig = field(default_factory=OpsConfig)
+    tts: TtsConfig = field(default_factory=TtsConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -970,6 +1036,8 @@ class AppConfig:
             cfg.search = build(SearchConfig, data["search"], "search")
         if "ops" in data:
             cfg.ops = build(OpsConfig, data["ops"], "ops")
+        if "tts" in data:
+            cfg.tts = build(TtsConfig, data["tts"], "tts")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -1036,6 +1104,7 @@ class AppConfig:
         self.alerts.validate()
         self.search.validate()
         self.ops.validate()
+        self.tts.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

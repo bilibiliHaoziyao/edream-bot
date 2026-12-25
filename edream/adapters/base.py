@@ -47,6 +47,8 @@ class ParsedInbound:
     sender_name: str = ""
     avatar: str = ""
     is_at: bool = False  # 这条消息是否 @ 了机器人自己
+    images: tuple[str, ...] = ()  # 图片地址 / data URI
+    videos: tuple[str, ...] = ()  # 视频地址
     meta: dict[str, Any] = field(default_factory=dict)  # 平台专有的出站上下文，回复时原样带回
 
 
@@ -240,6 +242,8 @@ class BaseAdapter(ABC):
             avatar=parsed.avatar,
             chat_type=parsed.chat_type,
             is_at=parsed.is_at,
+            images=tuple(parsed.images),
+            videos=tuple(parsed.videos),
             platform_type=self.platform_type or self.platform,
         )
         if len(self._targets) >= _MAX_PENDING_TARGETS:
@@ -266,6 +270,10 @@ class BaseAdapter(ABC):
         # 只读不弹出：分段回复会对同一个 event 连发多条，弹掉第一条的目标后，
         # 后面的段就丢了 msg_id（官方平台被动回复必须带 msg_id）。
         # 目标由 AgentCore 在本轮出站结束后通过 discard_targets 统一清理。
+        target = self._reply_target_for(event)
+        await self.send(target, reply)
+
+    def _reply_target_for(self, event: MessageEvent) -> ReplyTarget:
         target = self._targets.get(event.event_id)
         if target is None and event.chat_type == "group" and event.group_id:
             # 主动消息无登记目标：按事件自带的群信息构造出站目标
@@ -273,7 +281,11 @@ class BaseAdapter(ABC):
         if target is None:
             # 兜底：未记录目标时按私聊用户回复
             target = ReplyTarget("private", event.user_id)
-        await self.send(target, reply)
+        return target
+
+    async def send_voice(self, event: MessageEvent, audio: bytes, fmt: str = "wav") -> bool:
+        """发送语音消息；平台不支持时返回 False（调用方降级为文本）。"""
+        return False
 
     @abstractmethod
     async def send(self, target: ReplyTarget, text: str) -> None:

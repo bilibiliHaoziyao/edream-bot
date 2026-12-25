@@ -187,6 +187,7 @@ class DecisionEngine:
         segment_min_chars: int = 4,
         tool_call_timeout: float = DEFAULT_TOOL_CALL_TIMEOUT,
         tool_loop_budget: float = DEFAULT_TOOL_LOOP_BUDGET,
+        vision: bool = True,
     ) -> None:
         self._llm = llm
         self._system_prompt = system_prompt
@@ -202,7 +203,12 @@ class DecisionEngine:
         self._segment_min_chars = segment_min_chars
         self._tool_call_timeout = tool_call_timeout
         self._tool_loop_budget = tool_loop_budget
+        self._vision = bool(vision)
         self._llm_request_runner: Callable[[LLMRequest], Awaitable[None]] | None = None
+
+    def set_vision(self, enabled: bool) -> None:
+        """配置热更：素材多模态输入开关。"""
+        self._vision = bool(enabled)
 
     def set_llm_request_hook(self, runner: Callable[[LLMRequest], Awaitable[None]] | None) -> None:
         """接入 llm_request 钩子：调用 LLM 前让插件改写请求。"""
@@ -347,6 +353,7 @@ class DecisionEngine:
                 contexts=[dict(item) for item in history],
                 session_id=inp.session_key,
                 event=inp.events[0],
+                image_urls=[url for event in inp.events for url in event.images],
             )
             try:
                 await self._llm_request_runner(request)
@@ -355,9 +362,15 @@ class DecisionEngine:
             system_content = request.system_prompt
             history = [dict(item) for item in request.contexts]
             user_content = request.prompt
+        user_message: Any = user_content
+        if self._vision:
+            media = self._media_parts(inp.events)
+            if media:
+                # 多模态：文本 + 图片 / 视频内容段（OpenAI 兼容 content 数组）
+                user_message = [{"type": "text", "text": user_content}, *media]
         messages: list[Message] = [{"role": "system", "content": system_content}]
         messages.extend(history)
-        messages.append({"role": "user", "content": user_content})
+        messages.append({"role": "user", "content": user_message})
 
         try:
             tools = list(self._tools_provider()) if self._tools_provider is not None else []
@@ -391,6 +404,17 @@ class DecisionEngine:
             segments=segments,
             reason=f"响应 {len(inp.events)} 条新消息",
         )
+
+    @staticmethod
+    def _media_parts(events: Sequence[MessageEvent]) -> list[dict[str, Any]]:
+        """把事件里的图片 / 视频转成 OpenAI 兼容的内容段；没有媒体返回空列表。"""
+        parts: list[dict[str, Any]] = []
+        for event in events:
+            for url in event.images:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            for url in event.videos:
+                parts.append({"type": "video_url", "video_url": {"url": url}})
+        return parts
 
     @staticmethod
     def _shared_multi_speaker(inp: SessionDecisionInput) -> bool:

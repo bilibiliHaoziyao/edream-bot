@@ -20,7 +20,8 @@
     { "key": "plugins", "label": "插件", "desc": "插件系统与 AstrBot 插件转译层" },
     { "key": "preset", "label": "预设", "desc": "三种模式：激进 / 均衡 / 经济；切换会覆盖对应字段" },
     { "key": "search", "label": "联网搜索", "desc": "内置 web_search / web_fetch 的搜索后端与抓取参数" },
-    { "key": "ops", "label": "核心运维", "desc": "定时重启服务（固定间隔或每天固定时刻）" }
+    { "key": "ops", "label": "核心运维", "desc": "定时重启服务（固定间隔或每天固定时刻）" },
+    { "key": "tts", "label": "语音播报", "desc": "把回复合成语音发出去（TTS）" }
   ],
   "groups": {
     "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
@@ -77,6 +78,26 @@
     },
     "llm.max_tokens": { "label": "单次最大生成长度", "type": "int", "min": 1, "hint": "单位：Token" },
     "llm.timeout": { "label": "请求超时", "type": "float", "min": 0, "hint": "单位：秒" },
+    "llm.thinking_effort": {
+      "label": "思考强度",
+      "type": "select",
+      "hint": "default 不发送；off 关闭思考；low/medium/high/xhigh 按服务商档位发送；custom 用下方自定义值",
+      "options": [
+        { "value": "default", "label": "默认（不发送）" },
+        { "value": "off", "label": "关闭" },
+        { "value": "low", "label": "低" },
+        { "value": "medium", "label": "中" },
+        { "value": "high", "label": "高" },
+        { "value": "xhigh", "label": "极致" },
+        { "value": "custom", "label": "自定义" }
+      ]
+    },
+    "llm.thinking_effort_custom": {
+      "label": "思考强度自定义值",
+      "type": "str",
+      "hint": "思考强度选「自定义」时原样发送给模型的 reasoning_effort 值"
+    },
+    "llm.vision": { "label": "识别图片与视频", "type": "bool", "hint": "开启后带图片 / 视频的消息按多模态内容发给模型；模型不支持时请关闭" },
 
     "persona.name": { "label": "人格名称", "type": "str", "hint": "忆梦对外使用的名字" },
     "persona.prompt": {
@@ -390,7 +411,51 @@
       "label": "每天重启时刻",
       "type": "str",
       "hint": "24 小时制 HH:MM（例如 04:30）；留空表示不按时刻重启"
-    }
+    },
+
+    "tts.mode": {
+      "label": "语音播报模式",
+      "type": "select",
+      "hint": "始终关只发文本；始终开每轮都合成语音；概率按下方概率随机合成（OneBot 发语音，其它平台降级文本）",
+      "options": [
+        { "value": "off", "label": "始终关" },
+        { "value": "always", "label": "始终开" },
+        { "value": "probability", "label": "按概率" }
+      ]
+    },
+    "tts.probability": {
+      "label": "合成语音的概率",
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "hint": "0 ~ 1，仅在「按概率」模式生效"
+    },
+    "tts.api_style": {
+      "label": "语音接口风格",
+      "type": "select",
+      "hint": "自动按接口地址识别：小米 MiMo 走 chat/completions 音频模式，其它走 /audio/speech",
+      "options": [
+        { "value": "auto", "label": "自动识别" },
+        { "value": "openai_speech", "label": "OpenAI 兼容 /audio/speech" },
+        { "value": "mimo_chat", "label": "小米 MiMo chat 音频模式" }
+      ]
+    },
+    "tts.base_url": { "label": "语音接口地址", "type": "str", "hint": "例如小米 MiMo：https://api.xiaomimimo.com/v1" },
+    "tts.api_key": { "label": "语音接口密钥", "type": "secret", "hint": "只保存在本机配置文件" },
+    "tts.model": { "label": "语音模型", "type": "str", "hint": "例如 mimo-v2.5-tts 或 tts-1" },
+    "tts.voice": { "label": "音色", "type": "str", "hint": "例如 mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦" },
+    "tts.format": {
+      "label": "音频格式",
+      "type": "select",
+      "options": [
+        { "value": "wav", "label": "wav" },
+        { "value": "mp3", "label": "mp3" },
+        { "value": "opus", "label": "opus" }
+      ]
+    },
+    "tts.style_prompt": { "label": "朗读风格提示", "type": "text", "hint": "仅 MiMo chat 模式使用：例如「语气轻快自然，语速稍快」；留空不发送" },
+    "tts.max_chars": { "label": "单次朗读字数上限", "type": "int", "min": 1, "hint": "超出部分截断，避免合成超长音频" },
+    "tts.timeout": { "label": "语音合成超时", "type": "float", "min": 1, "hint": "单位：秒，超时或失败时降级为发文本" }
   },
   "key_labels": {
     "isolated": "本群独立会话",

@@ -1076,7 +1076,11 @@ function configSectionHTML(schema, section, obj) {
     ? `<div class="panel-body"><button type="button" class="ba-button ba-button--secondary ba-button--sm" id="persona-reset-btn">恢复默认人设</button>
        <button type="button" class="ba-button ba-button--secondary ba-button--sm" id="persona-tune-btn">人设微调</button>
        <span class="label-hint">「恢复默认人设」把「人格设定」恢复为出厂默认文本；「人设微调」按 5–10 条示例生成人设补充</span></div>`
-    : '';
+    : section.key === 'tts'
+      ? `<div class="panel-body"><button type="button" class="ba-button ba-button--secondary ba-button--sm" id="tts-preview-btn">试听语音</button>
+       <span class="label-hint">用当前配置合成一句测试语音，播放确认音色与接口是否可用</span>
+       <div id="tts-preview-result"></div></div>`
+      : '';
   return `<section class="ba-options-panel config-section" data-section="${esc(section.key)}" role="tabpanel" hidden>
     <div class="ba-option-group">
       <h3 class="ba-option-title">${esc(section.label)}</h3>
@@ -1265,6 +1269,27 @@ function restartNotice(schema, paths) {
   const head = labels.slice(0, 12).join('、');
   const tail = labels.length > 12 ? ` 等 ${labels.length} 项` : '';
   return { kind: 'warn', text: `已保存，以下设置重启服务后生效：${head}${tail}` };
+}
+
+/* 试听 TTS：用当前保存的 tts 配置合成一句测试语音并播放 */
+async function previewTts(btn) {
+  const box = $('#tts-preview-result');
+  if (!box) return;
+  btn.disabled = true;
+  box.innerHTML = loadingBox('正在合成试听语音…');
+  try {
+    const resp = await sendJSON('POST', '/api/tts/preview', {}, 120000);
+    if (!resp || !resp.audio_b64) {
+      box.innerHTML = '<div class="inline-error">没有拿到音频数据</div>';
+      return;
+    }
+    box.innerHTML = `<audio controls src="data:${esc(resp.mime || 'audio/wav')};base64,${esc(resp.audio_b64)}"></audio>
+      <span class="label-hint">已合成 ${esc(resp.format || '')}，${esc(resp.bytes || 0)} 字节</span>`;
+  } catch (e) {
+    box.innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /* 人设微调弹窗：填 5–10 条他人消息 + 期望输出，生成人设补充并追加进「人格设定」 */
@@ -1511,6 +1536,7 @@ async function renderConfig(view) {
         return;
       }
       if (target.id === 'persona-tune-btn') { openPersonaTune(load); return; }
+      if (target.id === 'tts-preview-btn') { previewTts(target); return; }
       if (target.id === 'config-reload-btn') {
         if (configDirty && !window.confirm('有未保存的修改，重新载入会丢弃它们。确定继续吗？')) return;
         load().catch((err) => toast(`重新载入失败：${err.message}`, 'error'));
@@ -1900,11 +1926,15 @@ async function renderPlatforms(view) {
 
 function providerCardHTML(provider) {
   const isMock = provider.type === 'mock';
+  const effort = provider.thinking_effort
+    ? `<span class="badge badge-blue">思考：${esc(THINKING_EFFORT_LABELS[provider.thinking_effort] || provider.thinking_effort)}</span>`
+    : '';
   return `<article class="ba-panel plugin-card${provider.active ? ' preset-card--active' : ''}">
     <div class="plugin-top">
       ${icon('i-database', 'panel-icon')}
       <span class="plugin-name">${esc(provider.name)}</span>
       ${provider.active ? '<span class="badge badge-on">当前服务</span>' : ''}
+      ${effort}
     </div>
     <div class="plugin-counts">${isMock ? '离线 Mock' : esc(provider.base_url)} · 模型 <code>${esc(provider.model || '未选')}</code></div>
     <div class="plugin-foot">
@@ -1913,6 +1943,40 @@ function providerCardHTML(provider) {
       ${provider.active ? '' : `<button class="ba-button ba-button--sm ba-button--white btn-danger" data-provider-act="delete" data-id="${esc(provider.id)}">删除</button>`}
     </div>
   </article>`;
+}
+
+/* DeepSeek 状态卡：当前是高峰还是空闲时段 + 账户余额 */
+function deepseekStatusHTML(ds) {
+  const badge = ds.peak
+    ? '<span class="badge badge-warn">高峰时段</span>'
+    : '<span class="badge badge-on">空闲时段</span>';
+  const balance = ds.balance
+    ? (ds.balance.balances || []).map((b) => `<span class="relation-inline">${esc(b.currency)} 余额 <b>${esc(b.total)}</b>（赠金 ${esc(b.granted)} / 充值 ${esc(b.topped_up)}）</span>`).join(' ')
+    : `<span class="hint">${esc(ds.error || '未配置密钥，无法查询余额')}</span>`;
+  return `<section class="ba-panel panel">
+    <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>DeepSeek 服务状态</h3>
+      <div class="head-side">${badge}</div>
+    </header>
+    <div class="panel-body">
+      <p class="ba-help">${esc(ds.window || '')}（周末全天空闲；空闲时段价格为高峰的一半）</p>
+      ${balance}
+    </div>
+  </section>`;
+}
+
+const THINKING_EFFORT_LABELS = {
+  default: '默认（不发送）',
+  off: '关闭',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极致',
+  custom: '自定义',
+};
+
+function thinkingEffortOptionsHTML(current) {
+  const options = [['', '跟随全局配置']].concat(Object.entries(THINKING_EFFORT_LABELS));
+  return options.map(([value, label]) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`).join('');
 }
 
 function providerPresetCardHTML(preset) {
@@ -1971,6 +2035,10 @@ function providerFormHTML(data, presetKey, provider) {
       <div class="field-control"><input class="ba-input" type="text" id="pf-id" placeholder="${esc(presetKey || 'llm')}"></div>
     </div>`}
     <div class="field">
+      <label class="field-label" for="pf-thinking-effort"><span class="label-text">思考强度</span><span class="label-hint">单独控制本服务的推理强度；「跟随全局配置」用「配置 → 语言模型 → 思考强度」</span></label>
+      <div class="field-control"><select class="ba-input" id="pf-thinking-effort">${thinkingEffortOptionsHTML(isEdit ? (provider.thinking_effort || '') : '')}</select></div>
+    </div>
+    <div class="field">
       <div class="field-label"><span class="label-text">原生联网搜索</span><span class="label-hint">仅支持的服务需要（小米 MiMo / DeepSeek）：由服务端工具直接联网搜索，本地工具不再提供 web_search</span></div>
       <div class="field-control"><span class="ba-switch"><input type="checkbox" id="pf-native-search"${isEdit && provider.native_search ? ' checked' : ''}><span>启用服务端联网搜索</span></span></div>
     </div>
@@ -1997,9 +2065,14 @@ async function renderModels(view) {
 
   const load = async () => {
     data = await getJSON('/api/providers');
+    let ds = null;
+    if ((data.providers || []).some((p) => p.active && /deepseek/i.test(p.base_url || ''))) {
+      ds = await getJSON('/api/providers/deepseek-status').catch(() => null);
+    }
     const providers = Array.isArray(data.providers) ? data.providers : [];
     view.innerHTML = `
       ${data.legacy ? `<div class="notice notice-warn">${icon('i-alert')}<span>当前仍在使用旧配置（llm.provider / base_url / api_key / model）。在下面添加第一个模型服务后，它会自动成为当前服务，旧字段跟着当前服务走。</span></div>` : ''}
+      ${ds && ds.is_deepseek ? deepseekStatusHTML(ds) : ''}
       <section class="ba-panel panel">
         <header class="panel-head">${icon('i-database', 'panel-icon')}<h3>已添加的模型服务</h3>
           <div class="head-side">
@@ -2039,6 +2112,7 @@ async function renderModels(view) {
         models: fetchedModels,
         headers: isEdit ? (provider.headers || {}) : (preset ? (preset.headers || {}) : {}),
         native_search: !!($('#pf-native-search', form) || {}).checked,
+        thinking_effort: ($('#pf-thinking-effort', form) || {}).value || '',
         activate: isEdit ? false : $('#pf-activate', form).checked,
       },
     };
