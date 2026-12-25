@@ -4,6 +4,35 @@
 
 ## 当前阶段
 
+**0.6.0 适配路线图 · 阶段一（稳定性）已完成，待推送**：分支 `feat/phase-1-stability`（提交 82018f0，作者 bilibiliHaoziyao），全量 pytest 1027 passed；待补 PAT 推远端、开 PR 到 `develop`。
+***
+
+## 已完成补充（0.6.0 路线图 · 阶段一：稳定性，2026-12-25）
+
+- 分支 `feat/phase-1-stability`，提交 `82018f0`（本地已提交，未推送——本会话环境没有 GitHub 推送凭据）
+- **工具链防卡死与防泄漏**（`edream/core/decision.py`）：
+  - `_call_with_tools` 同一轮的多个工具用 `asyncio.gather` 并行执行并保持 tool 消息顺序，不再串行互相阻塞
+  - 单次工具调用超时 `tool_call_timeout`（默认 90s）+ 整轮循环预算 `tool_loop_budget`（默认 180s）；超时回喂「执行超时」文本而不是挂住心跳
+  - 同一工具同参数调用超过 `MAX_IDENTICAL_TOOL_CALLS`（3 次）后截断剩余调用，改为不再给工具、让模型以无工具方式收尾
+  - 超过 `max_tool_rounds` 或收尾失败时返回固定提示（`（工具调用次数过多，先歇一下。）` 等），不再把模型带工具意图的 `content` 直接发给用户
+  - 新增 `strip_tool_markup()`：剥离正文里的 `tool_call` 标签块、JSON 工具调用块（整段 / 代码块 / 单行）、DeepSeek DSML 标记（未闭合截断），最终回复进决策前统一过一遍
+- **错误信息脱敏**：`plugins/manager.py`（工具与指令异常）、`agent_tools/toolset.py`、`mcp/manager.py` 只回喂异常类型，原文只进日志；MCP 兼容 SDK 1.30 的 `isError` / `structuredContent` 字段（原来 `is_error` 取不到导致失败结果被当成功），`tests/test_plugin_runtime.py` 坏工具用例改为断言「只回喂类型」
+- **内置联网搜索**：
+  - 新增 `edream/search.py`（搜索后端与网页抓取）与内置插件 `edream/plugins/web_search.py`（`web_search` / `web_fetch`），在 `cli/start.py` 注册内置
+  - `SearchConfig`（`[search]`）：`backend`（off / bocha / tavily / deepseek / custom）、`api_key`、`base_url`、`max_results`、`timeout`、自定义端点映射（`method/path/auth_header/auth_prefix/query_field/count_field/results_path/title_field/url_field/snippet_field/extra_headers`，头值可用 `{api_key}`）、`fetch_enabled`、`fetch_timeout`、`max_fetch_chars`
+  - `web_search` 仅在 `backend != off` 时注册；`web_fetch` 跟随 `fetch_enabled`，抓取带 SSRF 防护（抽出 `edream/net_safety.py` 的 `ensure_public_url`，插件下载与网页抓取共用）、逐跳重定向校验、2MB 体积上限与正文长度截断、HTML 正文提取
+  - `search.*` 为热更字段：`AgentCore.sync_runtime_config` 检测到 `search.` 变化后重载内置插件 `web_search`，工具表即时跟随开关
+  - 模型原生联网：`ProviderConfig` 新增 `native_search`（默认关闭），`OpenAICompatProvider` 按 base_url 识别小米 MiMo / DeepSeek，勾选后附加服务端 `web_search` / `deepseek_web_search` 工具；WebUI 模型服务表单与 `/api/providers` 增删改查均已支持
+  - `config_schema.json` 新增「联网搜索」分组与全部字段；WebUI 配置页可管理；`tests/test_config_hot_reload.py` 的 GET 键集合同步加入 `search`
+- **默认人设纠正与迁移**（`edream/config/persona_default.py`）：
+  - 新默认人设：自然、真诚、简洁的陪伴型人格，明确自己是 AI、像朋友一样说话、查资料先用工具、不编造、不冒充真人（去掉群友玩梗角色卡与「不承认自己是 AI」）
+  - `LEGACY_DEFAULT_PERSONA_SHA256` 识别旧出厂人设全文（`tests/fixtures/legacy_persona.txt`）：`PersonaConfig.__post_init__` 与 `AgentCore` 读人格库时自动迁移；旧默认 + 反思进化记录只换基础部分、保留记录；用户自定义或改过的内容不动
+  - WebUI 人格分组新增「恢复默认人设」按钮 → `POST /api/persona/reset`（热更 + 落盘 + 同步人格库）
+- **测试**：新增 `tests/test_phase1_stability.py`（18 项：搜索后端解析 / 自定义映射 / 错误脱敏 / 抓取提取与 SSRF / 插件注册与热更 / 人设迁移 / 重置接口 / 原生联网），`tests/test_decision.py` 新增 5 项（并行、超时、重复截断、超轮不泄漏、标记剥离）；全量 **1027 passed**
+- **待办**：推送分支并开 PR 到 `develop`（需要 PAT）；阶段二～八按路线图继续
+
+## 上一阶段（历史）
+
 **核心 0.5.1（已发布，tag `v0.5.1` → c58ec52，Release id 489613238）：分段回复改由框架按句末标点与换行切条（`split_reply`），删除内置 `send_message` 终止工具，新增 `reply.segment_min_chars`（默认 4）把「？」这类碎片并入相邻消息；启动器 1.0.0.9（tag `launcher-v1.0.0.9`）已发布，本次无需更新，`MIN_LAUNCHER_VERSION` 仍为 `1.0.0`。**
 
 > 历史：1.0.0.8 曾为唯一保留的启动器版本（tag `launcher-v1.0.0.8` → 352fa8d，全量 pytest 995 绿）；旧启动器 Release 与 tag 已删除（1.0.0 / 1.0.0.1 / 1.0.0.2 / 1.0.0.5 / 1.0.0.6 / 1.0.0.7）。
