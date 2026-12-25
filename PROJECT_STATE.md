@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**核心 0.6.1 待发布（本地全量测试已通过）**；上一个正式版是 0.6.0 与启动器 1.1.0.0：`main` = 2cbbbee（PR #11，squash 合并，含 `develop` 全部八阶段 + 图标统一 + tzdata 修复）；tag `launcher-v1.1.0.0` 与 `v0.6.0` 都指向 2cbbbee，CI `test`、`Launcher Build`（build-core / build-launcher）、`release` 全绿。Release：`launcher-v1.1.0.0`（`edream-launcher-setup-1.1.0.0.exe` 156MB、`edream-launcher-1.1.0.0-win64.zip` 184MB）、`v0.6.0`（whl / tar.gz / `edream-core-win64.zip` 63.8MB + `.sha256`，已核 sha256 一致且包内含 `webui/app-icon.png` 与 605 个 tzdata 文件）。日常开发回到 `develop`（c3e051e）。
+**核心 0.6.1 已发布**；上一个正式版是 0.6.0 与启动器 1.1.0.0：`main` = 2cbbbee（PR #11，squash 合并，含 `develop` 全部八阶段 + 图标统一 + tzdata 修复）；tag `launcher-v1.1.0.0` 与 `v0.6.0` 都指向 2cbbbee，CI `test`、`Launcher Build`（build-core / build-launcher）、`release` 全绿。Release：`launcher-v1.1.0.0`（`edream-launcher-setup-1.1.0.0.exe` 156MB、`edream-launcher-1.1.0.0-win64.zip` 184MB）、`v0.6.0`（whl / tar.gz / `edream-core-win64.zip` 63.8MB + `.sha256`，已核 sha256 一致且包内含 `webui/app-icon.png` 与 605 个 tzdata 文件）。日常开发回到 `develop`（c3e051e）。
 
 ## 本轮补充（图标统一，2026-12-25）
 
@@ -23,6 +23,7 @@
 - **整条括号内心戏不发**：`edream/core/decision.py` 新增 `is_inner_monologue`（排除框架自己的工具兜底提示），命中则按 silence 处理
 - **版本**：核心 0.6.1（pyproject / edream.__version__ / system 插件 / launcher PINNED_CORE_VERSION），启动器仍 1.1.0.0
 - **测试**：全量 **1113 passed**（新增 OneBot 号段解析与忽略、未知指令判定与不进模型、@ 自己仍进模型、内心戏识别与不发送）
+- **已发布**：PR #12 合入 main（7fef29c），tag `v0.6.1`，Release `v0.6.1`（whl / tar.gz / `edream-core-win64.zip` + `.sha256`，sha256 已核对一致，core.json 为 0.6.1）
 
 ## 已完成补充（0.6.0 路线图 · 阶段八：Microsoft Fluent 2，2026-12-25）
 
