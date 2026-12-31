@@ -13,24 +13,12 @@ import time
 from pathlib import Path
 
 from edream.config import FeedConfig
+from edream.memory.migrations import run_migrations
 from edream.memory.profile import UserProfileStore
 from edream.plugins.base import Plugin
 from edream.plugins.feed_video.bilibili import BilibiliClient, VideoInfo
 
 logger = logging.getLogger("edream.plugins.feed_video")
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS pushed_videos (
-    bvid       TEXT NOT NULL,
-    user_id    TEXT NOT NULL,
-    pushed_at  REAL NOT NULL,
-    PRIMARY KEY (bvid, user_id)
-);
-CREATE TABLE IF NOT EXISTS feed_state (
-    user_id      TEXT PRIMARY KEY,
-    last_push_at REAL NOT NULL DEFAULT 0
-);
-"""
 
 # 单次投喂最多参与搜索的关键词数（控制请求量）
 _MAX_SEARCH_KEYWORDS = 3
@@ -43,8 +31,7 @@ class FeedDedupStore:
         self._path = Path(db_path).expanduser()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        run_migrations(self._conn)
 
     def already_pushed(self, bvid: str, user_id: str) -> bool:
         row = self._conn.execute(

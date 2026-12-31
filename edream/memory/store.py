@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from edream.memory.embedder import Embedder, HashingEmbedder
+from edream.memory.migrations import run_migrations
 
 if TYPE_CHECKING:  # 避免 core -> memory -> core 的运行时循环导入
     from edream.core.events import MessageEvent
@@ -31,28 +32,6 @@ WARN_GLOBAL_SCAN_ROWS: int = 20_000
 DEFAULT_RECALL_WINDOW_DAYS: int = 90
 # 单条记忆的正文上限：超长文本截断后再嵌入，避免一条消息把向量化和上下文撑爆
 MAX_MEMORY_TEXT_CHARS: int = 4000
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS memories (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id    TEXT    NOT NULL,
-    text       TEXT    NOT NULL,
-    metadata   TEXT    NOT NULL DEFAULT '{}',
-    vector     BLOB    NOT NULL,
-    created_at REAL    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id);
-CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at);
-CREATE TABLE IF NOT EXISTS memory_meta (
-    key        TEXT PRIMARY KEY,
-    value      TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS memory_insights (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    text       TEXT NOT NULL UNIQUE,
-    created_at REAL NOT NULL
-);
-"""
 
 _VERSION_KEY = "version"
 # 反思要点累计上限：常驻 system prompt，太多会挤占上下文
@@ -164,8 +143,7 @@ class LongTermMemory:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._embedder = embedder if embedder is not None else HashingEmbedder()
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        run_migrations(self._conn)
         self._last_scan_log_at = 0.0
         self._last_truncation_log_at = 0.0
         self._dim_mismatch = False

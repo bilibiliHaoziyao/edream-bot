@@ -9,13 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS persona_state (
-    key        TEXT PRIMARY KEY,
-    prompt     TEXT NOT NULL,
-    updated_at REAL NOT NULL
-);
-"""
+from edream.memory.migrations import run_migrations
 
 _KEY = "default"
 
@@ -27,8 +21,7 @@ class PersonaStore:
         self._path = Path(db_path).expanduser()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        run_migrations(self._conn)
 
     def get(self) -> str | None:
         """读取当前人格 prompt；从未写过时返回 None（用配置默认人格）。"""
