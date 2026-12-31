@@ -4,7 +4,17 @@
 
 ## 当前阶段
 
-**核心 0.6.1 已发布**；上一个正式版是 0.6.0 与启动器 1.1.0.0：`main` = 2cbbbee（PR #11，squash 合并，含 `develop` 全部八阶段 + 图标统一 + tzdata 修复）；tag `launcher-v1.1.0.0` 与 `v0.6.0` 都指向 2cbbbee，CI `test`、`Launcher Build`（build-core / build-launcher）、`release` 全绿。Release：`launcher-v1.1.0.0`（`edream-launcher-setup-1.1.0.0.exe` 156MB、`edream-launcher-1.1.0.0-win64.zip` 184MB）、`v0.6.0`（whl / tar.gz / `edream-core-win64.zip` 63.8MB + `.sha256`，已核 sha256 一致且包内含 `webui/app-icon.png` 与 605 个 tzdata 文件）。日常开发回到 `develop`（c3e051e）。
+**核心 0.6.2（develop，数据库迁移骨架）**；最新正式版仍为 0.6.1：`main` = 7fef29c（tag `v0.6.1`），启动器 1.1.0.0（tag `launcher-v1.1.0.0` 指向 2cbbbee）未变。0.6.2 只改核心，启动器不需要更新。日常开发在 `develop`。
+
+## 本轮补充（核心 0.6.2 数据库迁移骨架，2026-12-31）
+
+- **迁移骨架**：新增 `edream/memory/migrations.py` —— `schema_migrations(version, name, applied_at)` + `PRAGMA user_version` 同步；`Migration(version, name, steps, down)`（steps 支持 SQL 字符串或可调用对象）；`run_migrations(conn, target=None, migrations=MIGRATIONS) -> int`；`MIGRATIONS` 目前只有版本 1 `baseline`（0.6.1 的 7 张表：memories / memory_meta / memory_insights / user_profiles / persona_state / pushed_videos / feed_state），`LATEST_VERSION = 1`
+- **事务与幂等**：每个版本 `BEGIN IMMEDIATE` 单事务内执行，SQL 按 `sqlite3.complete_statement` 逐条执行（不用 executescript，避免隐式 COMMIT 破坏事务），成功才插 `schema_migrations` 并写 `user_version`；任一步失败 ROLLBACK 且不写版本号；旧库 `user_version=0` 首次运行视为基准空迁移，只登记版本不改数据
+- **接入**：`LongTermMemory` / `UserProfileStore` / `PersonaStore` / `FeedDedupStore` 构造时改调 `run_migrations`，删除各自的 `_SCHEMA` 与 `executescript`（`store.py` / `profile.py` / `persona.py` / `feed.py`）
+- **测试**：新增 `tests/test_migrations.py`（6 项：旧库升级后表结构与行数不变、新库直接到最新、重复迁移幂等、中途失败回滚且 `user_version` 不变、四存储共库版本一致、升级后旧数据可读含 `memory_meta.version` 业务版本不受影响）；全量 **1119 passed**
+- **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` 0.6.2，`launcher/__init__.py` 的 `PINNED_CORE_VERSION` 0.6.2（启动器版本仍 1.1.0.0）；`CHANGELOG.md` 写入 `v0.6.2` 条目；`README.md` 当前版本改为 0.6.2
+- **内部文档不跟踪**：`docs/ARCHITECTURE.md`、`DATA_MODEL.md`、`DECISIONS.md`、`MIGRATION_GUIDE.md`、`ROADMAP.md`、`SECURITY_AND_PRIVACY.md`、`TESTING_STRATEGY.md` 加入 `.gitignore`，仅本地内部开发用
+- **待办**：0.7.0 身份命名空间与 Principal 最小闭环（ROADMAP 优先 2），依赖优先 1 已完成
 
 ## 本轮补充（图标统一，2026-12-25）
 

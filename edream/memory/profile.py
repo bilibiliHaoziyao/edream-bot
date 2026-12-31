@@ -9,15 +9,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-logger = logging.getLogger("edream.memory")
+from edream.memory.migrations import run_migrations
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS user_profiles (
-    user_id    TEXT PRIMARY KEY,
-    profile    TEXT NOT NULL,
-    updated_at REAL NOT NULL
-);
-"""
+logger = logging.getLogger("edream.memory")
 
 # 画像默认结构（M2 反思任务在此基础上蒸馏更新）
 DEFAULT_PROFILE: dict = {
@@ -48,8 +42,7 @@ class UserProfileStore:
         self._path = Path(db_path).expanduser()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        run_migrations(self._conn)
 
     def get(self, user_id: str) -> dict:
         """读取画像；不存在时返回默认画像副本。"""

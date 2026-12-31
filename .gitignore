@@ -26,5 +26,14 @@ data/
 .idea/
 .vscode/
 
+# 内部开发文档（不随仓库跟踪）
+docs/ARCHITECTURE.md
+docs/DATA_MODEL.md
+docs/DECISIONS.md
+docs/MIGRATION_GUIDE.md
+docs/ROADMAP.md
+docs/SECURITY_AND_PRIVACY.md
+docs/TESTING_STRATEGY.md
+
 # 系统
 .DS_Store
