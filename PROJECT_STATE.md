@@ -4,11 +4,13 @@
 
 ## 当前阶段
 
-**核心 0.7.3.1 修复完成（待提交/待发布）**：针对 0.7.3 的外部审查反馈，只修记忆归属与隐私隔离缺口，不新增功能。工作区在 `develop`，尚未 commit / push / 打 tag。
+**核心 0.7.3.1 已发布**：`main` = 8593f34（PR #18 squash 合并），tag `v0.7.3.1` 已推，Release 已上传 `edream-0.7.3.1-py3-none-any.whl` / `edream-0.7.3.1.tar.gz` / `edream-core-win64.zip` + `.sha256`；CI 与 Launcher Build 均成功。启动器仍为 1.1.0.0 不变。日常开发在 `develop`（已合并 main 回 develop，`d50046e`）。
 
 上一版本 **0.7.3 已正式发布**：`main` = 5692796，tag `v0.7.3`，Release 已上传资产；GitHub Actions 的 CI 与 Launcher Build 均成功。
 
 ## 本轮补充（核心 0.7.3.1 记忆归属与隐私隔离修复，2027-01-01）
+
+针对 0.7.3 外部审查反馈的修复版本，只补记忆归属与隐私隔离缺口，不新增功能。
 
 - **反思按用户隔离**：`edream/memory/reflect.py` 先经 `store.recent_users()` 取最近有记忆的用户（上限 `MAX_REFLECT_USERS=20`），再逐个用户单独发起反思请求（每条记忆带 `[user_id]` 前缀），只应用该用户自己的 `profile_updates`；不再生成 / 应用 `persona_suggestion`，不再写全局 `insights`；单用户失败只记日志不影响其余用户。`edream/memory/store.py` 新增 `recent_users()`；`edream/core/agent.py` 删除 `_insights_directive()` 及 `_insights_version`/`_insights_body` 缓存，旧表历史要点不再注入任何人的 system prompt
 - **关闭群观察持久化**：迁移 v6 新增 `group_observe_state(space_id PRIMARY KEY, observe_off, updated_at, updated_by)`，`backup_tag="0.7.3.1"`；`edream/core/observer.py` 的 `__init__` 从库加载 `_group_off`；`set_group_off` 写入持久化 + 立即把该群 pending 候选全部改 `rejected`（`_reject_pending_for_space`）；`set_group_on` 清除持久化；`drain_candidates` 审核前再查一次 `space_id in _group_off` 直接拒绝
