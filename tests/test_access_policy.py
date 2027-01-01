@@ -117,3 +117,68 @@ def test_record_of_reads_hit_fields():
     view = record_of(_Hit())
     assert view.memory_id == "mr_x" and view.subject_ids == ("alice",)
     assert view.status == "active" and view.scope_type == "principal"
+
+
+# ---------- 0.7.3.1 权限补强：private 不在空间范围生效 + 受众校验 ----------
+
+
+def test_private_sensitivity_blocked_in_space_scope():
+    """群空间里标成 private 的记忆不能因为同群就默认对成员可见。"""
+    record = _record(
+        scope_type="space",
+        scope_id="G1",
+        source_principal_id="alice",
+        sensitivity="private",
+        subject_ids=("alice",),
+    )
+    same_group = POLICY.check_memory(record, _ctx(space_id="G1", space_type="group"))
+    assert not same_group.allow and same_group.reason == "private"
+    # 哪怕换成私聊上下文，非 principal 作用域的 private 记忆同样出不去
+    private_ctx = POLICY.check_memory(record, _ctx(purpose="reply", space_type="private"))
+    assert not private_ctx.allow
+
+
+def test_private_principal_scope_only_owner_in_private_chat():
+    record = _record(sensitivity="private")
+    assert POLICY.check_memory(record, _ctx(purpose="reply", space_type="private")).allow
+    assert POLICY.check_memory(record, _ctx(purpose="proactive", space_type="private")).allow
+    for ctx, reason in (
+        (_ctx(purpose="reflect", space_type="private"), "private"),
+        (_ctx(purpose="reply", space_id="G1", space_type="group"), "private"),
+        (_ctx(requester_principal_id="bob", purpose="reply", space_type="private"), "scope_principal"),
+    ):
+        decision = POLICY.check_memory(record, ctx)
+        assert not decision.allow and decision.reason == reason
+
+
+def test_audience_blocks_private_and_principal_memories():
+    """还有别的听众时：个人作用域 / 非 normal 敏感度记忆一律不得带出。"""
+    shared_ctx = _ctx(
+        space_id="G1",
+        space_type="group",
+        audience_principal_ids=("bob",),
+    )
+    # 空间 normal 记忆可以讲给群里的人听
+    space_normal = _record(
+        scope_type="space", scope_id="G1", sensitivity="normal", subject_ids=("alice",)
+    )
+    assert POLICY.check_memory(space_normal, shared_ctx).allow
+    # 个人作用域记忆不行
+    principal = _record(scope_type="principal", scope_id="alice", sensitivity="private")
+    decision = POLICY.check_memory(principal, _ctx(audience_principal_ids=("bob",)))
+    assert not decision.allow and decision.reason == "audience_restricted"
+    # 受众里只有自己 = 没有别的听众，不拦
+    only_self = POLICY.check_memory(
+        principal, _ctx(audience_principal_ids=("alice",))
+    )
+    assert only_self.allow
+
+
+def test_audience_blocks_space_private_memory_for_non_owner():
+    space_private = _record(
+        scope_type="space", scope_id="G1", source_principal_id="alice", sensitivity="private"
+    )
+    ctx = _ctx(space_id="G1", space_type="group", audience_principal_ids=("bob",))
+    decision = POLICY.check_memory(space_private, ctx)
+    assert not decision.allow
+    assert decision.reason in ("audience_restricted", "private")

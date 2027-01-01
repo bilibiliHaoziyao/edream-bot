@@ -180,6 +180,71 @@ async def test_global_scope_visible_in_both_private_and_group(tmp_path):
     store.close()
 
 
+async def test_space_private_memory_not_returned_to_group_members(tmp_path):
+    """群空间里标成 private 的记忆，同群成员检索也拿不到（0.7.3.1 权限补强）。"""
+    store = LongTermMemory(tmp_path / "mem.db")
+    await store.add(
+        "我在群里私下说过一件事",
+        user_id="alice",
+        metadata=_meta("alice", "甲", group_id="G1"),
+        sensitivity="private",
+    )
+    await store.add(
+        "群里公开聊到的天文",
+        user_id="alice",
+        metadata=_meta("alice", "甲", group_id="G1"),
+        scope_type="space",
+        scope_id="G1",
+        sensitivity="normal",
+    )
+    hits = await store.search_scoped(_group("bob", "G1"), "私下 天文", limit=5)
+    assert [hit.text for hit in hits] == ["群里公开聊到的天文"]
+    # 写这条 private 记忆的本人，在群里也拿不到别人空间里标 private 的记录
+    hits_owner = await store.search_scoped(_group("alice", "G1"), "私下 天文", limit=5)
+    assert [hit.text for hit in hits_owner] == ["群里公开聊到的天文"]
+    store.close()
+
+
+async def test_audience_blocks_principal_memory_in_shared_context(tmp_path):
+    """还有别的听众时，个人作用域记忆不被检索出来（与策略 audience_restricted 对齐）。"""
+    store = LongTermMemory(tmp_path / "mem.db")
+    await store.add("alice 的个人秘密", user_id="alice", metadata=_meta("alice", "甲"))
+    await store.add(
+        "群里公开的天文话题",
+        user_id="alice",
+        metadata=_meta("alice", "甲", group_id="G1"),
+        scope_type="space",
+        scope_id="G1",
+        sensitivity="normal",
+    )
+    ctx = AccessContext(
+        requester_principal_id="alice",
+        space_id="G1",
+        space_type="group",
+        audience_principal_ids=("bob",),
+        purpose="reply",
+    )
+    hits = await store.search_scoped(ctx, "秘密 天文", limit=5)
+    assert [hit.text for hit in hits] == ["群里公开的天文话题"]
+    store.close()
+
+
+async def test_epistemic_and_confidence_written_from_add_kwargs(tmp_path):
+    store = LongTermMemory(tmp_path / "mem.db")
+    await store.add(
+        "候选审核通过的记忆",
+        user_id="alice",
+        metadata=_meta("alice", "甲"),
+        epistemic_status="SELF_REPORTED",
+        confidence=0.9,
+    )
+    row = store._conn.execute(
+        "SELECT epistemic_status, confidence FROM memory_records"
+    ).fetchone()
+    assert row == ("SELF_REPORTED", 0.9)
+    store.close()
+
+
 async def test_embedder_dimension_change_disables_scoped_search(tmp_path):
     path = tmp_path / "mem.db"
     store = LongTermMemory(path)

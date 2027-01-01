@@ -229,11 +229,14 @@ class LongTermMemory:
         subject_ids: list[str] | None = None,
         expires_at: float | None = None,
         valid_until: float | None = None,
+        epistemic_status: str | None = None,
+        confidence: float | None = None,
     ) -> str:
         """写入一条长期记忆，返回 ``mr_...`` 形式的 memory_id。
 
         作用域 / 敏感度缺省按来源推导：群（chat_type=group 且有 group_id）→
         ``space`` 作用域、``normal`` 敏感度；私聊 → ``principal`` 作用域、``private`` 敏感度。
+        ``epistemic_status`` / ``confidence`` 缺省按来源推导，候选审核等上层可显式传入。
         """
         if not isinstance(text, str) or not text.strip():
             raise ValueError("记忆文本不能为空")
@@ -265,6 +268,10 @@ class LongTermMemory:
         ]
         memory_type = str(prepared.get("type") or "")
         source_type = "user_message" if memory_type in ("", "user_message") else memory_type
+        resolved_epistemic = epistemic_status or (
+            "SELF_REPORTED" if source_type == "user_message" else "INFERRED"
+        )
+        resolved_confidence = 0.5 if confidence is None else float(confidence)
         now = time.time()
         memory_id = f"mr_{uuid.uuid4().hex}"
         clean_evidence = [str(item) for item in dict.fromkeys(evidence_event_ids or []) if item]
@@ -275,7 +282,7 @@ class LongTermMemory:
             "sensitivity, importance, occurred_at, learned_at, valid_until, expires_at, "
             "status, created_at, updated_at, vector, dim, embedding_model, metadata) "
             "VALUES (:memory_id, :memory_type, :content, :source, :subjects, :events, "
-            ":scope_type, :scope_id, :epistemic, 0.5, :sensitivity, 0.5, NULL, :now, "
+            ":scope_type, :scope_id, :epistemic, :confidence, :sensitivity, 0.5, NULL, :now, "
             ":valid_until, :expires_at, 'active', :now, :now, :vector, :dim, :model, :metadata)",
             {
                 "memory_id": memory_id,
@@ -286,7 +293,8 @@ class LongTermMemory:
                 "events": json.dumps(clean_evidence, ensure_ascii=False),
                 "scope_type": resolved_scope_type,
                 "scope_id": resolved_scope_id,
-                "epistemic": "SELF_REPORTED" if source_type == "user_message" else "INFERRED",
+                "epistemic": resolved_epistemic,
+                "confidence": resolved_confidence,
                 "sensitivity": resolved_sensitivity,
                 "now": now,
                 "valid_until": valid_until,
@@ -647,15 +655,22 @@ class LongTermMemory:
         scope_sql = f"({scope_sql} OR scope_type = 'global')"
         clauses.append(scope_sql)
         params.extend(scope_params)
-        # 敏感记忆：仅本人 + principal 作用域 + reply + 私聊
-        sensitive_sql = "sensitivity != 'sensitive'"
-        if ctx.purpose == "reply" and ctx.space_type == "private":
-            sensitive_sql = (
-                "(sensitivity != 'sensitive' OR (scope_type = 'principal' "
-                "AND source_principal_id = ?))"
-            )
-            params.append(requester)
-        clauses.append(f"({sensitive_sql})")
+        # 敏感度（与 access.PolicyService 规则表一致）：
+        # - 私聊：normal 全取；private 仅本人记录；sensitive 仅本人在 reply 场景；
+        # - 群 / 共享空间：只取 normal（空间里的 private / sensitive 记忆不得带出）。
+        if is_private_space:
+            allowed_levels = "sensitivity = 'normal' OR (sensitivity = 'private' AND source_principal_id = ?)"
+            if ctx.purpose == "reply":
+                allowed_levels += " OR (sensitivity = 'sensitive' AND source_principal_id = ?)"
+                params.extend([requester, requester])
+            else:
+                params.append(requester)
+        else:
+            allowed_levels = "sensitivity = 'normal'"
+        clauses.append(f"({allowed_levels})")
+        # 受众：还有别的听众时，个人作用域记忆不得带出（与策略的 audience_restricted 对齐）
+        if any(a and a != requester for a in ctx.audience_principal_ids):
+            clauses.append("scope_type != 'principal'")
         # 第三方主体：space 记忆豁免（群内空间记忆不因主体含他人被拒），其余一律拒绝含他人的主体
         clauses.append(
             "(scope_type = 'space' OR NOT EXISTS ("
@@ -811,6 +826,18 @@ class LongTermMemory:
             ).fetchone()
         return int(row[0]) if row else 0
 
+    def recent_users(self, limit: int = 50) -> list[str]:
+        """近期有记忆的用户（按最近活跃倒序），只返回归属 id、不读任何正文。"""
+        if limit <= 0:
+            return []
+        rows = self._conn.execute(
+            "SELECT source_principal_id, MAX(created_at) AS last_at FROM memory_records "
+            "WHERE source_principal_id != '' GROUP BY source_principal_id "
+            "ORDER BY last_at DESC, source_principal_id ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def recent(self, limit: int = 50, user_id: str | None = None) -> list[MemoryHit]:
         """按时间倒序取近期记忆（反思任务与会话历史用），最多 limit 条。"""
         if limit <= 0:
@@ -853,7 +880,7 @@ class LongTermMemory:
             return
         try:
             result = closer()
-        except Exception:  # noqa: BLE001 — 关闭嵌入器失败不影响停机
+        except Exception:
             logger.warning("关闭嵌入器失败", exc_info=True)
             return
         if not inspect.isawaitable(result):

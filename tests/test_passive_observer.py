@@ -315,3 +315,138 @@ def test_policy_check_candidate_allows_normal_fact():
     )
     decision = policy.check_candidate(candidate, space_id="555", now=time.time())
     assert decision.allow is True
+
+
+# ---------- 0.7.3.1 修复：关闭即作废积压候选 + 关闭状态持久化 ----------
+
+
+async def test_observe_off_rejects_queued_candidates_and_persists(tmp_path):
+    """关闭观察时：积压候选立刻作废、后续审核不再入库；关闭状态写库、重启仍有效。"""
+    groups = {
+        "555": GroupConversationConfig(
+            observe_enabled=True,
+            observe_policy={"allow_principals": ["admin"]},
+        )
+    }
+    db = tmp_path / "obs.db"
+    observer = PassiveObserver(db_path=db, conversation=ConversationConfig(groups=groups))
+    event_1 = _group("我叫小明，我喜欢吃苹果")
+    observation = observer.observe(event_1)
+    assert observation is not None
+    candidate = observer.propose(event_1, observation)
+    assert candidate is not None
+    assert _rows(db, "SELECT status FROM memory_candidates") == [("pending",)]
+
+    assert observer.set_group_off("555", "admin") is True
+    # 关闭那一刻排队中的候选就被作废
+    assert _rows(db, "SELECT status FROM memory_candidates") == [("rejected",)]
+    # 关闭状态下审核也不再接受任何候选
+    store = LongTermMemory(db)
+    result = await observer.drain_candidates(store)
+    assert result == {"accepted": 0, "rejected": 0}
+    assert _rows(db, "SELECT COUNT(*) FROM memory_records") == [(0,)]
+    observer.close()
+
+    # 重启（新观察器同一库）：关闭状态仍生效，不再观察/不生成候选
+    restarted = PassiveObserver(db_path=db, conversation=ConversationConfig(groups=groups))
+    assert restarted.status()["group_off"] == ["555"]
+    assert restarted.observe(_group("我叫小红", user="u2")) is None
+    # 重新打开后恢复观察，且状态同步落库
+    assert restarted.set_group_on("555", "admin") is True
+    assert restarted.observe(_group("我叫小红", user="u2")) is not None
+    restarted.close()
+    store.close()
+
+
+async def test_observe_off_drains_without_accepting_late_candidates(tmp_path):
+    """关闭后再补进来的 pending 候选（积压/并发）在审核时也被拒，绝不写长期记忆。"""
+    groups = {"555": GroupConversationConfig(observe_enabled=True, observe_policy={"allow_principals": ["admin"]})}
+    db = tmp_path / "obs.db"
+    observer = PassiveObserver(db_path=db, conversation=ConversationConfig(groups=groups))
+    event = _group("我叫小明")
+    observation = observer.observe(event)
+    assert observation is not None
+    assert observer.set_group_off("555", "u1") is False
+    assert observer.set_group_off("555", "admin") is True
+    # 手工模拟关闭后仍在队列里的候选
+    observer._conn.execute(
+        "INSERT INTO memory_candidates "
+        "(cand_id, obs_id, target_principal_id, content, candidate_type, "
+        " epistemic_status, score, status, created_at) "
+        "VALUES ('cand-late', ?, 'u1', '我叫小明', 'fact', 'SELF_REPORTED', 0.6, 'pending', ?)",
+        (observation.obs_id, time.time()),
+    )
+    observer._conn.commit()
+    store = LongTermMemory(db)
+    result = await observer.drain_candidates(store)
+    assert result == {"accepted": 0, "rejected": 1}
+    assert _rows(db, "SELECT COUNT(*) FROM memory_records") == [(0,)]
+    assert _rows(db, "SELECT status FROM memory_candidates") == [("rejected",)]
+    observer.close()
+    store.close()
+
+
+# ---------- 0.7.3.1 修复：归属正确 + 认知状态/置信度落库 ----------
+
+
+async def test_third_person_fact_is_not_attributed_to_speaker(tmp_path):
+    """「他喜欢喝茶」不能记成发言者自己的事实；第一人称才生成候选。"""
+    observer = PassiveObserver(
+        db_path=tmp_path / "obs.db",
+        conversation=ConversationConfig(groups=_observe_group()),
+    )
+    third = _group("他喜欢喝茶", user="u1")
+    obs = observer.observe(third)
+    assert obs is not None
+    assert observer.propose(third, obs) is None
+    assert _rows(tmp_path / "obs.db", "SELECT COUNT(*) FROM memory_candidates") == [(0,)]
+
+    at_other = _group("@小明 喜欢喝茶", user="u1")
+    obs2 = observer.observe(at_other)
+    assert obs2 is not None
+    assert observer.propose(at_other, obs2) is None
+    assert _rows(tmp_path / "obs.db", "SELECT COUNT(*) FROM memory_candidates") == [(0,)]
+    observer.close()
+
+
+async def test_candidate_epistemic_and_confidence_stored_in_memory(tmp_path):
+    """候选的认知状态与置信度（0.9 = 显式记住，0.6 = 第一人称事实句）真正落库。"""
+    store = LongTermMemory(tmp_path / "mem.db")
+    observer = PassiveObserver(
+        db_path=tmp_path / "mem.db",
+        conversation=ConversationConfig(groups=_observe_group()),
+    )
+    event = _group("记住 我叫小明", user="u1")
+    obs = observer.observe(event)
+    candidate = observer.propose(event, obs)
+    assert candidate is not None
+    assert candidate.epistemic_status == "SELF_REPORTED"
+    assert candidate.score == 0.9
+
+    result = await observer.drain_candidates(store)
+    assert result == {"accepted": 1, "rejected": 0}
+    rows = _rows(
+        tmp_path / "mem.db",
+        "SELECT epistemic_status, confidence FROM memory_records",
+    )
+    assert rows == [("SELF_REPORTED", 0.9)]
+    # 普通第一人称事实句：置信度 0.6
+    observer2 = PassiveObserver(
+        db_path=tmp_path / "mem.db",
+        conversation=ConversationConfig(groups=_observe_group()),
+    )
+    event2 = _group("我叫小明", user="u2")
+    obs2 = observer2.observe(event2)
+    candidate2 = observer2.propose(event2, obs2)
+    assert candidate2 is not None
+    assert candidate2.score == 0.6
+    result2 = await observer2.drain_candidates(store)
+    assert result2 == {"accepted": 1, "rejected": 0}
+    rows2 = _rows(
+        tmp_path / "mem.db",
+        "SELECT epistemic_status, confidence FROM memory_records WHERE source_principal_id = 'u2'",
+    )
+    assert rows2 == [("SELF_REPORTED", 0.6)]
+    observer.close()
+    observer2.close()
+    store.close()

@@ -62,10 +62,13 @@ SUMMARY_MAX_CHARS: int = 120
 PROPOSE_INTERVAL_SECONDS: float = 300.0
 # 显式「记住」类句式：命中即生成候选
 _REMEMBER_HINTS: tuple[str, ...] = ("记住", "记一下", "记下来", "帮我记")
-# 事实句规则：主语 + 事实谓语（含明确主体 + 事实句）
+# 第一人称事实句：只说「我」自己的事才能记到发言者名下
 _FACT_RE = re.compile(
     r"我(?:叫|是|住在|来自|喜欢|爱吃|爱喝|讨厌|不喜欢|的\S{1,8}(?:是|叫|在))"
-    r"|(?:他|她|@\S{1,20})(?:叫|是|喜欢|住在|来自)"
+)
+# 第三人称事实句：说的不是发言者自己，无法确认主体归属，不自动生成候选
+_THIRD_PARTY_FACT_RE = re.compile(
+    r"(?:他|她|@\S{1,20})(?:叫|是|喜欢|住在|来自|爱吃|爱喝|讨厌|不喜欢)"
 )
 
 
@@ -251,7 +254,18 @@ class PassiveObserver:
         self._propose_interval = float(propose_interval)
         self._clock = clock
         self._last_propose: dict[str, float] = {}
-        self._group_off: set[str] = set()  # 运行时 /observe off（先不做持久化）
+        # 运行时 /observe off 的状态从库里恢复：重启后关闭仍然有效
+        self._group_off: set[str] = self._load_group_off()
+
+    def _load_group_off(self) -> set[str]:
+        """读取持久化的关闭状态；表不存在（旧库）时按无关闭处理。"""
+        try:
+            rows = self._conn.execute(
+                "SELECT space_id FROM group_observe_state WHERE observe_off = 1"
+            ).fetchall()
+        except sqlite3.Error:  # 旧库未迁移时降级为无关闭
+            return set()
+        return {str(row[0]) for row in rows if row[0]}
 
     def close(self) -> None:
         try:
@@ -400,9 +414,20 @@ class PassiveObserver:
         content = _clean(event.content)
         if not content or len(content) > MAX_OBSERVATION_CHARS:
             return None
+        # 归属优先：句子说的是别人（「他喜欢喝茶」/@某人）时无法确认主体，不自动生成候选，
+        # 否则会把别人的事实记到发言者名下。
+        if _THIRD_PARTY_FACT_RE.search(content):
+            return None
         explicit = any(hint in content for hint in _REMEMBER_HINTS)
         fact = bool(_FACT_RE.search(content))
         if not explicit and not fact:
+            return None
+        # 去掉「记住」类提示词后必须以「我」开头：只说自己的事才记到发言者名下
+        stripped = content
+        for hint in _REMEMBER_HINTS:
+            stripped = stripped.replace(hint, "", 1)
+        first_person = stripped.strip(" ，,：:。·、~").startswith("我")
+        if not first_person:
             return None
         now = self._clock()
         last = self._last_propose.get(observation.space_id)
@@ -412,14 +437,13 @@ class PassiveObserver:
             and now - last < self._propose_interval
         ):
             return None
-        first_person = content.startswith("我") or "我" in content[:6] or explicit
         candidate = MemoryCandidate(
             cand_id=_new_cand_id(),
             obs_id=observation.obs_id,
             target_principal_id=observation.principal_id,
             content=content,
             candidate_type="fact",
-            epistemic_status="SELF_REPORTED" if first_person else "INFERRED",
+            epistemic_status="SELF_REPORTED",
             score=0.9 if explicit else 0.6,
             status="pending",
             created_at=now,
@@ -481,6 +505,11 @@ class PassiveObserver:
                 self._set_candidate_status(candidate.cand_id, "rejected")
                 result["rejected"] += 1
                 continue
+            # 群观察已被 /observe off 关闭：积压候选一并作废，绝不再写长期记忆
+            if observation.space_id in self._group_off:
+                self._set_candidate_status(candidate.cand_id, "rejected")
+                result["rejected"] += 1
+                continue
             cfg = self._group_config(observation.space_id)
             group_policy = GroupObservationPolicy.from_config(cfg)
             decision = group_policy.check_candidate(
@@ -513,6 +542,9 @@ class PassiveObserver:
                     scope_id=observation.space_id,
                     sensitivity="normal",
                     subject_ids=[target],
+                    # 候选的认知状态与置信度原样进记忆库，不再由 add() 猜
+                    epistemic_status=candidate.epistemic_status,
+                    confidence=candidate.score,
                 )
             except Exception:  # noqa: BLE001 — 写记忆失败保持 pending，下轮再试
                 self._conn.rollback()
@@ -570,12 +602,18 @@ class PassiveObserver:
         return removed
 
     def set_group_off(self, group_id: str, principal_id: str) -> bool:
-        """群成员 /observe off：0.7.3 先按配置白名单（allow_principals）近似管理员。"""
+        """群成员 /observe off：0.7.3 先按配置白名单（allow_principals）近似管理员。
+
+        关闭状态写入 ``group_observe_state``（迁移 v6）：重启后仍然有效，
+        同时把该群待审核候选立即作废。
+        """
         cfg = self._group_config(group_id)
         policy = GroupObservationPolicy.from_config(cfg)
         if not policy.can_manage(principal_id):
             return False
         self._group_off.add(group_id)
+        self._save_group_state(group_id, True, principal_id)
+        self._reject_pending_for_space(group_id)
         return True
 
     def set_group_on(self, group_id: str, principal_id: str) -> bool:
@@ -584,7 +622,32 @@ class PassiveObserver:
         if not policy.can_manage(principal_id):
             return False
         self._group_off.discard(group_id)
+        self._save_group_state(group_id, False, principal_id)
         return True
+
+    def _save_group_state(self, space_id: str, observe_off: bool, principal_id: str) -> None:
+        try:
+            self._conn.execute(
+                "INSERT INTO group_observe_state "
+                "(space_id, observe_off, updated_at, updated_by) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(space_id) DO UPDATE SET observe_off = excluded.observe_off, "
+                "updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                (space_id, 1 if observe_off else 0, self._clock(), str(principal_id or "")),
+            )
+            self._conn.commit()
+        except Exception:  # noqa: BLE001 — 持久化失败只影响重启恢复，不影响当前运行态
+            self._conn.rollback()
+            logger.warning("群观察关闭状态持久化失败: reason=observe_state_error")
+
+    def _reject_pending_for_space(self, space_id: str) -> int:
+        """关闭观察时把该群仍在排队的待审核候选全部作废（不留到关闭之后入库）。"""
+        cursor = self._conn.execute(
+            "UPDATE memory_candidates SET status = 'rejected' WHERE status = 'pending' "
+            "AND obs_id IN (SELECT obs_id FROM group_observations WHERE space_id = ?)",
+            (space_id,),
+        )
+        self._conn.commit()
+        return max(0, int(cursor.rowcount))
 
     def enabled_groups(self) -> list[str]:
         groups = getattr(self._conversation, "groups", None) or {}

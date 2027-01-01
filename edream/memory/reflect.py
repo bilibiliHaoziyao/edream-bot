@@ -1,8 +1,9 @@
-"""反思任务：周期性从长期记忆蒸馏「用户画像更新 + 人格微调建议」。
+"""反思任务：周期性按用户逐个蒸馏长期记忆，更新该用户自己的画像。
 
-链路：取近期记忆 -> LLM 蒸馏出结构化 JSON -> 应用画像 patch + 人格进化
-（agent.set_persona_prompt 生效并经 PersonaStore 持久化，重启恢复）。
-LLM 失败 / 解析失败一律静默降级：记日志、跳过本轮，不写任何状态。
+链路：按用户分组取近期记忆 -> 每个用户单独一次 LLM 蒸馏 -> 只应用该用户的画像 patch。
+不同用户的记忆绝不放进同一次请求；全局人格自动改写与全局反思要点写入均已停用
+（人格微调由管理员在 WebUI 手动触发，见 persona_tune.py）。
+LLM 失败 / 解析失败一律静默降级：记日志、跳过该用户，不写任何状态。
 """
 
 from __future__ import annotations
@@ -14,28 +15,28 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from edream.llm.base import LLMProvider, Message
 from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
 from edream.memory.store import LongTermMemory
-from edream.llm.base import LLMProvider, Message
 
 if TYPE_CHECKING:  # 仅类型标注：memory 层不反向 import core
     from edream.core.agent import AgentCore
 
 logger = logging.getLogger("edream.memory")
 
-# 人格进化记录：反思建议追加在基础人格之后，累计上限（字符），超限丢最旧的建议。
+# 人格进化记录：人设微调建议追加在基础人格之后，累计上限（字符），超限丢最旧的建议。
 # 基础人格（用户写的角色卡）永远原样保留，不参与截断。
 MAX_PERSONA_NOTES_LEN = 2000
 _EVOLUTION_HEADER = "【反思进化记录】"
 
 _SYSTEM_PROMPT = (
-    "你是记忆蒸馏器。根据给定的近期对话记忆，输出 JSON，格式：\n"
-    '{"persona_suggestion": "对 AI 人格的一段微调补充（结合用户偏好，1-3 句话，没有就输出空字符串）",\n'
-    ' "profile_updates": {"<user_id>": {"nickname": "昵称或空", "preferences": ["兴趣关键词"], "relation": "关系概述或空"}},\n'
-    ' "insights": ["稳定事实结论", ...]}\n'
-    "只输出 JSON，不要输出其他内容。画像只写有依据的更新，没有依据的用户不要出现在 profile_updates 里。"
+    "你是记忆蒸馏器。下面只给你一位用户自己的近期记忆，输出 JSON，格式：\n"
+    '{"profile_updates": {"<user_id>": {"nickname": "昵称或空", "preferences": ["兴趣关键词"], "relation": "关系概述或空"}}}\n'
+    "只输出 JSON，不要输出其他内容。画像只写有依据的更新，没有依据就不要出现在 profile_updates 里。"
 )
+# 单轮反思最多处理多少个用户（近期有记忆的用户按最近活跃排序）
+MAX_REFLECT_USERS = 20
 
 # 画像允许被反思更新的字段（interactions 等运行时字段由互动链路维护，禁止覆盖）
 _ALLOWED_PROFILE_KEYS = {"nickname", "preferences", "relation"}
@@ -144,7 +145,7 @@ class ReflectionTask:
         memory: LongTermMemory,
         profiles: UserProfileStore,
         llm: LLMProvider,
-        agent: "AgentCore | None" = None,
+        agent: AgentCore | None = None,
         persona_store: PersonaStore | None = None,
         interval: float = 86400.0,
         recent_count: int = 50,
@@ -183,84 +184,66 @@ class ReflectionTask:
     # ---------- 蒸馏 ----------
 
     async def reflect(self) -> ReflectionResult:
-        """执行一次反思，返回结构化结果；无记忆或失败时返回空结果。"""
-        recent = self._memory.recent(limit=self._recent_count)
-        if not recent:
+        """执行一次反思：按用户隔离逐个蒸馏，只更新该用户自己的画像。
+
+        不同用户的记忆绝不进入同一次 LLM 请求；不再产出全局人格建议，也不写全局
+        反思要点。无记忆或失败时返回空结果。
+        """
+        user_ids = self._memory.recent_users(limit=MAX_REFLECT_USERS)
+        if not user_ids:
             logger.debug("反思任务：近期无记忆，跳过本轮")
             return ReflectionResult()
 
+        applied: dict[str, dict] = {}
+        for user_id in user_ids:
+            hits = self._memory.recent(limit=self._recent_count, user_id=user_id)
+            if not hits:
+                continue
+            try:
+                update = await self._reflect_one(user_id, hits)
+            except Exception:  # noqa: BLE001 — 单个用户失败不影响其余用户
+                logger.warning("反思任务单个用户处理失败: reason=reflect_error")
+                continue
+            if update:
+                applied[user_id] = update
+        return ReflectionResult(profile_updates=applied)
+
+    async def _reflect_one(self, user_id: str, hits: list) -> dict:
+        """对单个用户的近期记忆做一次蒸馏，返回已应用的画像（无更新返回空 dict）。"""
         # 单条记忆限长并压成一行：超长消息 × N 条会把蒸馏上下文撑爆，也会伪造结构行
         user_lines = "\n".join(
-            f"[{hit.user_id or 'unknown'}] {' '.join(hit.text.split())[:_MAX_MEMORY_LINE_CHARS]}"
-            for hit in recent
+            f"[{user_id}] {' '.join(hit.text.split())[:_MAX_MEMORY_LINE_CHARS]}"
+            for hit in hits
         )
         messages: list[Message] = [
             {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": f"近期记忆：\n{user_lines}"},
+            {"role": "user", "content": f"该用户的近期记忆：\n{user_lines}"},
         ]
         try:
             reply = await self._llm.chat(messages, temperature=0.2)
         except Exception as exc:  # noqa: BLE001 — LLM 失败静默降级，跳过本轮
             logger.warning("反思任务 LLM 调用失败，跳过本轮: %s", exc)
-            return ReflectionResult()
+            return {}
 
         data = extract_json(reply)
         if data is None:
             logger.warning("反思任务 LLM 输出无法解析为 JSON，跳过本轮")
-            return ReflectionResult()
+            return {}
 
-        applied: dict[str, dict] = {}
-        # 只给本次近期记忆里出现过的用户写画像：LLM 输出里的其它 user_id（别人的、
-        # 编造的）一律丢弃，否则一句聊天内容就能改写任意用户的画像
-        allowed = {hit.user_id for hit in recent if hit.user_id}
+        applied: dict = {}
         raw_updates = data.get("profile_updates")
-        skipped = 0
-        for user_id, patch in (raw_updates if isinstance(raw_updates, dict) else {}).items():
-            if not isinstance(user_id, str) or user_id not in allowed:
-                skipped += 1
-                continue
-            clean = sanitize_profile_patch(patch)
-            if not clean:
-                continue
-            try:
-                applied[user_id] = self._profiles.update(user_id, clean)
-            except Exception:  # noqa: BLE001 — 单个用户画像更新失败不影响其余
-                logger.exception("反思任务更新用户画像失败")
-        if skipped:
-            logger.warning("反思任务丢弃了 %d 个不在近期记忆里的画像更新", skipped)
-
-        persona_prompt: str | None = None
-        suggestion = data.get("persona_suggestion")
-        note = _sanitize_persona_suggestion(suggestion)
-        if note:
-            persona_prompt = build_next_persona_prompt(self._current_persona(), note)
-            if self._persona_store is not None:
-                self._persona_store.save(persona_prompt)
-            if self._agent is not None:
-                self._agent.set_persona_prompt(persona_prompt)
-
-        raw_insights = data.get("insights")
-        insights = [
-            str(item).strip()
-            for item in (raw_insights if isinstance(raw_insights, list) else [])
-            if str(item).strip()
-        ]
-        # 稳定事实结论写进记忆库的反思要点表：常驻 system prompt，重复结论不重复写入
-        stored_insights: list[str] = []
-        for item in insights:
-            try:
-                if self._memory.add_insight(item):
-                    stored_insights.append(item)
-            except Exception:  # noqa: BLE001 — 单条要点写入失败不影响本轮其余结果
-                logger.warning("反思要点写入失败: reason=memory_write_error")
-        return ReflectionResult(insights=insights, profile_updates=applied, persona_prompt=persona_prompt)
-
-    def _current_persona(self) -> str | None:
-        if self._agent is not None:
-            return self._agent.persona_prompt
-        if self._persona_store is not None:
-            return self._persona_store.get()
-        return None
+        # 只允许改本次反思的这个用户：LLM 输出里的其它 user_id 一律丢弃
+        patch = (
+            raw_updates.get(user_id) if isinstance(raw_updates, dict) else None
+        )
+        clean = sanitize_profile_patch(patch)
+        if not clean:
+            return {}
+        try:
+            applied = self._profiles.update(user_id, clean)
+        except Exception:  # 画像更新失败不影响其余用户
+            logger.exception("反思任务更新用户画像失败")
+        return applied
 
     # ---------- 调度 ----------
 
@@ -271,7 +254,7 @@ class ReflectionTask:
             if not reschedule:
                 try:
                     await self.reflect()
-                except Exception:  # noqa: BLE001 — 反思失败不影响主循环
+                except Exception:
                     logger.exception("反思任务异常，将在下一周期重试")
             reschedule = await self._wait_next()
 
@@ -283,7 +266,7 @@ class ReflectionTask:
             return True
         try:
             await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
         return True
 

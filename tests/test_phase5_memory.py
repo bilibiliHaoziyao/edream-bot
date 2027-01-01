@@ -109,7 +109,7 @@ async def test_insights_dedup_and_version(tmp_path):
     store.close()
 
 
-# ---------- 反思要点注入 + 版本号重注入 ----------
+# ---------- 反思要点不再注入 system prompt（全局要点会跨用户泄露） ----------
 
 
 async def _ask(agent: AgentCore, llm: ToggleProvider, content: str = "你好") -> str:
@@ -122,67 +122,24 @@ async def _ask(agent: AgentCore, llm: ToggleProvider, content: str = "你好") -
     return llm.seen[-1][0]["content"]
 
 
-async def test_insights_are_injected_and_reinjected_on_version_change(tmp_path):
+async def test_global_insights_are_no_longer_injected(tmp_path):
+    """旧版全局要点表即使还有历史数据，也不再注入任何用户的 system prompt。"""
     memory = LongTermMemory(tmp_path / "mem.db")
     memory.add_insight("用户喜欢天文摄影")
     llm = ToggleProvider()
     agent = AgentCore(config=_config(tmp_path), llm=llm, memory=memory)
 
-    first_version = memory.version()
     system_text = await _ask(agent, llm)
-    assert "用户喜欢天文摄影" in system_text
-    assert f"记忆库版本 v{first_version}" in system_text
 
-    # 版本不变时用缓存不再读要点表（直接调 _insights_directive 验证）
-    await _ask(agent, llm)
-    assert "用户喜欢天文摄影" in llm.seen[-1][0]["content"]
-    assert f"记忆库版本 v{agent._insights_version}" in llm.seen[-1][0]["content"]
-    calls = {"n": 0}
-    original = memory.list_insights
-
-    def spy(*args, **kwargs):
-        calls["n"] += 1
-        return original(*args, **kwargs)
-
-    memory.list_insights = spy  # type: ignore[method-assign]
-    try:
-        agent._insights_version = memory.version()
-        agent._insights_directive()
-        assert calls["n"] == 0  # 版本一致时走缓存，不读表
-    finally:
-        memory.list_insights = original  # type: ignore[method-assign]
-
-    # 记忆库有更新 → 版本号变化 → 重新注入新要点（以注入时的版本为准）
-    memory.add_insight("用户养了一只叫团子的猫")
-    latest = memory.version()
-    system_text = await _ask(agent, llm)
-    assert "用户养了一只叫团子的猫" in system_text
-    assert "用户喜欢天文摄影" in system_text
-    assert f"记忆库版本 v{latest}" in system_text
-    assert latest > first_version
-
-
-async def test_no_insights_no_directive_and_memory_write_bumps_version(tmp_path):
-    memory = LongTermMemory(tmp_path / "mem.db")
-    llm = ToggleProvider()
-    agent = AgentCore(config=_config(tmp_path), llm=llm, memory=memory)
-    system_text = await _ask(agent, llm)
+    assert "用户喜欢天文摄影" not in system_text
     assert "稳定了解" not in system_text
-    assert agent._insights_version == 0
-    # 对话写入记忆库 → 版本递增，下一轮（仍无要点）不注入要点段
-    before = memory.version()
-    await memory.add("用户说他住在杭州", user_id="u1")
-    assert memory.version() == before + 1
-    latest = memory.version()
-    system_text = await _ask(agent, llm)
-    assert "稳定了解" not in system_text
-    assert agent._insights_version == latest > 0
 
 
-# ---------- 反思任务：要点写入 + 周期热更 ----------
+# ---------- 反思任务：按用户隔离反思（不再写全局要点）+ 周期热更 ----------
 
 
-async def test_reflection_stores_insights_and_skips_duplicates(tmp_path):
+async def test_reflection_no_longer_stores_global_insights(tmp_path):
+    """反思不再写全局要点表：要点会常驻所有人的 system prompt，等于跨用户泄露。"""
     memory = LongTermMemory(tmp_path / "mem.db")
     profiles = UserProfileStore(tmp_path / "profiles.db")
     await memory.add("用户说他喜欢天文学", user_id="u1")
@@ -191,10 +148,10 @@ async def test_reflection_stores_insights_and_skips_duplicates(tmp_path):
         ensure_ascii=False,
     )
     task = ReflectionTask(memory, profiles, ToggleProvider(reply))
-    await task.reflect()
-    await task.reflect()
-    assert memory.list_insights() == ["用户喜欢天文"]  # 重复结论只存一次
-    assert memory.version() >= 2  # 记忆写入一次 + 要点写入一次
+    result = await task.reflect()
+    assert result.insights == []
+    assert memory.list_insights() == []
+    assert memory.version() == 1  # 只有最初那条记忆写入，没有要点写入
     memory.close()
     profiles.close()
 
@@ -215,16 +172,18 @@ async def test_reflect_now_endpoint_and_apply_reflection_flow(tmp_path):
     )
     llm = ToggleProvider(reply)
     agent = AgentCore(config=config, llm=llm, memory=memory, profiles=profiles)
+    base_prompt = agent.persona_prompt
     assert agent.reflection is None  # 周期关闭
     app = create_webui_app(agent, config, config_path=tmp_path / "edream.toml")
     async with _client(app) as client:
         resp = await client.post("/api/memories/reflect")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["insights"] == ["用户喜欢天文"]
+    assert body["insights"] == []
     assert body["profile_updates"]["u1"]["nickname"] == "小明"
-    assert "星空" in agent.persona_prompt
-    assert memory.list_insights() == ["用户喜欢天文"]
+    assert body["persona_prompt"] is None
+    assert agent.persona_prompt == base_prompt
+    assert memory.list_insights() == []
     assert body["version"] == memory.version()
     memory.close()
     profiles.close()

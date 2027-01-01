@@ -4,7 +4,23 @@
 
 ## 当前阶段
 
-**核心 0.7.3 开发完成（待提交/待发布）**：按 ROADMAP §2.4 完成「群聊被动观察与发言分离」（PassiveObserver / 群观察策略 / 事件理解 / 记忆候选）。工作区在 `develop`，尚未 commit / push / 打 tag。
+**核心 0.7.3.1 修复完成（待提交/待发布）**：针对 0.7.3 的外部审查反馈，只修记忆归属与隐私隔离缺口，不新增功能。工作区在 `develop`，尚未 commit / push / 打 tag。
+
+上一版本 **0.7.3 已正式发布**：`main` = 5692796，tag `v0.7.3`，Release 已上传资产；GitHub Actions 的 CI 与 Launcher Build 均成功。
+
+## 本轮补充（核心 0.7.3.1 记忆归属与隐私隔离修复，2027-01-01）
+
+- **反思按用户隔离**：`edream/memory/reflect.py` 先经 `store.recent_users()` 取最近有记忆的用户（上限 `MAX_REFLECT_USERS=20`），再逐个用户单独发起反思请求（每条记忆带 `[user_id]` 前缀），只应用该用户自己的 `profile_updates`；不再生成 / 应用 `persona_suggestion`，不再写全局 `insights`；单用户失败只记日志不影响其余用户。`edream/memory/store.py` 新增 `recent_users()`；`edream/core/agent.py` 删除 `_insights_directive()` 及 `_insights_version`/`_insights_body` 缓存，旧表历史要点不再注入任何人的 system prompt
+- **关闭群观察持久化**：迁移 v6 新增 `group_observe_state(space_id PRIMARY KEY, observe_off, updated_at, updated_by)`，`backup_tag="0.7.3.1"`；`edream/core/observer.py` 的 `__init__` 从库加载 `_group_off`；`set_group_off` 写入持久化 + 立即把该群 pending 候选全部改 `rejected`（`_reject_pending_for_space`）；`set_group_on` 清除持久化；`drain_candidates` 审核前再查一次 `space_id in _group_off` 直接拒绝
+- **候选归属收紧**：`edream/core/observer.py` 的 `_FACT_RE` 只匹配第一人称事实句；新增 `_THIRD_PARTY_FACT_RE`（他/她/@某人 + 叫/是/喜欢等），命中直接不生成候选；`propose()` 去掉「记住」提示后必须以「我」开头才继续；候选统一 `epistemic_status="SELF_REPORTED"`，显式「记住」score 0.9、一般第一人称事实 0.6
+- **置信度与认知状态落库**：`edream/memory/store.py::add()` 新增 `epistemic_status` / `confidence` 关键字参数（缺省仍按来源推导 + 0.5）；`observer.drain_candidates()` 审核通过时传入候选自己的值
+- **权限补强**：`edream/core/access.py::PolicyService.check_memory` 中 `private` 只允许本人在私聊的 reply / proactive 读取，空间作用域一律拒绝；`audience_principal_ids` 含他人时拒绝个人作用域与非 `normal` 敏感度（原因 `audience_restricted`）；`edream/memory/store.py::_scoped_where` 同步：私聊只取自己的 `private` + `normal`（reply 额外可读自己的 `sensitive`），群 / 空间只取 `normal`，有外部听众时排除 `scope_type='principal'`
+- **测试**：改写 `tests/test_reflect.py`（13 项）、`tests/test_phase5_memory.py`（全局要点不再注入）、`tests/test_access_policy.py`（+4）、`tests/test_passive_observer.py`（+4）、`tests/test_migrations.py`（v6）、`tests/test_memory_scoped.py`（+3）；全量 **1181 passed, 1 skipped**；改动文件 ruff 告警（15 项）全部为 HEAD 已有，无新增
+- **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` / `launcher/__init__.py::PINNED_CORE_VERSION` 升 0.7.3.1；`CHANGELOG.md` 写入 `v0.7.3.1`；`README.md` 当前版本改为 0.7.3.1
+
+## 上一版本（核心 0.7.3 群聊被动观察与发言分离，2027-01-01）
+
+**已发布**：`main` = 5692796，tag `v0.7.3`，Release 已上传资产，CI 与 Launcher Build 均成功。
 
 ## 本轮补充（核心 0.7.3 群聊被动观察与发言分离，2027-01-01）
 
