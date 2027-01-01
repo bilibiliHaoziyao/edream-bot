@@ -968,7 +968,12 @@ class Context:
 
 
 def _parse_session(session: str) -> tuple[str, str, str]:
-    """解析会话串为（平台, private/group, id）。"""
+    """解析会话串为（平台, private/group, id）。
+
+    兼容旧格式（``private:<uid>`` / ``group:<gid>``）、命名空间格式
+    （``p:<平台>:<实例>:<uid>`` / ``g:<平台>:<实例>:<gid>[:<uid>]``）
+    与 AstrBot 的 ``平台:类型:会话`` 统一来源串。
+    """
     if session.startswith("private:"):
         parts = session.split(":", 1)
         return "console", "private", parts[1] if len(parts) > 1 else ""
@@ -977,6 +982,10 @@ def _parse_session(session: str) -> tuple[str, str, str]:
         group_id = parts[1] if len(parts) > 1 else ""
         return "console", "group", group_id
     parts = session.split(":")
+    if parts and parts[0] == "p" and len(parts) >= 4:
+        return parts[1], "private", ":".join(parts[3:])
+    if parts and parts[0] == "g" and len(parts) >= 4:
+        return parts[1], "group", parts[3]
     if len(parts) >= 3:
         platform, kind, chat_id = parts[0], parts[1], parts[2]
         chat_type = "group" if "group" in kind.lower() else "private"

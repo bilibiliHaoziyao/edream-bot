@@ -9,7 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from edream.memory.migrations import run_migrations
+from edream.memory.migrations import resolve_principal_id, run_migrations
 
 logger = logging.getLogger("edream.memory")
 
@@ -74,9 +74,17 @@ class UserProfileStore:
         profile = self.get(user_id)
         profile.update({key: value for key, value in patch.items() if key in DEFAULT_PROFILE})
         self._conn.execute(
-            "INSERT INTO user_profiles (user_id, profile, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(user_id) DO UPDATE SET profile = excluded.profile, updated_at = excluded.updated_at",
-            (user_id, json.dumps(profile, ensure_ascii=False), time.time()),
+            "INSERT INTO user_profiles (user_id, profile, updated_at, principal_id) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET profile = excluded.profile, "
+            "updated_at = excluded.updated_at, "
+            "principal_id = COALESCE(excluded.principal_id, user_profiles.principal_id)",
+            (
+                user_id,
+                json.dumps(profile, ensure_ascii=False),
+                time.time(),
+                resolve_principal_id(self._conn, user_id),
+            ),
         )
         self._conn.commit()
         return profile

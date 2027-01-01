@@ -2,8 +2,30 @@
 
 本文件按版本记录对用户可见的新功能、行为变化、修复与已知限制。
 
-- 核心与启动器分别编号、分别发布：核心为 `0.x`（当前 0.6.2），启动器为 `1.1.x`（当前 1.1.0.0），两者可以独立更新。
+- 核心与启动器分别编号、分别发布：核心为 `0.x`（当前 0.7.0），启动器为 `1.1.x`（当前 1.1.0.0），两者可以独立更新。
 - 所有版本的安装包与打包文件：[GitHub Releases](https://github.com/bilibiliHaoziyao/edream-bot/releases)
+
+## [v0.7.0] - 2027-01-01
+
+核心版本，启动器 1.1.0.0 不需要更新。引入身份系统（Principal / IdentityBinding / ChatSpace / SpaceMembership），解决多个平台存在相同账号时的记忆、画像、关系互相串线问题；默认行为不变，需手动开启开关。
+
+### 新增
+
+- **身份域数据表**：记忆库新增 `principals`（统一身份）、`identity_bindings`（平台账号绑定）、`chat_spaces`（群/会话空间）、`space_memberships`（空间成员）四张表；`memories`、`user_profiles` 各新增可空列 `principal_id`。
+- **旧数据平滑迁移（v2 迁移）**：旧 `user_id` 自动生成 `[legacy] 昵称` 前缀的 legacy 身份与绑定，并回填 `principal_id`；`__shared__` 与全局键归到系统身份 `pr_legacy_system`；旧 `user_id` 原样保留不删，不自动合并账号，重复迁移幂等。
+- **升级前自动备份**：从旧库升级到 0.7.0 之前自动在数据库同目录留一份 `memory.db.pre-0.7.0.bak` 快照（新建库不生成，已有同名备份不覆盖）。
+- **平台命名空间会话键**：开启 `core.session_key_namespace` 后，私聊会话键为 `p:{平台类型}:{实例}:{账号}`、群聊为 `g:{平台类型}:{实例}:{群号}`（群内隔离时再追加成员账号），短窗口、画像、关系状态与记忆归属全部按统一身份隔离；**默认关闭**，关闭时行为与 0.6.x 完全一致。
+- **身份解析**：入站消息先解析出统一身份（跨平台不自动合并，同平台同账号复用同一身份），出站仍用平台原始账号；身份解析失败自动退回原始账号归属，不影响回复。
+- **管理面板身份接口**：`GET /api/identities`（身份与绑定总览）、`POST /api/identities/bind`（把账号绑定到已有身份）、`POST /api/identities/revoke`（撤销绑定）；写操作与调参接口一样受 `webui.token` 保护。
+
+### 变更
+
+- 长期记忆与用户画像写入时同步记录 `principal_id`（仅在归属键已登记为身份时填写，默认模式下保持为空，不影响既有数据）。
+- 本地插件兼容层与 `parse_session_key` 支持新旧两种会话键格式，未知前缀降级为私聊处理。
+
+### 测试
+
+- 新增 `tests/test_identity.py`（身份隔离、跨平台不合并、绑定/合并/空间与成员、legacy 回填幂等、命名空间开关关闭零变化）与 `tests/test_webui_identity.py`（身份接口鉴权与写保护）；`tests/test_migrations.py` 增补升级前备份用例；全量 1137 passed。
 
 ## [v0.6.2] - 2026-12-31
 

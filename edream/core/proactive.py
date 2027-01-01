@@ -38,6 +38,12 @@ class ProactiveSession:
     chat_type: str
     chat_id: str
     user_id: str
+    # 画像 / 关系归属键：开启会话键命名空间时为 principal_id，默认与 user_id 相同
+    owner_id: str = ""
+
+    @property
+    def owner(self) -> str:
+        return self.owner_id or self.user_id
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,7 @@ class _Record:
     chat_type: str
     chat_id: str
     user_id: str
+    owner_id: str = ""
     last_interaction_at: float = 0.0
     last_proactive_at: float = 0.0
     last_proactive_attempt_at: float = 0.0
@@ -147,11 +154,13 @@ class ProactiveEngine:
             record.chat_type = session.chat_type
             record.chat_id = session.chat_id
             record.user_id = session.user_id
+            record.owner_id = session.owner_id
             return
         record.platform = session.platform
         record.chat_type = session.chat_type
         record.chat_id = session.chat_id
         record.user_id = session.user_id
+        record.owner_id = session.owner_id
 
     def note_inbound(self, session_key: str, ts: float) -> None:
         record = self._record_for(session_key)
@@ -207,7 +216,8 @@ class ProactiveEngine:
     # ---------- 状态 ----------
 
     def _snapshot(self, record: _Record) -> ProactiveSessionState:
-        state = self._relation.get(record.user_id) if record.user_id else None
+        owner = record.owner_id or record.user_id
+        state = self._relation.get(owner) if record.user_id else None
         tier: RelationTier = state.tier if state else "stranger"
         score = state.score if state else 0.0
         interval = self._config.tiers.get(tier, 0)
@@ -286,11 +296,12 @@ class ProactiveEngine:
         if in_group:
             # 群里的主动消息同样所有人可见：私聊记忆一律不进
             hits = same_group_hits(hits, session.chat_id)[:limit]
-        state = self._relation.get(session.user_id)
-        lines = DecisionEngine.format_memory_context(hits, session.user_id)
+        owner = session.owner
+        state = self._relation.get(owner)
+        lines = DecisionEngine.format_memory_context(hits, owner)
         system = (
             f"{getattr(self._agent, 'persona_prompt', '')}\n"
-            f"{self._relation.directive(session.user_id)}\n{_COMPOSE_DIRECTIVE}"
+            f"{self._relation.directive(owner)}\n{_COMPOSE_DIRECTIVE}"
         )
         user_parts = ["最近聊过：" + ("；".join(recent) if recent else "暂无")]
         if lines:
@@ -312,13 +323,13 @@ class ProactiveEngine:
             return None
         if not text.strip():
             return None
-        others = tuple(hit for hit in hits if hit.user_id != session.user_id)
+        others = tuple(hit for hit in hits if hit.user_id != owner)
         if not others:
             return text.strip()
         sanitized = await self._sanitizer.sanitize(
             text.strip(),
             SourceMemoryRef(
-                recipient=RecipientRef(session.user_id),
+                recipient=RecipientRef(owner),
                 hits=others,
                 tier=state.tier,
                 disclose_private_memory=self._agent._config.relation.disclose_private_memory,
@@ -338,7 +349,7 @@ class ProactiveEngine:
                 continue
             try:
                 now = time.time()
-                state = self._relation.get(record.user_id)
+                state = self._relation.get(record.owner_id or record.user_id)
                 interval = self._config.tiers.get(state.tier, 0)
                 if record.chat_type == "group":
                     interval = int(interval * self._config.group_interval_multiplier)
@@ -350,7 +361,8 @@ class ProactiveEngine:
                 ):
                     continue
                 session = ProactiveSession(
-                    key, record.platform, record.chat_type, record.chat_id, record.user_id
+                    key, record.platform, record.chat_type, record.chat_id, record.user_id,
+                    record.owner_id,
                 )
                 if not self._gates_pass(session, now):
                     continue

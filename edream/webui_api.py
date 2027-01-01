@@ -376,6 +376,19 @@ class RelationAdjustIn(BaseModel):
     reason: str
 
 
+class IdentityBindIn(BaseModel):
+    """人工确认身份：把某个平台账号的 binding 绑到指定 principal。"""
+
+    binding_id: str
+    principal_id: str
+
+
+class IdentityRevokeIn(BaseModel):
+    """撤销一个 binding（之后同一账号重新入站会新建 binding 与 principal）。"""
+
+    binding_id: str
+
+
 class PresetIn(BaseModel):
     mode: str
 
@@ -1546,6 +1559,84 @@ def create_webui_app(
             "score": state.score,
             "tier": state.tier,
         }
+
+    def _require_identity() -> Any:
+        """身份查看/绑定用：身份存储未构建时按需打开（与记忆库共用同一文件）。"""
+        if agent.identity is None:
+            raise HTTPException(
+                status_code=400, detail="身份系统未启用（需开启 core.session_key_namespace）"
+            )
+        return agent.identity
+
+    def _binding_item(binding: Any) -> dict[str, Any]:
+        return {
+            "binding_id": binding.binding_id,
+            "principal_id": binding.principal_id,
+            "platform": binding.platform,
+            "adapter_instance_id": binding.adapter_instance_id,
+            "platform_account_id": binding.platform_account_id,
+            "status": binding.status,
+            "verified": binding.verified_at is not None,
+            "created_at": binding.created_at,
+            "revoked_at": binding.revoked_at,
+        }
+
+    @app.get("/api/identities", dependencies=[Depends(auth)])
+    async def identities_list(limit: int = 100, offset: int = 0) -> dict[str, Any]:
+        """身份总览：principal 列表 + 每个 principal 名下的 binding（跨平台同账号不合并）。"""
+        if not 1 <= limit <= 500:
+            raise HTTPException(status_code=400, detail="limit 越界")
+        if offset < 0:
+            raise HTTPException(status_code=400, detail="offset 越界")
+        identity = _require_identity()
+        items: list[dict[str, Any]] = []
+        for principal in identity.list_principals(limit, offset):
+            items.append(
+                {
+                    "principal_id": principal.principal_id,
+                    "principal_type": principal.principal_type,
+                    "display_name": principal.display_name,
+                    "status": principal.status,
+                    "created_at": principal.created_at,
+                    "bindings": [
+                        _binding_item(binding)
+                        for binding in identity.list_bindings(principal.principal_id)
+                    ],
+                }
+            )
+        return {"items": items}
+
+    @app.post("/api/identities/bind", dependencies=[Depends(auth)])
+    async def identities_bind(body: IdentityBindIn) -> dict[str, Any]:
+        """人工确认：把一个 binding 绑到指定 principal（写操作，需 webui.token）。"""
+        if not config.webui.token:
+            raise HTTPException(status_code=403, detail="调试写入需要配置 webui.token")
+        identity = _require_identity()
+        binding_id = body.binding_id.strip()
+        principal_id = body.principal_id.strip()
+        if not binding_id:
+            raise HTTPException(status_code=400, detail="binding_id 不能为空")
+        if not principal_id:
+            raise HTTPException(status_code=400, detail="principal_id 不能为空")
+        try:
+            binding = identity.bind(binding_id, principal_id, verified_by="webui")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"item": _binding_item(binding)}
+
+    @app.post("/api/identities/revoke", dependencies=[Depends(auth)])
+    async def identities_revoke(body: IdentityRevokeIn) -> dict[str, Any]:
+        """撤销一个 binding（写操作，需 webui.token）。"""
+        if not config.webui.token:
+            raise HTTPException(status_code=403, detail="调试写入需要配置 webui.token")
+        identity = _require_identity()
+        binding_id = body.binding_id.strip()
+        if not binding_id:
+            raise HTTPException(status_code=400, detail="binding_id 不能为空")
+        binding = identity.revoke(binding_id)
+        if binding is None:
+            raise HTTPException(status_code=404, detail="binding 不存在")
+        return {"item": _binding_item(binding)}
 
     @app.post("/api/chat", dependencies=[Depends(auth)])
     async def chat(body: ChatIn) -> dict[str, Any]:

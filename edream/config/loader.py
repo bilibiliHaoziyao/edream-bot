@@ -214,6 +214,7 @@ class CoreConfig:
     short_term_window: int = 20
     max_tool_output_chars: int = 2000  # 工具输出回喂模型的长度上限（<=0 表示不截断）
     sanitize_tool_output: bool = False  # 工具输出进模型前做编号/时间兜底脱敏
+    session_key_namespace: bool = False  # 会话键带平台命名空间（p:/g: 新格式），默认仍用旧格式
 
     def validate(self) -> None:
         if self.heartbeat_interval <= 0:
