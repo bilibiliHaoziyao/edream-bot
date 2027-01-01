@@ -360,4 +360,8 @@ def test_groups_hot_reload_keeps_values():
     assert result.saved_config["conversation"]["groups"]["123"] == {
         "isolated": False,
         "context_window": 7,
+        "observe_enabled": False,
+        "observe_retention_hours": 24,
+        "observe_max_buffer": 200,
+        "observe_policy": {},
     }

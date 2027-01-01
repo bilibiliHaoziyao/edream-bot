@@ -4,7 +4,22 @@
 
 ## 当前阶段
 
-**核心 0.7.2 开发完成（待提交 / 待发布）**：在 `develop` 分支实现 ROADMAP §2.3「MemoryRecord 与 AccessContext 前置权限过滤」。工作区已改完并全量回归 **1173 passed**，尚未提交、未打 tag、未发布。启动器仍为 1.1.0.0 不变（`PINNED_CORE_VERSION` 已随核心升到 0.7.2）。
+**核心 0.7.3 开发完成（待提交/待发布）**：按 ROADMAP §2.4 完成「群聊被动观察与发言分离」（PassiveObserver / 群观察策略 / 事件理解 / 记忆候选）。工作区在 `develop`，尚未 commit / push / 打 tag。
+
+## 本轮补充（核心 0.7.3 群聊被动观察与发言分离，2027-01-01）
+
+- **迁移 v5**：`edream/memory/migrations.py` 新增 `group_observations`（obs_id 主键 `obs-{hex}`、space_id、event_id、principal_id、content_hash、summary、observed_at、expires_at、status 默认 buffered；`ux_go_hash(content_hash)`、`idx_go_expires(expires_at)`、`idx_go_space_time(space_id, observed_at)`）与 `memory_candidates`（cand_id 主键 `cand-{hex}`、obs_id、target_principal_id、content、candidate_type、epistemic_status、score、status 默认 pending、created_at；`idx_mc_status(status, created_at)`、`idx_mc_obs(obs_id)`）；`Migration(version=5, name="passive_observer", backup_tag="0.7.3")`
+- **观察器**：新增 `edream/core/observer.py` —— `PassiveObserver`（SQLite 直连 `memory.db_path`，`observe/propose/drain_candidates/prune_expired/set_group_off/set_group_on/enabled_groups/list_observations/status`）、`GroupObservationPolicy`（默认关；`mode` all/allowlist/denylist/off，`allow_principals`/`deny_principals`/`sensitive_words`/`space_policies` 按 space 的 `policy_id` 覆盖；`check_candidate` 交 0.7.2 `PolicyService` 判定）、`MemoryCandidate`/`Observation`；默认敏感词表（证件/银行卡/密码/验证码/住址/手机号/护照号）+ 手机号/身份证/邮箱正则；观察内容上限 500 字、摘要 120 字、候选同群默认 300 秒节流
+- **配置**：`edream/config/m3.py` 的 `GroupConversationConfig` 增 `observe_enabled=False`、`observe_retention_hours=24`、`observe_max_buffer=200`、`observe_policy={}` 并校验（未知键/非法 mode/类型错误直接 ValueError，校验层 noqa TRY004）；`edream/webui/config_schema.json` 只加 `key_labels`（不加 fields 子路径，避免 schema 测试叶子不一致）；`edream/webui/app.js::groupMapHTML` 渲染这四项
+- **调用链**：`edream/core/agent.py` 新增 `_observe_configured` / `_build_observer`（无群开启或构建失败返回 None）、`__init__` 装配 `self._observer`、`_absorb_asleep` 非唤醒分支调用 `_observe_asleep(event)`（observe + propose，异常只 warning，不改唤醒/回复）、`drain_observations()`（审核候选 + prune，Policy 通过才 `memory.add(...)` 写 `memory_records`，scope=space/group_id/normal）、`set_group_observe`（`/observe on|off` 白名单校验）、`_heartbeat_loop` 每轮后调 `drain_observations`、`sync_runtime_config` 的 conversation. 分支热更观察器（补建/换绑/关闭）、`stop()` 关闭观察器
+- **指令**：`edream/plugins/system.py` 新增 `/observe off | on`（别名 `/观察`，默认不设 admin_only，由观察白名单 `allow_principals` 近似管理员）
+- **WebUI**：`edream/webui_api.py` 新增只读 `GET /api/observations/status`
+- **测试**：新增 `tests/test_passive_observer.py`（14 项：默认关不观察、开启后未 @ 消息不触发 LLM、候选不直接成长期记忆、默认策略拒绝敏感内容、过期清理、群隔离、私聊不观察、审核通过才入 `memory_records`、来源丢失被拒、白名单 `/observe off`、space policy 覆盖、审核阶段敏感兜底等）；更新 `tests/test_migrations.py`（v5 版本与两表）与 `tests/test_config_hot_reload.py`（逐群配置含观察字段）；全量 **1171 passed**（基线 1157 + 14）；改动文件 ruff 告警数与 HEAD 持平，新增文件清零
+- **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` / `launcher/__init__.py::PINNED_CORE_VERSION` 升 0.7.3；`CHANGELOG.md` 写入 `v0.7.3`；`README.md` 当前版本改为 0.7.3
+
+## 当前阶段（上一版本）
+
+**核心 0.7.2 已发布**：`main` = 56fc406（PR #16 squash 合并），tag `v0.7.2` 已推。Release 资产已上传 `edream-0.7.2-py3-none-any.whl` / `edream-0.7.2.tar.gz` / `edream-core-win64.zip` + `.sha256`。启动器仍为 1.1.0.0 不变，0.7.2 只改核心，启动器不需要更新。日常开发在 `develop`（已合并 main 回 develop，`64e48a9`）。下一阶段按 ROADMAP §2.4 进入 0.7.3（群聊观察生成记忆候选，P1）。
 
 ## 本轮补充（核心 0.7.2 长期记忆核心重构，2027-01-01）
 
@@ -18,6 +33,7 @@
 - **测试**：新增 `tests/test_access_policy.py`（10 项）、`tests/test_memory_scoped.py`（13 项）；更新 `tests/test_migrations.py`（v4 表集合与版本、旧记忆不导入）、`tests/test_identity.py`（归属写入 `memory_records`/`memory_subjects`）、`tests/test_phase5_memory.py`（id 改字符串按时间序断言）；全量 **1173 passed**；改动文件 ruff 告警数与 HEAD 持平（新增文件无新增告警）
 - **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` / `launcher/__init__.py::PINNED_CORE_VERSION` 均升 0.7.2；`CHANGELOG.md` 写入 `v0.7.2`；`README.md` 当前版本改为 0.7.2
 - **用户已确认的设计取舍**：旧记忆不导入新表；只写新表不双写；旧表保留但不读不写；归属键用运行时 `_owner_of`；群记忆 `scope_id` 用原始 `group_id`；`memory_versions` 只建表不写；`reflect.py` 本版不动；规则 5 对 `scope_type='space'` 豁免；`prefilter` 可回退但私聊跨用户召回不可恢复
+- **已发布**：PR #16 合入 main（56fc406），tag `v0.7.2`，CI + Launcher Build 均通过，Release `v0.7.2` 含 whl / tar.gz / `edream-core-win64.zip` + `.sha256`；main 已合并回 develop（`64e48a9`）
 
 ## 当前阶段（上一版本）
 

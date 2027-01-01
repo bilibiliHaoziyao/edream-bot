@@ -19,7 +19,7 @@ from edream.plugins.registry import CommandEntry
 
 MANIFEST: dict[str, Any] = {
     "name": "system",
-    "version": "0.7.2",
+    "version": "0.7.3",
     "description": "系统指令：指令帮助、运行状态、管理员名单与运行维护",
     "author": "MuHan Studio",
     "api_version": 1,
@@ -230,6 +230,21 @@ def setup(ctx: Any) -> Any:
         ctx.agent.reset_conversation(session_key_of(event, ctx.config.conversation))
         return "（当前会话的短期上下文已清空，长期记忆保留）"
 
+    async def _observe(_c: Any, event: Any, args: str) -> str:
+        """群被动观察开关：/observe off | on（0.7.3 先按观察白名单近似管理员）。"""
+        if getattr(event, "chat_type", "") != "group" or not event.group_id:
+            return "（观察开关只能在群里用）"
+        observer = getattr(ctx.agent, "_observer", None)
+        if observer is None:
+            return "（本群还没有开启被动观察；请先在配置里打开 observe_enabled）"
+        action = (args or "").strip().lower()
+        if action not in ("on", "off"):
+            return "用法：/observe off 或 /observe on"
+        owner = ctx.agent._owner_of(event)
+        if not ctx.agent.set_group_observe(event.group_id, owner, action == "on"):
+            return "（只有观察白名单里的管理员能开关观察）"
+        return "（本群被动观察已关闭）" if action == "off" else "（本群被动观察已开启）"
+
     def _schedule_control(action: str) -> bool:
         """延迟触发运行控制（重启 / 关闭）：先返回回复，等投递完再走停机清理。"""
         runtime = ctx.runtime
@@ -414,5 +429,12 @@ def setup(ctx: Any) -> Any:
         description="清空当前会话的短期上下文",
         usage="/reset",
         admin_only=True,
+    )
+    command(
+        "observe",
+        _observe,
+        description="开启或关闭本群被动观察（观察不发言、不调模型）",
+        usage="/observe off | on",
+        aliases=("观察",),
     )
     return None
