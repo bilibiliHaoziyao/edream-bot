@@ -206,12 +206,14 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
     sender_name = str(sender_info.get("card") or sender_info.get("nickname") or "")
     avatar = str(sender_info.get("avatar") or data.get("avatar") or "")
     message_type = data.get("message_type")
+    msg_id = str(data.get("message_id") or "")
     if message_type == "private":
         return ParsedInbound(
             "private",
             sender,
             sender,
             text,
+            msg_id=msg_id,
             sender_name=sender_name,
             avatar=avatar,
             is_at=is_at,
@@ -227,6 +229,7 @@ def parse_onebot_event(data: dict) -> ParsedInbound | None:
             str(group_id),
             sender,
             text,
+            msg_id=msg_id,
             sender_name=sender_name,
             avatar=avatar,
             is_at=is_at,

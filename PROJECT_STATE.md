@@ -4,6 +4,22 @@
 
 ## 当前阶段
 
+**核心 0.7.1 实现中（未发布）**：`develop` 上已完成 0.7.1 事件标准化与证据链（ROADMAP §2.2），尚未提交/推送/发版。`main` 仍为 0.7.0（tag `v0.7.0`，PR #14 squash 合并），启动器仍为 1.1.0.0。下一步：审查 → 提交 develop → 推送 → PR 合并 main → tag `v0.7.1` 发版。
+
+## 本轮补充（核心 0.7.1 事件标准化与证据链，2027-01-01）
+
+- **事件模型**：`edream/core/events.py` 的 `MessageEvent` 新增可选字段 `platform_event_id: str = ""`；`edream/adapters/base.py` 的 `BaseAdapter.ingest` 透传 `parsed.msg_id`；`edream/adapters/onebot.py` 的 `parse_onebot_event` 读取 `message_id` 填入 `msg_id`（私聊与群聊都填）
+- **迁移 v3**：`edream/memory/migrations.py` 新增 `events`（event_id 主键 `ev-{uuid4.hex}`、platform、platform_event_id、event_type、source_principal_id、participant_ids、space_id、occurred_at、received_at、content ≤512 字、content_reference、metadata、processing_status、dedup_hash）与 `memory_evidence`（evidence_id、memory_id、event_id、evidence_type、evidence_strength、created_at）；索引 `ux_events_dedup(platform, platform_event_id) WHERE platform_event_id != ''`、`ux_events_hash(dedup_hash)`、`idx_events_space_time(space_id, occurred_at)`、`idx_memory_evidence_memory(memory_id)`、`idx_memory_evidence_event(event_id)`；`LATEST_VERSION = 3`，本次不带 `backup_tag`
+- **事件存储**：新增 `edream/core/event_store.py` —— `EventStore(db_path)` 与 `dedup_hash(...)`；`record(event, principal_id, space_id) -> str | None`（优先 `(platform, platform_event_id)` 查重，无平台 id 回退 `dedup_hash`，命中返回 None，并发重复由唯一索引兜底返回 None）、`mark_processed(event_id, status)`（状态集 `received/processed/failed/skipped`）、`prune(retention_days)`（不删被 `memory_evidence` 引用的事件，`<=0` 不清理）、`get(event_id)`、`evidence_for(memory_id)`（LEFT JOIN events 反查来源事件）、`close()`
+- **AgentCore 接入**：`edream/core/agent.py` 新增 `_build_event_store(config)`（`events.persist` 关闭或记忆未启用时不构建；启动时按 `retention_days` 清理；初始化/清理失败降级为不记录并告警）、`_record_event`（重复命中丢弃不投递，异常降级仍投递并记 `事件记录失败: reason=event_store_error`）、`_evidence_ids`、`_mark_event`、`_mark_dropped`；`submit` 与 `run_for_event` 入口先记账去重；`run_once` / `_run_group` / `_run_legacy` / `_drop_stray_commands` / `_absorb_asleep` 回写处理状态（processed / failed / skipped）；内存事件 id 到持久化事件 id 用 `OrderedDict`（上限 4096）映射；`stop()` 关闭事件库
+- **证据链写入**：`edream/memory/store.py` 的 `LongTermMemory.add(..., evidence_event_ids: list[str] | None = None)` 写入 `memory_evidence`（去重后写，evidence_type='quoted'、strength=1.0）；`edream/core/agent_delivery.py` 的 `_remember_user_message` / `_remember_reply` 传 `evidence_event_ids=self._evidence_ids(event)`，主动消息无入站事件故传空列表不伪造
+- **配置**：`edream/config/loader.py` 新增 `EventsConfig(persist=True, retention_days=30)` + `validate()`，`AppConfig.events`；`edream/config/__init__.py` 导出 `EventsConfig`；`edream/config/hot_reload.py` 把 `events.persist` 加入 `_RESTART_REQUIRED_FIELDS`（`events.retention_days` 可热更）；`edream/webui/config_schema.json` 新增「事件记录」分组与 `events.persist` / `events.retention_days` 两个字段
+- **测试**：新增 `tests/test_event_store.py`（12 项）；`tests/test_agent.py` 增补「记忆写入带 evidence_event_ids」；`tests/test_migrations.py` 与 `tests/test_config_hot_reload.py` 同步 v3 与 `events` 段；全量 **1150 passed**；改动文件 ruff 告警与 HEAD 一致（新增文件 All checks passed）
+- **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` 0.7.1，`launcher/__init__.py` 的 `PINNED_CORE_VERSION` 0.7.1（启动器版本仍 1.1.0.0）；`CHANGELOG.md` 写入 `v0.7.1` 条目；`README.md` 当前版本改为 0.7.1
+- **待办**：未提交、未推送、未发版（等待用户确认后走 develop 提交 → 推送 → PR → tag `v0.7.1` 流程）；ROADMAP §2.2 第 8 条的 `backfill_memory_evidence(source='legacy', event_id=NULL)` 不写，旧记忆 evidence 保持为空表示「来源未知」
+
+## 当前阶段（上一版本）
+
 **核心 0.7.0 已发布**：`main` = 267e140（tag `v0.7.0`，PR #14 squash 合并），Release 资产已上传 `edream-0.7.0-py3-none-any.whl` / `edream-0.7.0.tar.gz` / `edream-core-win64.zip`（含 sha256）。启动器仍为 1.1.0.0（tag `launcher-v1.1.0.0` 指向 2cbbbee）不变，0.7.0 只改核心，启动器不需要更新。日常开发在 `develop`（已合并 main 回 develop）。下一阶段按 ROADMAP §2.2 进入 0.7.1（事件标准化与证据链）。
 
 ## 本轮补充（核心 0.7.0 身份系统，2027-01-01）

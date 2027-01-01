@@ -821,6 +821,22 @@ class StickersConfig:
 
 
 @dataclass
+class EventsConfig:
+    """事件记录：入站事件落盘、去重与保留期（0.7.1）。
+
+    persist: 是否把入站事件写入事件的 SQLite 表（关闭后恢复纯内存行为）。
+    retention_days: 事件保留天数，超过后清理；0 表示不清理。
+    """
+
+    persist: bool = True
+    retention_days: int = 30
+
+    def validate(self) -> None:
+        _require_bool(self.persist, "events.persist")
+        _require_int(self.retention_days, "events.retention_days", 0)
+
+
+@dataclass
 class AdapterInstanceConfig:
     """一个平台接入实例（「添加式」：同一种平台可以添加多个）。
 
@@ -928,6 +944,7 @@ class AppConfig:
     ops: OpsConfig = field(default_factory=OpsConfig)
     tts: TtsConfig = field(default_factory=TtsConfig)
     stickers: StickersConfig = field(default_factory=StickersConfig)
+    events: EventsConfig = field(default_factory=EventsConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> "AppConfig":
@@ -1064,6 +1081,8 @@ class AppConfig:
             cfg.tts = build(TtsConfig, data["tts"], "tts")
         if "stickers" in data:
             cfg.stickers = build(StickersConfig, data["stickers"], "stickers")
+        if "events" in data:
+            cfg.events = build(EventsConfig, data["events"], "events")
         if "plugins" in data:
             raw = data["plugins"]
             if not isinstance(raw, dict):
@@ -1132,6 +1151,7 @@ class AppConfig:
         self.ops.validate()
         self.tts.validate()
         self.stickers.validate()
+        self.events.validate()
         if self.proactive.min_score_to_activate < self.relation.tier_boundaries["familiar"]:
             raise ValueError(
                 "proactive.min_score_to_activate 必须 >= relation.tier_boundaries.familiar，"

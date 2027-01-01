@@ -22,7 +22,8 @@
     { "key": "search", "label": "联网搜索", "desc": "内置 web_search / web_fetch 的搜索后端与抓取参数" },
     { "key": "ops", "label": "核心运维", "desc": "定时重启服务（固定间隔或每天固定时刻）" },
     { "key": "tts", "label": "语音播报", "desc": "把回复合成语音发出去（TTS）" },
-    { "key": "stickers", "label": "表情包", "desc": "本地表情包库 + 回复附带" }
+    { "key": "stickers", "label": "表情包", "desc": "本地表情包库 + 回复附带" },
+    { "key": "events", "label": "事件记录", "desc": "入站事件的落盘、去重与保留期" }
   ],
   "groups": {
     "relation.tier_boundaries": { "label": "关系档位门槛", "desc": "综合分 0 ~ 100，三个门槛必须严格递增" },
@@ -463,7 +464,10 @@
     "stickers.enabled": { "label": "启用表情包", "type": "bool", "hint": "开启后回复可附带一张表情图片（在「设置 → 表情包」上传管理）" },
     "stickers.dir": { "label": "表情包目录", "type": "str", "hint": "存放表情图片的目录，支持 ~；文件名即表情名，下划线 / 连字符分隔词作触发词" },
     "stickers.auto_probability": { "label": "随机附带概率", "type": "float", "min": 0, "max": 1, "hint": "0 ~ 1；未点名表情时按此概率随机附一张，0 表示只按点名附带" },
-    "stickers.max_size_kb": { "label": "单张表情大小上限", "type": "int", "min": 16, "hint": "单位：KB，超出上限的图片会被跳过" }
+    "stickers.max_size_kb": { "label": "单张表情大小上限", "type": "int", "min": 16, "hint": "单位：KB，超出上限的图片会被跳过" },
+
+    "events.persist": { "label": "启用事件记录", "type": "bool", "restart": true, "hint": "把入站事件写入 SQLite 并据此去重；关闭后恢复纯内存行为（需重启）" },
+    "events.retention_days": { "label": "事件保留天数", "type": "int", "min": 0, "hint": "单位：天，超过后清理；0 表示不清理" }
   },
   "key_labels": {
     "isolated": "本群独立会话",

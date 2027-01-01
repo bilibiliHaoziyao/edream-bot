@@ -44,6 +44,7 @@ class MessageEvent:
     platform_type: str = ""  # 适配器类型（如 qq_onebot）；platform 是实例 id
     images: tuple[str, ...] = ()  # 图片地址 / data URI（多模态输入）
     videos: tuple[str, ...] = ()  # 视频地址（多模态输入）
+    platform_event_id: str = ""  # 平台侧事件 id（重复推送去重用；适配器没给就为空）
 
     def media_placeholders(self) -> str:
         """只有媒体、没有文字时的占位说明（进 prompt 用）。"""
