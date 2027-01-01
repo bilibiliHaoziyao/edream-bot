@@ -15,10 +15,15 @@ from edream.core.conversation import (
     LEGACY_KEY,
     ConversationStore,
     SessionKey,
+    is_shared_group_key,
+    parse_session_key,
+    session_group_id,
     session_key_of,
+    session_key_v2,
 )
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
 from edream.core.events import AttentionQueue, MessageEvent, one_line
+from edream.core.identity import IdentityStore
 from edream.core.prompt_context import (
     build_identity_lines,
     build_scene_directive,
@@ -79,6 +84,15 @@ def _build_memory(config: AppConfig) -> LongTermMemory | None:
         return None
 
 
+def _build_identity(config: AppConfig) -> IdentityStore | None:
+    """按配置构建身份存储（与记忆库共用 SQLite 文件）；失败降级为 None 不阻塞启动。"""
+    try:
+        return IdentityStore(db_path=config.memory.db_path)
+    except Exception:  # noqa: BLE001 — 身份库初始化失败退回原始 user_id 归属
+        logger.exception("身份存储初始化失败，本次运行将退回原始 user_id 归属")
+        return None
+
+
 class AgentCore(AgentDeliveryMixin):
     def __init__(
         self,
@@ -87,6 +101,7 @@ class AgentCore(AgentDeliveryMixin):
         memory: LongTermMemory | None = None,
         profiles: UserProfileStore | None = None,
         persona_store: PersonaStore | None = None,
+        identity: IdentityStore | None = None,
     ) -> None:
         config.validate()
         self._config = config
@@ -120,6 +135,13 @@ class AgentCore(AgentDeliveryMixin):
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
         self.persona_store = persona_store
+        # 身份库只在开启平台命名空间时自动构建：默认关闭时不额外打开记忆库文件
+        self.identity = (
+            identity
+            if identity is not None
+            else (_build_identity(config) if config.core.session_key_namespace else None)
+        )
+        self._principal_cache: dict[tuple[str, str, str], str] = {}
 
         self.relation_engine: RelationEngine | None = None
         self.relation_scorer: RelationScorer | None = None
@@ -251,6 +273,13 @@ class AgentCore(AgentDeliveryMixin):
             self.decision_engine.set_tool_output_policy(
                 self._filter_tool_output, self._config.core.max_tool_output_chars
             )
+            if (
+                "core.session_key_namespace" in keys
+                and self._config.core.session_key_namespace
+                and self.identity is None
+            ):
+                # 开关热更打开时补建身份库（原先关闭时未打开记忆库文件）
+                self.identity = _build_identity(self._config)
         if any(key.startswith("conversation.") for key in keys):
             # 已有会话的窗口在首次写入时固定，热更要按新窗口重建
             self.conversation_store.rebind(self._config.conversation)
@@ -388,18 +417,52 @@ class AgentCore(AgentDeliveryMixin):
         return mask_identifiers(text)
 
     def _key_for(self, event: MessageEvent) -> SessionKey:
+        if self._config.core.session_key_namespace:
+            return session_key_v2(event, self._config.conversation)
         return session_key_of(event, self._config.conversation)
+
+    def _principal_of(self, event: MessageEvent, *, platform_type: str = "") -> str:
+        """事件对应的 principal：先查缓存，未命中按 (平台类型, 实例, 账号) 建 binding。
+
+        解析失败退回原始 user_id（只记原因，不带身份），不阻断入站。
+        """
+        if self.identity is None:
+            return event.user_id
+        kind_hint = event.platform_type or platform_type
+        kind = (kind_hint or event.platform or "").strip()
+        cache_key = (kind, event.platform, event.user_id)
+        cached = self._principal_cache.get(cache_key)
+        if cached:
+            return cached
+        try:
+            binding = self.identity.get_or_create_binding(
+                event.platform, kind_hint, event.user_id
+            )
+        except Exception:  # noqa: BLE001 — 身份解析失败退回原始 user_id，不阻断入站
+            logger.warning("身份解析失败，本轮退回原始 user_id 归属: reason=identity_error")
+            return event.user_id
+        self._principal_cache[cache_key] = binding.principal_id
+        return binding.principal_id
+
+    def _owner_of(self, event: MessageEvent, *, platform_type: str = "") -> str:
+        """画像 / 关系 / 记忆的归属键：开启命名空间时按 principal，否则保持原始 user_id。"""
+        if not self._config.core.session_key_namespace:
+            return event.user_id
+        return self._principal_of(event, platform_type=platform_type)
 
     # ---------- 入站 ----------
 
     def submit(self, event: MessageEvent) -> None:
         """唯一入站收口：先刷新静默状态，再入注意力队列。"""
         key = self._key_for(event)
+        owner = self._owner_of(event)
         self._remember_identity(event)
         if self.proactive is not None:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
-                ProactiveSession(key, event.platform, chat_type, event.group_id, event.user_id)
+                ProactiveSession(
+                    key, event.platform, chat_type, event.group_id, event.user_id, owner
+                )
             )
             self.proactive.note_inbound(key, event.timestamp)
         self.queue.submit(event)
@@ -461,11 +524,14 @@ class AgentCore(AgentDeliveryMixin):
         自己处理这一条则结果确定。指令与钩子照常先跑。
         """
         key = self._key_for(event)
+        owner = self._owner_of(event)
         self._remember_identity(event)
         if self.proactive is not None:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
-                ProactiveSession(key, event.platform, chat_type, event.group_id, event.user_id)
+                ProactiveSession(
+                    key, event.platform, chat_type, event.group_id, event.user_id, owner
+                )
             )
             self.proactive.note_inbound(key, event.timestamp)
         events = [event]
@@ -529,7 +595,7 @@ class AgentCore(AgentDeliveryMixin):
             return
         try:
             self.profiles.remember_identity(
-                event.user_id, nickname=event.sender_name, avatar=event.avatar
+                self._owner_of(event), nickname=event.sender_name, avatar=event.avatar
             )
         except Exception:  # noqa: BLE001 — 身份写入失败只记原因，不记昵称 / 头像
             logger.warning("用户身份写入失败: reason=profile_write_error")
@@ -549,7 +615,7 @@ class AgentCore(AgentDeliveryMixin):
             avatar = event.avatar
             if self.profiles is not None:
                 try:
-                    profile = self.profiles.get(event.user_id)
+                    profile = self.profiles.get(self._owner_of(event))
                 except Exception:  # noqa: BLE001 — 画像读取失败时退回事件自带身份
                     profile = {}
                 nickname = nickname or str(profile.get("nickname") or "")
@@ -655,7 +721,8 @@ class AgentCore(AgentDeliveryMixin):
     ) -> Decision:
         history = self.conversation_store.get_history(key)
         hits = await self._recall_grouped(events, key)
-        others = tuple(hit for hit in hits if hit.user_id != events[0].user_id)
+        owner = self._owner_of(events[0])
+        others = tuple(hit for hit in hits if hit.user_id != owner)
         tier = self._disclosure_tier(key, events)
         directive = directive_of(tier) if self.relation_engine else ""
         decision = await self.decision_engine.decide_batch(
@@ -666,6 +733,7 @@ class AgentCore(AgentDeliveryMixin):
                 memory_hits=tuple(hits) or None,
                 relation_directive=directive,
                 extra_directives=self._prompt_directives(events),
+                owner_id=owner,
             )
         )
         if decision.action != "reply" or not decision.reply:
@@ -674,7 +742,7 @@ class AgentCore(AgentDeliveryMixin):
         reply = decision.reply
         if others:
             ref = SourceMemoryRef(
-                recipient=RecipientRef(events[0].user_id, events[0].sender_name),
+                recipient=RecipientRef(owner, events[0].sender_name),
                 hits=others,
                 tier=tier,
                 disclose_private_memory=self._config.relation.disclose_private_memory,
@@ -722,14 +790,14 @@ class AgentCore(AgentDeliveryMixin):
         """
         if self.relation_engine is None:
             return "familiar"
-        speakers = {event.user_id for event in events}
-        shared_group = key.startswith("group:") and len(key.split(":")) == 2
+        speakers = {self._owner_of(event) for event in events}
+        shared_group = is_shared_group_key(key)
         if shared_group and len(speakers) > 1:
             return min(
-                (self.relation_engine.get(user_id).tier for user_id in speakers),
+                (self.relation_engine.get(owner).tier for owner in speakers),
                 key=tier_rank,
             )
-        return self.relation_engine.get(events[0].user_id).tier
+        return self.relation_engine.get(self._owner_of(events[0])).tier
 
     def _release_target(self, event: MessageEvent) -> None:
         """出站完成（含分段全部发完）后清掉这条事件的回复目标，避免目标表无限增长。"""
@@ -745,7 +813,7 @@ class AgentCore(AgentDeliveryMixin):
         try:
             hits = await self.memory.search(
                 "\n".join(event.content for event in pending),
-                user_id=pending[0].user_id,
+                user_id=self._owner_of(pending[0]),
                 top_k=self._config.memory.top_k,
             )
         except Exception:  # noqa: BLE001 — 检索失败不阻塞决策
@@ -761,7 +829,7 @@ class AgentCore(AgentDeliveryMixin):
             return []
         query = "\n".join(event.content for event in events)
         limit = min(self._config.memory.top_k, 10)
-        in_group = key.startswith("group:")
+        in_group = parse_session_key(key)[0] == "group"
         try:
             hits = await self.memory.search_global(
                 query,
@@ -773,7 +841,7 @@ class AgentCore(AgentDeliveryMixin):
         except Exception:  # noqa: BLE001 — 全局召回失败不阻塞决策
             logger.exception("全局记忆检索失败，本轮跳过记忆注入")
             return []
-        return same_group_hits(hits, key.split(":")[1])[:limit] if in_group else hits
+        return same_group_hits(hits, session_group_id(key))[:limit] if in_group else hits
 
     async def _dispatch_reply(self, event: MessageEvent, reply: str) -> bool:
         if self._plugins is not None:

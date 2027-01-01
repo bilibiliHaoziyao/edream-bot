@@ -9,8 +9,12 @@ from edream.core.conversation import (
     SHARED_PRIVATE_UID,
     ConversationStore,
     build_session_key,
+    is_shared_group_key,
+    parse_session_key,
     resolve_session_window,
+    session_group_id,
     session_key_of,
+    session_key_v2,
 )
 from edream.llm import MockProvider
 
@@ -97,3 +101,68 @@ async def test_b4_agent_history_and_reset_memory():
     agent.reset_memory()
     assert agent.history == []
     assert agent.conversation_store.keys() == []
+
+
+def test_parse_session_key_new_format_and_unknown_prefix():
+    # 新格式：p:{平台类型}:{实例}:{用户} / g:{平台类型}:{实例}:{群号}[:{用户}]
+    assert parse_session_key("p:qq_onebot:qq_onebot-1:10001") == ("private", "10001", "10001")
+    assert parse_session_key("g:qq_onebot:qq_onebot-1:555") == ("group", "555", "")
+    assert parse_session_key("g:qq_onebot:qq_onebot-1:555:10001") == ("group", "555", "10001")
+    # 旧格式保持原解析结果
+    assert parse_session_key("private:u1") == ("private", "u1", "u1")
+    assert parse_session_key("private:__shared__") == ("private", SHARED_PRIVATE_UID, SHARED_PRIVATE_UID)
+    assert parse_session_key("group:555") == ("group", "555", "")
+    assert parse_session_key("group:555:u1") == ("group", "555", "u1")
+    assert parse_session_key(LEGACY_KEY) == ("private", "", "")
+    # 未知前缀 / 残缺键保守降级，不抛错、不与已知会话串线
+    assert parse_session_key("weird") == ("private", "", "")
+    assert parse_session_key("weird:u1:u2") == ("private", "", "")
+    assert parse_session_key("p:qq:qq") == ("private", "", "")
+    assert parse_session_key("g:qq:qq") == ("private", "", "")
+    assert parse_session_key("") == ("private", "", "")
+
+
+def test_session_key_v2_and_shared_group_helpers():
+    config = ConversationConfig(
+        default_group_isolated=True,
+        groups={
+            "555": GroupConversationConfig(isolated=False, context_window=7),
+            "456": GroupConversationConfig(isolated=True, context_window=7),
+        },
+    )
+    onebot = MessageEvent("qq_onebot-1", "10001", "a", platform_type="qq_onebot")
+    official = MessageEvent("qq_official-1", "10001", "a", platform_type="qq_official")
+    assert session_key_v2(onebot, config) == "p:qq_onebot:qq_onebot-1:10001"
+    assert session_key_v2(official, config) == "p:qq_official:qq_official-1:10001"
+    # 缺平台信息时退化为旧格式
+    assert session_key_v2(MessageEvent("", "u1", "a"), config) == "private:u1"
+    # 缺 platform_type 时用 platform 兜底实例，仍然带命名空间
+    assert session_key_v2(MessageEvent("qq-2", "u1", "a"), config) == "p:qq-2:qq-2:u1"
+    # 群键：非隔离 4 段、隔离 5 段（平台类型 / 实例都在 namespace 段）
+    shared = session_key_v2(
+        MessageEvent("qq-1", "u1", "a", group_id="555", chat_type="group", platform_type="qq_onebot"),
+        config,
+    )
+    isolated = session_key_v2(
+        MessageEvent("qq-1", "u1", "a", group_id="456", chat_type="group", platform_type="qq_onebot"),
+        config,
+    )
+    assert shared == "g:qq_onebot:qq-1:555"
+    assert isolated == "g:qq_onebot:qq-1:456:u1"
+    assert is_shared_group_key(shared) is True
+    assert is_shared_group_key("group:555") is True
+    assert is_shared_group_key(isolated) is False
+    assert is_shared_group_key("group:555:u1") is False
+    assert is_shared_group_key("p:qq_onebot:qq-1:10001") is False
+    # 群号解析新旧格式统一
+    assert session_group_id(shared) == "555"
+    assert session_group_id(isolated) == "456"
+    assert session_group_id("group:555:u1") == "555"
+    assert session_group_id("p:qq_onebot:qq-1:10001") == ""
+    # 窗口解析：新格式 group 键同样命中群配置
+    store = ConversationStore(default_window=3)
+    store.bind_config(config)
+    assert store.window_for(shared) == 7
+    assert store.window_for(isolated) == 7
+    assert store.window_for("g:qq_onebot:qq-1:999") == 20  # 未配置群走默认群窗口
+    assert store.window_for("p:qq_onebot:qq-1:10001") == 3

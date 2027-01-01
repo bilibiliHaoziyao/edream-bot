@@ -132,7 +132,7 @@ def test_old_db_upgrades_to_latest(tmp_path):
     rows = conn.execute(
         "SELECT version, name FROM schema_migrations ORDER BY version"
     ).fetchall()
-    assert rows == [(1, "baseline")]
+    assert rows == [(1, "baseline"), (2, "identity")]
     assert _counts(conn) == before
     assert _table_names(conn) == {
         "memories",
@@ -142,6 +142,10 @@ def test_old_db_upgrades_to_latest(tmp_path):
         "persona_state",
         "pushed_videos",
         "feed_state",
+        "principals",
+        "identity_bindings",
+        "chat_spaces",
+        "space_memberships",
         "schema_migrations",
     }
     conn.close()
@@ -162,6 +166,10 @@ def test_fresh_db_created_at_latest(tmp_path):
         "persona_state",
         "pushed_videos",
         "feed_state",
+        "principals",
+        "identity_bindings",
+        "chat_spaces",
+        "space_memberships",
         "schema_migrations",
     }
     conn.close()
@@ -208,7 +216,7 @@ def test_migration_failure_rolls_back(tmp_path):
     versions = [
         row[0] for row in conn.execute("SELECT version FROM schema_migrations")
     ]
-    assert versions == [1]
+    assert versions == [1, 2]
     conn.close()
 
 
@@ -248,3 +256,51 @@ def test_old_data_still_readable_after_upgrade(tmp_path):
     profile_store.close()
     persona_store.close()
     memory_store.close()
+
+
+def test_existing_db_gets_pre_0_7_0_backup(tmp_path):
+    """旧库升级到 0.7.0 前先留一份升级前快照，内容必须是迁移前的样子。"""
+    db = tmp_path / "memory.db"
+    _build_old_db(db)
+
+    conn = sqlite3.connect(db)
+    assert run_migrations(conn) == LATEST_VERSION
+    conn.close()
+
+    backup = tmp_path / "memory.db.pre-0.7.0.bak"
+    assert backup.is_file()
+    old = sqlite3.connect(backup)
+    try:
+        tables = _table_names(old)
+        assert "memories" in tables
+        assert "user_profiles" in tables
+        assert "principals" not in tables  # 备份是迁移前快照
+        assert old.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1
+        # 备份落在 v2 迁移之前（v1 基线已建表，身份域尚未出现）
+        assert old.execute("PRAGMA user_version").fetchone()[0] < LATEST_VERSION
+    finally:
+        old.close()
+
+
+def test_fresh_db_has_no_backup(tmp_path):
+    """全新建库不需要备份；重复迁移也不会再造一份。"""
+    db = tmp_path / "memory.db"
+    conn = sqlite3.connect(db)
+    assert run_migrations(conn) == LATEST_VERSION
+    assert run_migrations(conn) == LATEST_VERSION
+    conn.close()
+    assert not (tmp_path / "memory.db.pre-0.7.0.bak").exists()
+
+
+def test_backup_is_not_overwritten(tmp_path):
+    """已有同名备份时保留最早那份，不被后续迁移覆盖。"""
+    db = tmp_path / "memory.db"
+    _build_old_db(db)
+    backup = tmp_path / "memory.db.pre-0.7.0.bak"
+    backup.write_bytes(b"sentinel")
+
+    conn = sqlite3.connect(db)
+    assert run_migrations(conn) == LATEST_VERSION
+    conn.close()
+
+    assert backup.read_bytes() == b"sentinel"

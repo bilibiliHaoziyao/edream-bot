@@ -39,15 +39,15 @@ class AgentDeliveryMixin:
         """
         if not content.strip():
             return False
-        event = MessageEvent(
-            platform=platform, user_id=user_id, content="",
-            chat_type=chat_type, group_id=group_id if chat_type == "group" else "",
-            sender_name=sender_name,
-        )
-        key = session_key or self._key_for(event)  # type: ignore[attr-defined]
         # 平台类型取自出站通道所属的适配器：platform 是实例 id，第二个官方实例叫 qq_official-2
         handler = self._reply_handlers.get(platform)  # type: ignore[attr-defined]
         platform_type = str(getattr(getattr(handler, "__self__", None), "platform_type", "") or "")
+        event = MessageEvent(
+            platform=platform, user_id=user_id, content="",
+            chat_type=chat_type, group_id=group_id if chat_type == "group" else "",
+            sender_name=sender_name, platform_type=platform_type,
+        )
+        key = session_key or self._key_for(event)  # type: ignore[attr-defined]
         if (
             chat_type == "group"
             and platform_type == "qq_official"
@@ -56,9 +56,10 @@ class AgentDeliveryMixin:
             logger.warning("官方 Bot 群主动推送未开放: reason=not_allowed")
             return False
         proactive = self.proactive  # type: ignore[attr-defined]
+        owner_id = self._owner_of(event)  # type: ignore[attr-defined]
         if proactive is not None:
             proactive.register_session(
-                ProactiveSession(key, platform, chat_type, event.group_id, user_id)
+                ProactiveSession(key, platform, chat_type, event.group_id, user_id, owner_id)
             )
             if not proactive.mark_attempt(key, time.time(), bypass_gap=bypass_gap):
                 return False
@@ -83,7 +84,7 @@ class AgentDeliveryMixin:
         if profiles is None:
             return
         try:
-            profiles.increment_interaction(event.user_id)
+            profiles.increment_interaction(self._owner_of(event))  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 — 只记原因，不记用户身份
             logger.warning("用户画像互动计数更新失败: reason=profile_write_error")
 
@@ -93,8 +94,11 @@ class AgentDeliveryMixin:
         if memory is None or not event.content.strip():
             return
         try:
+            owner = self._owner_of(event)  # type: ignore[attr-defined]
             meta = build_memory_metadata(event, "user_message")
-            await memory.add(event.content, user_id=event.user_id, metadata=meta)
+            if owner != event.user_id:
+                meta["user_id"] = owner
+            await memory.add(event.content, user_id=owner, metadata=meta)
         except Exception:  # noqa: BLE001 — 只记原因，不记记忆正文或身份
             logger.warning("长期记忆写入失败: reason=memory_write_error")
 
@@ -109,8 +113,11 @@ class AgentDeliveryMixin:
         if memory is None or not reply.strip():
             return
         try:
+            owner = self._owner_of(event)  # type: ignore[attr-defined]
             meta = build_memory_metadata(event, memory_type)
-            await memory.add(reply, user_id=event.user_id, metadata=meta)
+            if owner != event.user_id:
+                meta["user_id"] = owner
+            await memory.add(reply, user_id=owner, metadata=meta)
         except Exception:  # noqa: BLE001 — 只记原因，不记记忆正文或身份
             logger.warning("长期记忆写入失败: reason=memory_write_error")
 
@@ -126,15 +133,16 @@ class AgentDeliveryMixin:
         if scorer is None or engine is None:
             return
         event = events[-1]
+        owner = self._owner_of(event)  # type: ignore[attr-defined]
         if scored_users is not None:
             # 同一轮心跳里同一个用户只排一个打分任务：多会话并发会把限幅按任务数放大
-            if event.user_id in scored_users:
+            if owner in scored_users:
                 return
-            scored_users.add(event.user_id)
+            scored_users.add(owner)
         profiles = self.profiles  # type: ignore[attr-defined]
-        interactions = profiles.get(event.user_id)["interactions"] if profiles else 0
+        interactions = profiles.get(owner)["interactions"] if profiles else 0
         turn = ScoreTurn(
-            user_id=event.user_id,
+            user_id=owner,
             user_text=event.content,
             reply_text=reply,
             emotion_label=rules_analyze(event.content).label,
@@ -147,7 +155,7 @@ class AgentDeliveryMixin:
                 delta = await scorer.score(turn)
                 # 规则兜底（冷却内、超时、解析失败）不刷新 last_scored_at：
                 # 否则活跃用户每轮都把冷却续上，LLM 打分永远轮不到
-                engine.apply(event.user_id, delta, time.time(), refresh=delta.source == "llm")
+                engine.apply(owner, delta, time.time(), refresh=delta.source == "llm")
             except Exception:  # noqa: BLE001 — 后台任务异常不能变成「never retrieved」
                 logger.warning("关系打分任务失败: reason=score_task_error")
 

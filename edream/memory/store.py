@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from edream.memory.embedder import Embedder, HashingEmbedder
-from edream.memory.migrations import run_migrations
+from edream.memory.migrations import resolve_principal_id, run_migrations
 
 if TYPE_CHECKING:  # 避免 core -> memory -> core 的运行时循环导入
     from edream.core.events import MessageEvent
@@ -192,13 +192,15 @@ class LongTermMemory:
             self._mark_dim_mismatch(stored, int(vector.shape[0]))
             raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
         cursor = self._conn.execute(
-            "INSERT INTO memories (user_id, text, metadata, vector, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO memories (user_id, text, metadata, vector, created_at, principal_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 text,
                 json.dumps(prepared, ensure_ascii=False),
                 vector.tobytes(),
                 time.time(),
+                resolve_principal_id(self._conn, user_id),
             ),
         )
         self._conn.commit()

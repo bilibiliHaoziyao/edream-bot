@@ -294,6 +294,7 @@
     "core.short_term_window": { "label": "短期对话窗口", "type": "int", "min": 1, "restart": true, "hint": "送入模型的最近消息条数" },
     "core.max_tool_output_chars": { "label": "工具输出长度上限", "type": "int", "hint": "工具输出回喂模型的最大字符数，≤ 0 表示不截断" },
     "core.sanitize_tool_output": { "label": "工具输出脱敏", "type": "bool", "hint": "开启后工具输出进模型前做编号 / 时间兜底处理" },
+    "core.session_key_namespace": { "label": "会话键平台命名空间", "type": "bool", "hint": "开启后会话键带上平台类型与实例（p: / g: 新格式），避免不同平台相同账号 ID 互相串线" },
 
     "reply.segmented": {
       "label": "启用分段回复",

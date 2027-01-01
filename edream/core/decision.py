@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Sequence
 
 from edream.async_utils import run_with_timeout
-from edream.core.conversation import LEGACY_KEY, SessionKey
+from edream.core.conversation import LEGACY_KEY, SessionKey, is_shared_group_key
 from edream.core.events import AttentionQueue, MessageEvent, one_line
 from edream.core.segments import split_reply
 from edream.emotion.engine import EmotionEngine, EmotionState, directive_for
@@ -178,6 +178,8 @@ class SessionDecisionInput:
     relation_directive: str
     # 身份 / 时间 / 场景人设等额外指引段（按顺序拼在 system 段里）
     extra_directives: tuple[str, ...] = ()
+    # 本轮归属键（开启会话键命名空间时为 principal_id；留空时退回 events[0].user_id）
+    owner_id: str = ""
 
 
 class DecisionEngine:
@@ -335,7 +337,8 @@ class DecisionEngine:
                 + "\n".join(f"- {chunk}" for chunk in legacy_memory_context)
             )
         elif inp.memory_hits:
-            lines = self.format_memory_context(inp.memory_hits, inp.events[0].user_id)
+            owner_id = inp.owner_id or inp.events[0].user_id
+            lines = self.format_memory_context(inp.memory_hits, owner_id)
             if lines:
                 sections.append(_MEMORY_HEADER + "\n" + "\n".join(lines))
         if inp.relation_directive:
@@ -434,11 +437,10 @@ class DecisionEngine:
 
     @staticmethod
     def _shared_multi_speaker(inp: SessionDecisionInput) -> bool:
-        """共享群会话（group:<群号>）里本批是否有多个人发言。"""
+        """共享群会话（group:<群号> 或 g:<平台>:<实例>:<群号>）里本批是否有多个人发言。"""
         key = inp.session_key
         return (
-            key.startswith("group:")
-            and len(key.split(":")) == 2
+            is_shared_group_key(key)
             and len({event.user_id for event in inp.events}) > 1
         )
 

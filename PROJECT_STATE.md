@@ -4,7 +4,22 @@
 
 ## 当前阶段
 
-**核心 0.6.2 已发布**：`main` = aeb7834（tag `v0.6.2`，PR #13 squash 合并），启动器仍为 1.1.0.0（tag `launcher-v1.1.0.0` 指向 2cbbbee）不变。0.6.2 只改核心，启动器不需要更新。日常开发在 `develop`（已合并 main 回 develop）。
+**核心 0.7.0 开发完成（待发布）**：`develop` 分支已升至 0.7.0，未 commit / 未 push / 未发版。上一版 `main` = aeb7834（tag `v0.6.2`），启动器仍为 1.1.0.0（tag `launcher-v1.1.0.0`）不变，0.7.0 只改核心，启动器不需要更新。
+
+## 本轮补充（核心 0.7.0 身份系统，2027-01-01）
+
+- **身份域数据表（迁移 v2）**：`edream/memory/migrations.py` 新增 `principals` / `identity_bindings` / `chat_spaces` / `space_memberships` 四表（部分唯一索引 `ux_binding_active`、`ux_space`、`ux_membership`）；`memories` / `user_profiles` 加可空列 `principal_id` 与 `ux_user_profiles_principal`（排除 `pr_legacy_system`）；`LATEST_VERSION = 2`
+- **legacy 回填**：旧 `user_id` → 确定性 uuid5 `pr_` / `ib_`，`display_name` 前缀 `[legacy]`（有昵称用昵称）、binding `platform='legacy' / status='legacy'`；`__shared__` 与 `legacy:global` 共用 system principal `pr_legacy_system`（不建 binding）；只填 NULL、幂等、不删旧列、不自动合并
+- **升级前备份**：`Migration.backup_tag = "0.7.0"` 挂在 v2 上；库里已有业务表时迁移前用 `conn.backup` 生成 `memory.db.pre-0.7.0.bak`（同目录、已有同名不覆盖、`:memory:` 与全新库跳过、备份失败只告警）
+- **身份存储**：新增 `edream/core/identity.py` —— `IdentityStore(db_path)` 与 frozen dataclass `Principal / Binding / Space / Membership`；`get_or_create_binding / find_active_binding / resolve_principal / bind / revoke / merge_principals / get_or_create_space / get_space / join_space / leave_space / list_principals / list_bindings / list_members`；跨平台不同账号不自动合并，撤销后重新入站新建 binding 与 principal
+- **会话键命名空间**：`conversation.py` 新增 `session_key_v2` / `session_key_of` / `platform_namespace` / `is_shared_group_key` / `session_group_id` / `session_window_of`，`parse_session_key` 与新 `resolve_session_window` 兼容 `p:{ns}:{uid}` / `g:{ns}:{gid}` / `g:{ns}:{gid}:{uid}` 与旧格式；配置 `core.session_key_namespace: bool = False`（默认关闭，关闭时行为与 0.6.x 一致）
+- **AgentCore 归属切换**：`_principal_of(event)`（带缓存，失败退回原始 user_id + 告警 `身份解析失败，本轮退回原始 user_id 归属: reason=identity_error`）；`_owner_of` 在开关关闭时恒返回 `event.user_id`；`self.identity` 仅在开关打开且未注入时构建；热更打开 `core.session_key_namespace` 时补建 `self.identity`；出站仍用原始 `platform / user_id`；`ProactiveSession.owner_id`、`ScoreTurn`、`RelationEngine`、`UserProfileStore`、`LongTermMemory` 全按 owner 归属；`decision.py` 共享群多说话人按命名空间键判断
+- **运行时写入 `principal_id`（本轮补齐）**：`LongTermMemory.add` 写 `memories.principal_id`；`UserProfileStore.update` 写 `user_profiles.principal_id`（`COALESCE` 保留既有回填值）；取值经 `migrations.resolve_principal_id(conn, owner)` —— 仅当归属键本身已在 `principals` 登记时填写，默认模式下为 NULL，不臆造 principal
+- **WebUI 身份接口（本轮补齐，ROADMAP §2.1-1）**：`GET /api/identities`（principal 列表 + 名下 binding）、`POST /api/identities/bind`、`POST /api/identities/revoke`；沿用 `Depends(auth)` 与 `webui.token` 写保护（未配 token 返回 403「调试写入需要配置 webui.token」）；未开启开关时返回 400「身份系统未启用（需开启 core.session_key_namespace）」
+- **旧库兼容**：`astrbot/shim.py` 的 `_parse_session` 兼容新旧会话键；`parse_session_key` 未知前缀降级为私聊
+- **测试**：新增 `tests/test_identity.py`（10 项）、`tests/test_webui_identity.py`（3 项）；`tests/test_migrations.py` 增补 3 项升级前备份用例；`tests/test_conversation_store.py` 增补 2 项新会话键用例；全量 **1137 passed**
+- **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` 0.7.0，`launcher/__init__.py` 的 `PINNED_CORE_VERSION` 0.7.0（启动器版本仍 1.1.0.0）；`CHANGELOG.md` 写入 `v0.7.0` 条目；`README.md` 当前版本改为 0.7.0
+- **待办**：等用户确认后 commit / push / 发 `v0.7.0` Release；之后按 ROADMAP §2.2 进入 0.7.1（事件标准化与证据链）
 
 ## 本轮补充（核心 0.6.2 数据库迁移骨架，2026-12-31）
 
