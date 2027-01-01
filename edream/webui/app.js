@@ -972,6 +972,10 @@ function groupMapHTML(schema, path, groups) {
       <div class="subgroup-title">群 ${esc(gid)}</div>
       ${fieldRowHTML(schema, `${base}.isolated`, cfg.isolated == null ? null : cfg.isolated, 'nullbool')}
       ${fieldRowHTML(schema, `${base}.context_window`, cfg.context_window, 'int')}
+      ${fieldRowHTML(schema, `${base}.observe_enabled`, !!cfg.observe_enabled, 'bool')}
+      ${fieldRowHTML(schema, `${base}.observe_retention_hours`, cfg.observe_retention_hours, 'int')}
+      ${fieldRowHTML(schema, `${base}.observe_max_buffer`, cfg.observe_max_buffer, 'int')}
+      ${fieldRowHTML(schema, `${base}.observe_policy`, cfg.observe_policy || {}, 'json')}
     </div>`;
   }).join('');
 }

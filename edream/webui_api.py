@@ -1581,6 +1581,24 @@ def create_webui_app(
             "revoked_at": binding.revoked_at,
         }
 
+    @app.get("/api/observations/status", dependencies=[Depends(auth)])
+    async def observations_status() -> dict[str, Any]:
+        """群被动观察只读状态：没开观察或未构建时返回全零快照，不改任何配置。"""
+        observer = getattr(agent, "_observer", None)
+        if observer is None:
+            return {
+                "enabled": False,
+                "enabled_groups": [],
+                "group_off": [],
+                "observations": 0,
+                "candidates_pending": 0,
+                "candidates_accepted": 0,
+                "candidates_rejected": 0,
+            }
+        snapshot = observer.status()
+        snapshot["enabled"] = True
+        return snapshot
+
     @app.get("/api/identities", dependencies=[Depends(auth)])
     async def identities_list(limit: int = 100, offset: int = 0) -> dict[str, Any]:
         """身份总览：principal 列表 + 每个 principal 名下的 binding（跨平台同账号不合并）。"""

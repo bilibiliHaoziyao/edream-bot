@@ -339,6 +339,39 @@ CREATE INDEX IF NOT EXISTS idx_mv_memory ON memory_versions(memory_id, changed_a
 """
 
 
+# 版本 5（观察域）：group_observations / memory_candidates（0.7.3）
+# 观察表短期可过期，不是长期记忆；候选表默认 pending，需 Policy 审核后才写 memory_records
+_OBSERVER_DDL_SQL = """
+CREATE TABLE IF NOT EXISTS group_observations (
+    obs_id       TEXT PRIMARY KEY,
+    space_id     TEXT NOT NULL DEFAULT '',
+    event_id     TEXT NOT NULL DEFAULT '',
+    principal_id TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT '',
+    summary      TEXT NOT NULL DEFAULT '',
+    observed_at  REAL NOT NULL,
+    expires_at   REAL NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'buffered'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_go_hash ON group_observations(content_hash);
+CREATE INDEX IF NOT EXISTS idx_go_expires ON group_observations(expires_at);
+CREATE INDEX IF NOT EXISTS idx_go_space_time ON group_observations(space_id, observed_at);
+CREATE TABLE IF NOT EXISTS memory_candidates (
+    cand_id             TEXT PRIMARY KEY,
+    obs_id              TEXT NOT NULL DEFAULT '',
+    target_principal_id TEXT NOT NULL DEFAULT '',
+    content             TEXT NOT NULL DEFAULT '',
+    candidate_type      TEXT NOT NULL DEFAULT 'fact',
+    epistemic_status    TEXT NOT NULL DEFAULT 'INFERRED',
+    score               REAL NOT NULL DEFAULT 0.0,
+    status              TEXT NOT NULL DEFAULT 'pending',
+    created_at          REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mc_status ON memory_candidates(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_mc_obs ON memory_candidates(obs_id);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="baseline", steps=(_BASELINE_SQL,)),
     Migration(
@@ -361,6 +394,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="memory_records",
         steps=(_MEMORY_RECORDS_DDL_SQL,),
         backup_tag="0.7.2",
+    ),
+    Migration(
+        version=5,
+        name="passive_observer",
+        steps=(_OBSERVER_DDL_SQL,),
+        backup_tag="0.7.3",
     ),
 )
 

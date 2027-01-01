@@ -10,6 +10,7 @@ import math
 import types
 import typing
 from dataclasses import dataclass, field
+from typing import Any
 
 
 def _describe(value: object) -> str:
@@ -114,12 +115,56 @@ class GroupConversationConfig:
 
     isolated: bool | None = None
     context_window: int = 20
+    # 0.7.3 被动观察：默认全关；关闭时行为与旧版完全一致
+    observe_enabled: bool = False
+    observe_retention_hours: int = 24
+    observe_max_buffer: int = 200
+    observe_policy: dict[str, Any] = field(default_factory=dict)
 
     def validate(self, group_id: str) -> None:
         label = f"conversation.groups.{group_id}"
         if self.isolated is not None:
             _require_bool(self.isolated, f"{label}.isolated")
         _require_int(self.context_window, f"{label}.context_window", 1, 500)
+        _require_bool(self.observe_enabled, f"{label}.observe_enabled")
+        _require_int(self.observe_retention_hours, f"{label}.observe_retention_hours", 1, 720)
+        _require_int(self.observe_max_buffer, f"{label}.observe_max_buffer", 1, 5000)
+        _validate_observe_policy(self.observe_policy, f"{label}.observe_policy")
+
+
+_OBSERVE_POLICY_KEYS = frozenset(
+    {"mode", "allow_principals", "deny_principals", "space_policies", "sensitive_words"}
+)
+_OBSERVE_MODES = frozenset({"all", "allowlist", "denylist", "off"})
+
+
+def _validate_str_list(value: object, label: str) -> None:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{label} 必须是字符串数组，实际 {_describe(value)}")
+
+
+def _validate_observe_policy(policy: object, label: str) -> None:
+    """校验群观察策略：未知键或非法取值直接报错，避免配置写错却静默失效。"""
+    if not isinstance(policy, dict):
+        # 配置校验统一抛 ValueError：上层加载器只按 ValueError 兜底
+        raise ValueError(f"{label} 必须是表（dict），实际 {_describe(policy)}")  # noqa: TRY004
+    for key, value in policy.items():
+        if key not in _OBSERVE_POLICY_KEYS:
+            raise ValueError(f"{label} 含未知键: {key!r}")
+        if key == "mode":
+            if not isinstance(value, str) or value not in _OBSERVE_MODES:
+                raise ValueError(f"{label}.mode 只能是 {sorted(_OBSERVE_MODES)}")
+        elif key in ("allow_principals", "deny_principals", "sensitive_words"):
+            _validate_str_list(value, f"{label}.{key}")
+        elif key == "space_policies":
+            if not isinstance(value, dict):
+                raise ValueError(f"{label}.space_policies 必须是表（dict）")
+            for policy_id, rule in value.items():
+                if not isinstance(policy_id, str):
+                    raise ValueError(  # noqa: TRY004 — 校验层统一抛 ValueError
+                        f"{label}.space_policies 的键必须是字符串"
+                    )
+                _validate_observe_policy(rule, f"{label}.space_policies.{policy_id}")
 
 
 @dataclass

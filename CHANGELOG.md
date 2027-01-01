@@ -2,8 +2,26 @@
 
 本文件按版本记录对用户可见的新功能、行为变化、修复与已知限制。
 
-- 核心与启动器分别编号、分别发布：核心为 `0.x`（当前 0.7.2），启动器为 `1.1.x`（当前 1.1.0.0），两者可以独立更新。
+- 核心与启动器分别编号、分别发布：核心为 `0.x`（当前 0.7.3），启动器为 `1.1.x`（当前 1.1.0.0），两者可以独立更新。
 - 所有版本的安装包与打包文件：[GitHub Releases](https://github.com/bilibiliHaoziyao/edream-bot/releases)
+
+## [v0.7.3] - 2027-01-01
+
+核心版本，启动器 1.1.0.0 不需要更新。把「在群里听见」和「开口说话」拆成两条独立通道：可以只旁听群聊、不插话、不调用模型，把每日观察短期保存，再从中挑出可能的记忆候选，经访问策略审核通过后才写入长期记忆。
+
+### 新增
+
+- **群被动观察器** `edream/core/observer.py`：`PassiveObserver`、`GroupObservationPolicy`、`MemoryCandidate`、`Observation`。开启后未 @ 机器人的群消息只写观察表（短期、可过期，默认保留 24 小时），不进入模型、不触发回复；默认关闭，关闭时 `_absorb_asleep` 行为与旧版完全一致。
+- **观察表与候选表（v5 迁移）**：新增 `group_observations`（观察 id、空间、事件 id、发言主体、内容哈希、摘要、观察时间、过期时间、状态；含过期时间、空间时间、内容哈希索引）与 `memory_candidates`（候选 id、来源观察、目标主体、内容、候选类型、认知状态、评分、状态 pending/accepted/rejected、创建时间）；升级前自动留 `memory.db.pre-0.7.3.bak` 快照。
+- **记忆候选审核**：从观察里按规则抽取候选（含明确主体 + 事实句，或显式「记住」；同群默认 5 分钟最多 1 条）；候选默认 `pending`，经群观察策略与 0.7.2 访问策略双重审核通过后才写入 `memory_records`，拒绝或来源过期则标 `rejected`，敏感内容（证件、号码、邮箱等默认词表与模式）在观察和审核两端都会被挡下。
+- **逐群配置项**：`conversation.groups.<群号>` 新增 `observe_enabled`（默认 `false`）、`observe_retention_hours`（默认 24）、`observe_max_buffer`（默认 200）、`observe_policy`（`mode` / `allow_principals` / `deny_principals` / `sensitive_words` / `space_policies`），支持热更；WebUI 逐群配置页可编辑这几项。
+- **状态只读接口** `GET /api/observations/status`：返回已开启观察的群、已关闭的群、有效观察条数与候选待审 / 通过 / 拒绝计数。
+- **群指令 `/observe off | on`**：0.7.3 先以观察白名单（`allow_principals`）近似管理员，其他人执行会被拒绝。
+
+### 测试
+
+- 新增 `tests/test_passive_observer.py`（14 项：默认关不观察、开启后未 @ 消息不调用模型、候选写入但不直接成为长期记忆、默认策略拒绝敏感内容、过期清理、群隔离、私聊不观察、审核通过才写 `memory_records`、白名单开关、space policy 覆盖等）。
+- 更新 `tests/test_migrations.py`（v5 两表与版本 5）、`tests/test_config_hot_reload.py`（逐群配置默认值含观察字段）；全量 1171 passed。
 
 ## [v0.7.2] - 2027-01-01
 

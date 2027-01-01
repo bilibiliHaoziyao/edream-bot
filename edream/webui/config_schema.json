@@ -476,7 +476,11 @@
   },
   "key_labels": {
     "isolated": "本群独立会话",
-    "context_window": "本群上下文窗口"
+    "context_window": "本群上下文窗口",
+    "observe_enabled": "开启被动观察（只听不回）",
+    "observe_retention_hours": "观察保留时长（小时）",
+    "observe_max_buffer": "观察缓冲上限（条）",
+    "observe_policy": "观察策略（JSON）"
   },
   "server_fields": {
     "name": { "label": "名称", "hint": "只能包含字母、数字、下划线、连字符，且不能重复" },

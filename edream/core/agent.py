@@ -27,6 +27,7 @@ from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
 from edream.core.event_store import EventStore
 from edream.core.events import AttentionQueue, MessageEvent, one_line
 from edream.core.identity import IdentityStore
+from edream.core.observer import PassiveObserver
 from edream.core.prompt_context import (
     build_identity_lines,
     build_scene_directive,
@@ -115,6 +116,29 @@ def _build_event_store(config: AppConfig) -> EventStore | None:
     return store
 
 
+def _observe_configured(config: AppConfig) -> bool:
+    """是否有任意群开启了被动观察（默认全关）。"""
+    groups = config.conversation.groups
+    return any(bool(getattr(cfg, "observe_enabled", False)) for cfg in groups.values())
+
+
+def _build_observer(
+    config: AppConfig, identity: IdentityStore | None = None
+) -> PassiveObserver | None:
+    """按配置构建群被动观察器；没开观察或初始化失败返回 None（不阻塞主流程）。"""
+    if not config.memory.enabled or not _observe_configured(config):
+        return None
+    try:
+        return PassiveObserver(
+            db_path=config.memory.db_path,
+            conversation=config.conversation,
+            identity=identity,
+        )
+    except Exception:  # 观察器初始化失败降级为不观察
+        logger.exception("群被动观察器初始化失败，本次运行将不记录群观察")
+        return None
+
+
 class AgentCore(AgentDeliveryMixin):
     def __init__(
         self,
@@ -166,6 +190,7 @@ class AgentCore(AgentDeliveryMixin):
         self._principal_cache: dict[tuple[str, str, str], str] = {}
         self.event_store = _build_event_store(config)
         self._event_ids: OrderedDict[str, str] = OrderedDict()
+        self._observer: PassiveObserver | None = _build_observer(config, self.identity)
 
         self.relation_engine: RelationEngine | None = None
         self.relation_scorer: RelationScorer | None = None
@@ -307,6 +332,15 @@ class AgentCore(AgentDeliveryMixin):
         if any(key.startswith("conversation.") for key in keys):
             # 已有会话的窗口在首次写入时固定，热更要按新窗口重建
             self.conversation_store.rebind(self._config.conversation)
+            if self._observer is None and _observe_configured(self._config):
+                # 开关热更打开时补建观察器（原先全关时未打开观察表）
+                self._observer = _build_observer(self._config, self.identity)
+            elif self._observer is not None:
+                self._observer.set_conversation(self._config.conversation)
+                self._observer.set_identity(self.identity)
+                if not _observe_configured(self._config):
+                    self._observer.close()
+                    self._observer = None
         adapter_keys = [key for key in keys if key.startswith("adapters.")]
         if adapter_keys and self._adapter_supervisor is not None:
             self._spawn(self._adapter_supervisor.apply(adapter_keys))
@@ -670,9 +704,57 @@ class AgentCore(AgentDeliveryMixin):
             self.conversation_store.append(
                 self._key_for(event), {"role": "user", "content": event.describe()}
             )
+            self._observe_asleep(event)
             self._release_target(event)
             self._mark_event(event, "skipped")
         return woken
+
+    def _observe_asleep(self, event: MessageEvent) -> None:
+        """群聊被动观察：只记录短期观察 / 待审核候选，不触发决策也不调模型。
+
+        默认关闭；观察器未启用或异常时静默跳过，不改动唤醒与回复判定。
+        """
+        observer = self._observer
+        if observer is None:
+            return
+        try:
+            observation = observer.observe(
+                event,
+                principal_id=self._owner_of(event),
+                event_id=self._persisted_event_id(event) or "",
+            )
+            if observation is not None:
+                observer.propose(event, observation)
+        except Exception:  # noqa: BLE001 — 观察失败只记原因，不阻断主流程
+            logger.warning("群观察记录失败: reason=observe_error")
+
+    def set_group_observe(self, group_id: str, principal_id: str, enabled: bool) -> bool:
+        """群成员 /observe on|off：0.7.3 先按观察白名单近似管理员，无权限返回 False。"""
+        observer = self._observer
+        if observer is None or not group_id:
+            return False
+        if enabled:
+            return observer.set_group_on(group_id, principal_id)
+        return observer.set_group_off(group_id, principal_id)
+
+    async def drain_observations(self) -> dict[str, int]:
+        """审核待处理记忆候选：通过 0.7.2 访问策略的才写长期记忆。"""
+        observer = self._observer
+        if observer is None or self.memory is None:
+            return {"accepted": 0, "rejected": 0}
+        try:
+            result = await observer.drain_candidates(self.memory)
+            observer.prune_expired()
+        except Exception:  # noqa: BLE001 — 候选审核失败下轮再试
+            logger.warning("记忆候选审核失败: reason=candidate_review_error")
+            return {"accepted": 0, "rejected": 0}
+        if result["accepted"] or result["rejected"]:
+            logger.info(
+                "记忆候选审核完成: accepted=%d rejected=%d",
+                result["accepted"],
+                result["rejected"],
+            )
+        return result
 
     def _remember_identity(self, event: MessageEvent) -> None:
         """把平台给的昵称 / 头像记进用户画像（只在有变化时写盘）。"""
@@ -1205,6 +1287,12 @@ class AgentCore(AgentDeliveryMixin):
             except Exception:  # noqa: BLE001 — 关闭事件库失败不影响停机
                 logger.warning("关闭事件库失败")
             self.event_store = None
+        if self._observer is not None:
+            try:
+                self._observer.close()
+            except Exception:  # noqa: BLE001 — 关闭观察器失败不影响停机
+                logger.warning("关闭群观察器失败")
+            self._observer = None
         logger.info("忆梦大脑已停止")
 
     async def _heartbeat_loop(self) -> None:
@@ -1214,4 +1302,9 @@ class AgentCore(AgentDeliveryMixin):
                 await self.run_once()
             except Exception:  # noqa: BLE001 — 心跳永不中断
                 logger.exception("心跳轮次异常，将在下一轮恢复")
+            # 观察候选审核：独立于回复路径，没开观察时是空操作
+            try:
+                await self.drain_observations()
+            except Exception:  # noqa: BLE001 — 审核异常不影响心跳
+                logger.warning("观察候选审核异常: reason=observe_review_error")
             await asyncio.sleep(interval)

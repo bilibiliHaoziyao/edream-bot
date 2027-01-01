@@ -132,7 +132,13 @@ def test_old_db_upgrades_to_latest(tmp_path):
     rows = conn.execute(
         "SELECT version, name FROM schema_migrations ORDER BY version"
     ).fetchall()
-    assert rows == [(1, "baseline"), (2, "identity"), (3, "events"), (4, "memory_records")]
+    assert rows == [
+        (1, "baseline"),
+        (2, "identity"),
+        (3, "events"),
+        (4, "memory_records"),
+        (5, "passive_observer"),
+    ]
     assert _counts(conn) == before
     assert _table_names(conn) == {
         "memories",
@@ -151,6 +157,8 @@ def test_old_db_upgrades_to_latest(tmp_path):
         "memory_records",
         "memory_subjects",
         "memory_versions",
+        "group_observations",
+        "memory_candidates",
         "schema_migrations",
     }
     conn.close()
@@ -180,6 +188,8 @@ def test_fresh_db_created_at_latest(tmp_path):
         "memory_records",
         "memory_subjects",
         "memory_versions",
+        "group_observations",
+        "memory_candidates",
         "schema_migrations",
     }
     conn.close()
@@ -226,7 +236,7 @@ def test_migration_failure_rolls_back(tmp_path):
     versions = [
         row[0] for row in conn.execute("SELECT version FROM schema_migrations")
     ]
-    assert versions == [1, 2, 3, 4]
+    assert versions == [1, 2, 3, 4, 5]
     conn.close()
 
 
