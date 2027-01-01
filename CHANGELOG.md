@@ -2,8 +2,34 @@
 
 本文件按版本记录对用户可见的新功能、行为变化、修复与已知限制。
 
-- 核心与启动器分别编号、分别发布：核心为 `0.x`（当前 0.7.1），启动器为 `1.1.x`（当前 1.1.0.0），两者可以独立更新。
+- 核心与启动器分别编号、分别发布：核心为 `0.x`（当前 0.7.2），启动器为 `1.1.x`（当前 1.1.0.0），两者可以独立更新。
 - 所有版本的安装包与打包文件：[GitHub Releases](https://github.com/bilibiliHaoziyao/edream-bot/releases)
+
+## [v0.7.2] - 2027-01-01
+
+核心版本，启动器 1.1.0.0 不需要更新。长期记忆核心重构：把「记住什么、属于谁、从哪知道、谁能访问」拆开落到新表，检索前先按访问上下文过滤，私聊记忆不再可能被带进群聊或串给他人。
+
+### 新增
+
+- **新记忆表（v4 迁移）**：记忆库新增 `memory_records`（记忆记录：类型、正文、来源身份、主体集合、来源事件、作用域 `scope_type/scope_id`、认知状态、置信度、敏感度、重要性、发生/习得时间、有效期、状态、向量与维度、嵌入模型、metadata）、`memory_subjects`（主体关联）与 `memory_versions`（变更历史表，本版本只建表不写）；建作用域 / 有效期 / 创建时间 / 来源身份索引，便于按作用域批量召回。
+- **升级前自动备份**：从旧库升级到 0.7.2 之前自动在数据库同目录留一份 `memory.db.pre-0.7.2.bak` 快照（新建库不生成，已有同名备份不覆盖）。
+- **访问策略模块** `edream/core/access.py`：`AccessContext`（请求者、空间、受众、用途）与 `PolicyService`（确定性判定，不调 LLM），按状态 / 有效期 / 作用域（principal / space / shared / global）/ 敏感度 / 第三方主体逐条给出允许或拒绝原因；`filter_context` 在注入前做最后断言并记录拦截原因。
+- **作用域内检索** `LongTermMemory.search_scoped`：候选层先 SQL 过滤再打分——只取 `active` 且未过期 / 未失效的记录、按作用域（私聊只取本人个人记忆，群聊只取本群空间记忆，另含 global）、敏感记忆只在本人私聊回复场景返回、第三方主体记忆默认拒绝（群空间记忆豁免）；超过行数上限时按时间窗预筛并记 `global recall truncated` 日志。
+- **配置项 `memory.prefilter`**：默认 `true` 走新检索路径；改为 `false` 可回退旧路径做兼容排查（需重启无效，可热更），但**私聊跨用户召回与跨群泄露不会恢复**。管理面板「设置 → 长期记忆」可配置。
+
+### 变更
+
+- **写入切到新表**：所有长期记忆写入（对话消息、回复、主动消息、WebUI 手动新增、反思）只写 `memory_records` + `memory_subjects` + `memory_evidence`，不再双写旧 `memories` 表；记忆 id 改为 `mr_...` 字符串，证据链自动跟随。
+- **旧记忆直接停用**：旧 `memories` 表数据视为干扰，不导入新表、不再读取；旧表原样保留在库里（不读、不写、不 DROP、不删），只作回滚冗余，WebUI 记忆管理、dashboard 计数与会话长期记忆全部切到新表。
+- **群记忆作用域**：群聊产生的记忆写作 `scope_type='space'`、`scope_id` 为原始群号、敏感度为 `normal`，同时写入 `memory_subjects`（主体为发言人）；私聊记忆为 `scope_type='principal'`、`scope_id` 为归属键、敏感度 `private`。
+- 归属键统一使用运行时归属键（默认原始 `user_id`，开启 `core.session_key_namespace` 时为 `principal_id`），与画像 / 关系 / 事件口径一致。
+- 旧检索方法 `search` / `search_global` 标记 DEPRECATED（保留兼容，内部同样读新表），新代码统一走 `search_scoped`；WebUI 记忆接口路径参数改为字符串 id。
+- 主动消息侧的召回同样切到 `search_scoped`（`purpose="proactive"`），敏感记忆不会出现在主动消息里。
+
+### 测试
+
+- 新增 `tests/test_access_policy.py`（10 项：作用域判定、空间记忆豁免第三方主体、敏感度只在本人私聊回复放行、状态 / 有效期、断言拦截计数）；新增 `tests/test_memory_scoped.py`（13 项：只写新表、群 / 私聊作用域推导、私聊与群聊隔离、敏感度与第三方主体、过期与失效过滤、global 作用域、维度不一致停检索、v4 备份、`prefilter` 热更与回退不泄露）。
+- 更新 `tests/test_migrations.py`（v4 表集合与版本、旧记忆不导入新表）、`tests/test_identity.py`（归属写入 `memory_records` 与 `memory_subjects`）、`tests/test_phase5_memory.py`（记忆 id 改为字符串按时间序断言）；全量 1173 passed。
 
 ## [v0.7.1] - 2027-01-01
 

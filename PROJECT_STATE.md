@@ -4,6 +4,23 @@
 
 ## 当前阶段
 
+**核心 0.7.2 开发完成（待提交 / 待发布）**：在 `develop` 分支实现 ROADMAP §2.3「MemoryRecord 与 AccessContext 前置权限过滤」。工作区已改完并全量回归 **1173 passed**，尚未提交、未打 tag、未发布。启动器仍为 1.1.0.0 不变（`PINNED_CORE_VERSION` 已随核心升到 0.7.2）。
+
+## 本轮补充（核心 0.7.2 长期记忆核心重构，2027-01-01）
+
+- **迁移 v4**：`edream/memory/migrations.py` 新增 `memory_records`（memory_id `mr_{uuid4.hex}` 主键、memory_type、content、source_principal_id、subject_ids、source_event_ids、scope_type/scope_id、epistemic_status、confidence、sensitivity、importance、occurred_at、learned_at、valid_until、expires_at、status、created_at、updated_at、vector、dim、embedding_model、metadata）、`memory_subjects`（PK(memory_id, principal_id)）、`memory_versions`（只建表不写）；索引 `idx_mr_scope(scope_type, scope_id, status)`、`idx_mr_valid`、`idx_mr_expires`、`idx_mr_created`、`idx_mr_source`、`idx_ms_principal`、`idx_mv_memory`；`Migration(version=4, name="memory_records", backup_tag="0.7.2")`
+- **访问策略**：新增 `edream/core/access.py` —— `AccessContext(requester_principal_id, space_id, space_type, audience_principal_ids, purpose, now)`、`PolicyService.check_memory(record, ctx)`（状态 → 有效期 → 作用域 principal/space/global → 敏感度仅本人私聊 reply → 第三方主体，space 豁免）、`filter_context(hits, ctx) -> (allowed, denied_count)`（记录 `记忆预过滤后断言拦截`）、`record_of(hit)`
+- **记忆存储切新表**：`edream/memory/store.py` 全部读写改走 `memory_records` / `memory_subjects` / `memory_evidence`；`add` 返回 `mr_...` 字符串，群聊推导 `scope_type='space' scope_id=group_id sensitivity='normal'`、私聊推导 `principal/user_id/private`，同时写 `memory_subjects` 与 `memory_evidence`；新增 `search_scoped(ctx, query, *, limit, window_days, top_k_scan)`（候选层 SQL 预过滤后打分）；`search` / `search_global` 标 DEPRECATED 保留兼容；`get/update/delete/list/count/recent/recent_count/search_admin` 全切新表并容忍整型 id 入参；`MemoryHit` 增补作用域 / 敏感度 / 有效期等字段且 `id` 即 `memory_id`
+- **旧表冻结**：旧 `memories` 表不读、不写、不 DROP、不删，不导入新表（视为干扰）；`edream/core/event_store.py::evidence_for` 去掉 int 转换以兼容字符串 memory_id
+- **调用链接入**：`edream/core/agent.py` 新增 `_access_context_for(events, key, purpose)`，`_recall_legacy` / `_recall_grouped` 改走 `search_scoped` + `filter_context`（`_key_for` 取会话键）；`edream/core/proactive.py::_compose` 同样切到 `search_scoped`（`purpose="proactive"`）
+- **配置**：`edream/config/loader.py` 的 `MemoryConfig` 新增 `prefilter: bool = True`（可热更，不进 `_RESTART_REQUIRED_FIELDS`）；`edream/webui/config_schema.json` 登记 `memory.prefilter`
+- **WebUI**：`edream/webui_api.py` 的 `PUT/DELETE /api/memories/{memory_id}` 改为 `str` 路径参数，列表 / 新增 / 搜索 / dashboard 计数 / 会话长期记忆全部切到新表（`_memory_item` 保持不变）
+- **测试**：新增 `tests/test_access_policy.py`（10 项）、`tests/test_memory_scoped.py`（13 项）；更新 `tests/test_migrations.py`（v4 表集合与版本、旧记忆不导入）、`tests/test_identity.py`（归属写入 `memory_records`/`memory_subjects`）、`tests/test_phase5_memory.py`（id 改字符串按时间序断言）；全量 **1173 passed**；改动文件 ruff 告警数与 HEAD 持平（新增文件无新增告警）
+- **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` / `launcher/__init__.py::PINNED_CORE_VERSION` 均升 0.7.2；`CHANGELOG.md` 写入 `v0.7.2`；`README.md` 当前版本改为 0.7.2
+- **用户已确认的设计取舍**：旧记忆不导入新表；只写新表不双写；旧表保留但不读不写；归属键用运行时 `_owner_of`；群记忆 `scope_id` 用原始 `group_id`；`memory_versions` 只建表不写；`reflect.py` 本版不动；规则 5 对 `scope_type='space'` 豁免；`prefilter` 可回退但私聊跨用户召回不可恢复
+
+## 当前阶段（上一版本）
+
 **核心 0.7.1 已发布**：`main` = 5d3d1ab（PR #15 squash 合并），tag `v0.7.1` 已推。Release 资产已上传 `edream-0.7.1-py3-none-any.whl` / `edream-0.7.1.tar.gz` / `edream-core-win64.zip` + `.sha256`。启动器仍为 1.1.0.0 不变，0.7.1 只改核心，启动器不需要更新。日常开发在 `develop`（已合并 main 回 develop，`4065fb9`）。下一阶段按 ROADMAP §2.3 进入 0.7.2（MemoryRecord 与 AccessContext 前置权限过滤，P0）。
 
 ## 本轮补充（核心 0.7.1 事件标准化与证据链，2027-01-01）

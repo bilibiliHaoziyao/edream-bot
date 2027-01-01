@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from edream.async_utils import run_with_timeout
 from edream.config import ProactiveConfig
+from edream.core.access import AccessContext, default_policy
 from edream.core.conversation import SessionKey, parse_session_key
 from edream.core.decision import DecisionEngine
 from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef
@@ -283,20 +284,42 @@ class ProactiveEngine:
         hits: list[MemoryHit] = []
         limit = min(self._agent._config.memory.top_k, 10)
         in_group = session.chat_type == "group"
+        owner = session.owner
+        memory_cfg = self._agent._config.memory
+        ctx = AccessContext(
+            requester_principal_id=owner,
+            space_id=session.chat_id if in_group else "",
+            space_type="group" if in_group else "private",
+            purpose="proactive",
+        )
         if self._memory is not None:
             try:
-                hits = await self._memory.search_global(
-                    query,
-                    top_k=limit * 5 if in_group else limit,
-                    max_rows=self._agent._config.memory.max_recall_rows,
-                    window_days=self._agent._config.memory.recall_window_days,
-                )
+                if memory_cfg.prefilter:
+                    hits = await self._memory.search_scoped(
+                        ctx,
+                        query,
+                        limit=limit,
+                        window_days=memory_cfg.recall_window_days,
+                        top_k_scan=memory_cfg.max_recall_rows,
+                    )
+                    hits, _denied = default_policy.filter_context(hits, ctx)
+                else:
+                    hits = await self._memory.search_global(
+                        query,
+                        top_k=limit * 5 if in_group else limit,
+                        max_rows=memory_cfg.max_recall_rows,
+                        window_days=memory_cfg.recall_window_days,
+                    )
+                    if in_group:
+                        # 群里的主动消息同样所有人可见：私聊记忆一律不进
+                        hits = same_group_hits(hits, session.chat_id)
+                    else:
+                        # 关闭预过滤也只放开打分前的过滤：私聊跨用户召回仍禁止
+                        hits = [hit for hit in hits if hit.user_id == owner]
             except Exception:  # noqa: BLE001 — 召回失败不阻塞主动生成
                 logger.warning("主动召回失败: reason=recall_error")
-        if in_group:
-            # 群里的主动消息同样所有人可见：私聊记忆一律不进
-            hits = same_group_hits(hits, session.chat_id)[:limit]
-        owner = session.owner
+                hits = []
+        hits = hits[:limit]
         state = self._relation.get(owner)
         lines = DecisionEngine.format_memory_context(hits, owner)
         system = (

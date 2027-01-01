@@ -1467,7 +1467,7 @@ def create_webui_app(
         return {"deleted": removed, "version": memory.version()}
 
     @app.put("/api/memories/{memory_id}", dependencies=[Depends(auth)])
-    async def memories_update(memory_id: int, body: MemoryUpdateIn) -> dict[str, Any]:
+    async def memories_update(memory_id: str, body: MemoryUpdateIn) -> dict[str, Any]:
         """编辑记忆正文并重新嵌入。"""
         memory = _require_memory()
         text = body.text.strip()
@@ -1484,7 +1484,7 @@ def create_webui_app(
         return {"item": _memory_item(hit), "version": memory.version()}
 
     @app.delete("/api/memories/{memory_id}", dependencies=[Depends(auth)])
-    async def memories_delete(memory_id: int) -> dict[str, Any]:
+    async def memories_delete(memory_id: str) -> dict[str, Any]:
         memory = _require_memory()
         removed = memory.delete(memory_id)
         if not removed:

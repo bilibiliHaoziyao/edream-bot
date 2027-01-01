@@ -87,8 +87,9 @@ async def test_memory_list_search_admin_and_pagination(tmp_path):
     for index in range(5):
         await store.add(f"第{index}条关于星空的内容", user_id=f"u{index}")
     items = store.list(limit=2, offset=0)
-    assert len(items) == 2 and items[0].id > items[1].id
-    assert all(item.id for item in items)
+    # memory_id 是随机 mr_ 串，排序按创建时间倒序（越新越前）
+    assert len(items) == 2 and items[0].created_at >= items[1].created_at
+    assert all(str(item.id).startswith("mr_") for item in items)
     assert len(store.list(limit=10, user_id="u2")) == 1
     hits = await store.search_admin("星空", top_k=10)
     assert len(hits) == 5 and all(hit.id for hit in hits)
