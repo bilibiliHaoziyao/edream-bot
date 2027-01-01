@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**核心 0.7.0 开发完成（待发布）**：`develop` 分支已升至 0.7.0，未 commit / 未 push / 未发版。上一版 `main` = aeb7834（tag `v0.6.2`），启动器仍为 1.1.0.0（tag `launcher-v1.1.0.0`）不变，0.7.0 只改核心，启动器不需要更新。
+**核心 0.7.0 已发布**：`main` = 267e140（tag `v0.7.0`，PR #14 squash 合并），Release 资产已上传 `edream-0.7.0-py3-none-any.whl` / `edream-0.7.0.tar.gz` / `edream-core-win64.zip`（含 sha256）。启动器仍为 1.1.0.0（tag `launcher-v1.1.0.0` 指向 2cbbbee）不变，0.7.0 只改核心，启动器不需要更新。日常开发在 `develop`（已合并 main 回 develop）。下一阶段按 ROADMAP §2.2 进入 0.7.1（事件标准化与证据链）。
 
 ## 本轮补充（核心 0.7.0 身份系统，2027-01-01）
 
@@ -19,7 +19,7 @@
 - **旧库兼容**：`astrbot/shim.py` 的 `_parse_session` 兼容新旧会话键；`parse_session_key` 未知前缀降级为私聊
 - **测试**：新增 `tests/test_identity.py`（10 项）、`tests/test_webui_identity.py`（3 项）；`tests/test_migrations.py` 增补 3 项升级前备份用例；`tests/test_conversation_store.py` 增补 2 项新会话键用例；全量 **1137 passed**
 - **版本与文档**：`pyproject.toml` / `edream/__init__.py` / `edream/plugins/system.py` 0.7.0，`launcher/__init__.py` 的 `PINNED_CORE_VERSION` 0.7.0（启动器版本仍 1.1.0.0）；`CHANGELOG.md` 写入 `v0.7.0` 条目；`README.md` 当前版本改为 0.7.0
-- **待办**：等用户确认后 commit / push / 发 `v0.7.0` Release；之后按 ROADMAP §2.2 进入 0.7.1（事件标准化与证据链）
+- **待办**：已发布（PR #14 → main 267e140、tag `v0.7.0`、Release 含核心包）；之后按 ROADMAP §2.2 进入 0.7.1（事件标准化与证据链）
 
 ## 本轮补充（核心 0.6.2 数据库迁移骨架，2026-12-31）
 
