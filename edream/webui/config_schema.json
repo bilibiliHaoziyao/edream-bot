@@ -170,6 +170,11 @@
       "min": 1,
       "hint": "单位：天，超限时只检索该窗口内的记忆"
     },
+    "memory.prefilter": {
+      "label": "记忆访问预过滤",
+      "type": "bool",
+      "hint": "开启后在候选层按作用域 / 敏感度 / 有效期预过滤；关闭仅回退旧检索路径，私聊跨用户召回仍禁止"
+    },
 
     "emotion.enabled": { "label": "启用情绪引擎", "type": "bool" },
     "emotion.llm_fallback": {

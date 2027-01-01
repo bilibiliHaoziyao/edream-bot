@@ -315,6 +315,9 @@ class MemoryConfig:
     # 全局召回双阈值：超限按时间窗预筛，不静默截断
     max_recall_rows: int = 50_000
     recall_window_days: int = 90
+    # 0.7.2 访问策略预过滤：True 走 memory_records 候选层过滤（默认）；
+    # False 仅回退到旧检索路径做兼容排查，私聊跨用户召回仍然禁止
+    prefilter: bool = True
 
     def validate(self) -> None:
         if self.top_k <= 0:

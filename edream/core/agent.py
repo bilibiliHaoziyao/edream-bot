@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Sequence
 
 from edream.config import AppConfig
 from edream.config.persona_default import migrate_persona_prompt
+from edream.core.access import AccessContext, default_policy
 from edream.core.agent_delivery import AgentDeliveryMixin
 from edream.core.conversation import (
     LEGACY_KEY,
@@ -50,7 +51,7 @@ from edream.memory.embedder import HashingEmbedder, OpenAIEmbedder
 from edream.memory.persona import PersonaStore
 from edream.memory.profile import UserProfileStore
 from edream.memory.reflect import ReflectionTask
-from edream.memory.store import LongTermMemory, same_group_hits
+from edream.memory.store import LongTermMemory, MemoryHit, same_group_hits
 
 logger = logging.getLogger("edream.core")
 
@@ -898,41 +899,113 @@ class AgentCore(AgentDeliveryMixin):
         if callable(discard):
             discard([event.event_id])
 
+    def _access_context_for(
+        self,
+        events: Sequence[MessageEvent],
+        key: SessionKey,
+        *,
+        purpose: str = "reply",
+    ) -> AccessContext:
+        """构造本轮记忆访问上下文：谁在问、在哪个空间、面向谁、为什么。
+
+        归属键统一用运行时 ``_owner_of``（默认原始 user_id，开启命名空间时为 principal）。
+        群 / 共享群：space_id 取会话群号，space_type 为 group，受众是群友（无法精确枚举时留空）。
+        私聊：space_type 为 private、space_id 为空，只允许访问自己的个人记忆。
+        """
+        first = events[0] if events else None
+        requester = self._owner_of(first) if first is not None else ""
+        in_group = parse_session_key(key)[0] == "group"
+        group_id = session_group_id(key)
+        if in_group and not group_id:
+            group_id = (first.group_id if first is not None else "") or ""
+        if in_group:
+            audience = tuple(
+                dict.fromkeys(
+                    owner
+                    for owner in (self._owner_of(event) for event in events)
+                    if owner and owner != requester
+                )
+            )
+            return AccessContext(
+                requester_principal_id=requester,
+                space_id=group_id,
+                space_type="group",
+                audience_principal_ids=audience,
+                purpose=purpose,
+            )
+        return AccessContext(
+            requester_principal_id=requester,
+            space_id="",
+            space_type="private",
+            purpose=purpose,
+        )
+
     async def _recall_legacy(self, pending: list[MessageEvent]) -> list[str]:
         if self.memory is None or not pending:
             return []
+        owner = self._owner_of(pending[0])
+        query = "\n".join(event.content for event in pending)
+        first = pending[0]
+        in_group = first.chat_type == "group" and bool(first.group_id)
+        key = self._key_for(first)
+        ctx = self._access_context_for(pending, key, purpose="reply")
         try:
-            hits = await self.memory.search(
-                "\n".join(event.content for event in pending),
-                user_id=self._owner_of(pending[0]),
-                top_k=self._config.memory.top_k,
-            )
+            if self._config.memory.prefilter:
+                hits = await self.memory.search_scoped(
+                    ctx,
+                    query,
+                    limit=self._config.memory.top_k,
+                    window_days=self._config.memory.recall_window_days,
+                    top_k_scan=self._config.memory.max_recall_rows,
+                )
+                hits, _denied = default_policy.filter_context(hits, ctx)
+            else:
+                hits = await self.memory.search(
+                    query, user_id=owner, top_k=self._config.memory.top_k
+                )
+                # prefilter=False 只放开打分前的过滤，跨用户召回永远不允许：
+                # 私聊只看 requester 自己的记忆，群里只看本群产生的记忆
+                if in_group:
+                    hits = same_group_hits(hits, first.group_id)
+                else:
+                    hits = [hit for hit in hits if hit.user_id == owner]
         except Exception:  # noqa: BLE001 — 检索失败不阻塞决策
             logger.exception("长期记忆检索失败，本轮跳过记忆注入")
             return []
-        first = pending[0]
-        if first.chat_type == "group" and first.group_id:
-            hits = same_group_hits(hits, first.group_id)
         return [hit.text for hit in hits]
 
     async def _recall_grouped(self, events: list[MessageEvent], key: SessionKey) -> list[MemoryHit]:
-        if self.memory is None:
+        if self.memory is None or not events:
             return []
         query = "\n".join(event.content for event in events)
         limit = min(self._config.memory.top_k, 10)
         in_group = parse_session_key(key)[0] == "group"
+        ctx = self._access_context_for(events, key, purpose="reply")
         try:
-            hits = await self.memory.search_global(
-                query,
-                # 群会话要多取一些再按来源筛：只有本群产生的记忆能用
-                top_k=limit * 5 if in_group else limit,
-                max_rows=self._config.memory.max_recall_rows,
-                window_days=self._config.memory.recall_window_days,
-            )
+            if self._config.memory.prefilter:
+                hits = await self.memory.search_scoped(
+                    ctx,
+                    query,
+                    limit=limit,
+                    window_days=self._config.memory.recall_window_days,
+                    top_k_scan=self._config.memory.max_recall_rows,
+                )
+                hits, _denied = default_policy.filter_context(hits, ctx)
+            else:
+                # 回退旧路径：完整扫描 + 应用层筛，但跨用户 / 跨群泄露的口子不再放开
+                hits = await self.memory.search_global(
+                    query,
+                    top_k=limit * 5 if in_group else limit,
+                    max_rows=self._config.memory.max_recall_rows,
+                    window_days=self._config.memory.recall_window_days,
+                )
+                hits = same_group_hits(hits, session_group_id(key)) if in_group else [
+                    hit for hit in hits if hit.user_id == ctx.requester_principal_id
+                ]
         except Exception:  # noqa: BLE001 — 全局召回失败不阻塞决策
             logger.exception("全局记忆检索失败，本轮跳过记忆注入")
             return []
-        return same_group_hits(hits, session_group_id(key))[:limit] if in_group else hits
+        return hits[:limit]
 
     async def _dispatch_reply(self, event: MessageEvent, reply: str) -> bool:
         if self._plugins is not None:

@@ -286,6 +286,59 @@ CREATE INDEX IF NOT EXISTS idx_memory_evidence_event ON memory_evidence(event_id
 """
 
 
+# 版本 4（记忆域）：memory_records / memory_subjects / memory_versions（0.7.2）
+# 旧 memories 表保留但不读不写（不导入旧数据、不删除）
+_MEMORY_RECORDS_DDL_SQL = """
+CREATE TABLE IF NOT EXISTS memory_records (
+    memory_id           TEXT PRIMARY KEY,
+    memory_type         TEXT NOT NULL DEFAULT 'fact',
+    content             TEXT NOT NULL,
+    source_principal_id TEXT NOT NULL DEFAULT '',
+    subject_ids         TEXT NOT NULL DEFAULT '[]',
+    source_event_ids    TEXT NOT NULL DEFAULT '[]',
+    scope_type          TEXT NOT NULL DEFAULT 'principal',
+    scope_id            TEXT NOT NULL DEFAULT '',
+    epistemic_status    TEXT NOT NULL DEFAULT 'SELF_REPORTED',
+    confidence          REAL NOT NULL DEFAULT 0.5,
+    sensitivity         TEXT NOT NULL DEFAULT 'private',
+    importance          REAL NOT NULL DEFAULT 0.5,
+    occurred_at         REAL,
+    learned_at          REAL NOT NULL,
+    valid_until         REAL,
+    expires_at          REAL,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          REAL NOT NULL,
+    updated_at          REAL NOT NULL,
+    vector              BLOB NOT NULL,
+    dim                 INTEGER NOT NULL DEFAULT 0,
+    embedding_model     TEXT NOT NULL DEFAULT '',
+    metadata            TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_mr_scope ON memory_records(scope_type, scope_id, status);
+CREATE INDEX IF NOT EXISTS idx_mr_valid ON memory_records(valid_until);
+CREATE INDEX IF NOT EXISTS idx_mr_expires ON memory_records(expires_at);
+CREATE INDEX IF NOT EXISTS idx_mr_created ON memory_records(created_at);
+CREATE INDEX IF NOT EXISTS idx_mr_source ON memory_records(source_principal_id);
+CREATE TABLE IF NOT EXISTS memory_subjects (
+    memory_id    TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    PRIMARY KEY (memory_id, principal_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ms_principal ON memory_subjects(principal_id);
+CREATE TABLE IF NOT EXISTS memory_versions (
+    version_id           TEXT PRIMARY KEY,
+    memory_id            TEXT NOT NULL,
+    change_type          TEXT NOT NULL,
+    old_content          TEXT,
+    new_content          TEXT,
+    reason               TEXT,
+    changed_at           REAL NOT NULL,
+    actor_principal_id   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mv_memory ON memory_versions(memory_id, changed_at);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="baseline", steps=(_BASELINE_SQL,)),
     Migration(
@@ -302,6 +355,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=3,
         name="events",
         steps=(_EVENTS_DDL_SQL,),
+    ),
+    Migration(
+        version=4,
+        name="memory_records",
+        steps=(_MEMORY_RECORDS_DDL_SQL,),
+        backup_tag="0.7.2",
     ),
 )
 

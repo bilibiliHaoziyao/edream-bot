@@ -1,7 +1,10 @@
 """长期记忆：SQLite 落盘 + 向量检索。
 
-search 保持按 user_id 过滤的 M2 语义；search_global 走全局批式召回并带来源身份。
-新字段进 metadata JSON，memories 表不加列（无破坏性迁移）。
+0.7.2 起所有读写都走新表 ``memory_records``（+ ``memory_subjects`` / ``memory_evidence``），
+旧 ``memories`` 表保留在库里但不再读、不再写，只作回滚冗余。
+
+- ``search_scoped``：按 ``AccessContext`` 在候选层先过滤作用域 / 敏感度 / 有效期，再打分。
+- ``search`` / ``search_global``：旧路径，仅保留兼容（DEPRECATED），新代码不要再用。
 """
 
 from __future__ import annotations
@@ -21,9 +24,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from edream.memory.embedder import Embedder, HashingEmbedder
-from edream.memory.migrations import resolve_principal_id, run_migrations
+from edream.memory.migrations import run_migrations
 
 if TYPE_CHECKING:  # 避免 core -> memory -> core 的运行时循环导入
+    from edream.core.access import AccessContext
     from edream.core.events import MessageEvent
 
 logger = logging.getLogger("edream.memory")
@@ -40,8 +44,17 @@ MAX_INSIGHTS = 100
 
 _METADATA_FIELDS = ("sender_name", "chat_type", "group_id")
 
+# 检索用的完整列（16 列）：前 6 列与旧格式兼容，其余为访问策略字段
+_RECORD_COLUMNS = (
+    "memory_id, content, metadata, vector, created_at, source_principal_id, "
+    "scope_type, scope_id, sensitivity, subject_ids, status, expires_at, valid_until, "
+    "memory_type, epistemic_status, confidence"
+)
+# 管理侧列表 / 详情用的 5 列（与旧 _admin_hit 行格式一致）
+_ADMIN_COLUMNS = "memory_id, content, metadata, created_at, source_principal_id"
 
-def same_group_hits(hits: list["MemoryHit"], group_id: str) -> list["MemoryHit"]:
+
+def same_group_hits(hits: list[MemoryHit], group_id: str) -> list[MemoryHit]:
     """只保留本群产生的记忆。
 
     群里的回复所有人都看得见：私聊里说过的话（哪怕是锚点本人的）一旦被带进群聊，
@@ -61,7 +74,10 @@ class MemoryDimensionError(RuntimeError):
 
 @dataclass(frozen=True)
 class MemoryHit:
-    """一条检索命中的长期记忆（两条召回路径都填 user_id / sender_name）。"""
+    """一条检索命中的长期记忆（两条召回路径都填 user_id / sender_name）。
+
+    ``id`` 即 ``memory_id``（``mr_...`` 字符串），``memory_id`` 属性作为别名供访问策略读取。
+    """
 
     text: str
     score: float
@@ -69,7 +85,22 @@ class MemoryHit:
     created_at: float = 0.0
     user_id: str = ""
     sender_name: str = ""
-    id: int = 0
+    id: str = ""
+    memory_type: str = "fact"
+    source_principal_id: str = ""
+    subject_ids: tuple[str, ...] = ()
+    scope_type: str = "principal"
+    scope_id: str = ""
+    epistemic_status: str = "SELF_REPORTED"
+    confidence: float = 0.5
+    sensitivity: str = "private"
+    status: str = "active"
+    expires_at: float | None = None
+    valid_until: float | None = None
+
+    @property
+    def memory_id(self) -> str:
+        return str(self.id or "")
 
 
 def build_memory_metadata(event: MessageEvent, memory_type: str = "user_message") -> dict:
@@ -136,8 +167,19 @@ def _read_metadata(raw: str) -> dict:
     return normalized
 
 
+def _read_subject_ids(raw: str) -> tuple[str, ...]:
+    """解析 memory_subjects 冗余列里的 subject_ids（坏数据按空处理）。"""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return ()
+    if not isinstance(data, list):
+        return ()
+    return tuple(str(item) for item in data if item)
+
+
 class LongTermMemory:
-    """可插拔嵌入向量的长期记忆库；两条检索路径共用一次批式余弦。"""
+    """可插拔嵌入向量的长期记忆库；检索统一走新表 memory_records。"""
 
     def __init__(self, db_path: str | Path, embedder: Embedder | None = None) -> None:
         self._path = Path(db_path).expanduser()
@@ -155,9 +197,14 @@ class LongTermMemory:
     def _latest_dim(self) -> int:
         """最新一条记忆的向量维度（0 表示库里还没有记忆）。"""
         row = self._conn.execute(
-            "SELECT length(vector) FROM memories ORDER BY id DESC LIMIT 1"
+            "SELECT dim, length(vector) FROM memory_records "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
         ).fetchone()
-        return int(row[0]) // 4 if row and row[0] else 0
+        if not row:
+            return 0
+        if row[0]:
+            return int(row[0])
+        return int(row[1]) // 4 if row[1] else 0
 
     def _mark_dim_mismatch(self, stored: int, current: int) -> None:
         if not self._dim_mismatch:
@@ -175,8 +222,19 @@ class LongTermMemory:
         user_id: str,
         metadata: dict | None = None,
         evidence_event_ids: list[str] | None = None,
-    ) -> int:
-        """写入一条长期记忆，返回记录 id。"""
+        *,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        sensitivity: str | None = None,
+        subject_ids: list[str] | None = None,
+        expires_at: float | None = None,
+        valid_until: float | None = None,
+    ) -> str:
+        """写入一条长期记忆，返回 ``mr_...`` 形式的 memory_id。
+
+        作用域 / 敏感度缺省按来源推导：群（chat_type=group 且有 group_id）→
+        ``space`` 作用域、``normal`` 敏感度；私聊 → ``principal`` 作用域、``private`` 敏感度。
+        """
         if not isinstance(text, str) or not text.strip():
             raise ValueError("记忆文本不能为空")
         if not user_id:
@@ -193,27 +251,65 @@ class LongTermMemory:
         if stored and stored != int(vector.shape[0]):
             self._mark_dim_mismatch(stored, int(vector.shape[0]))
             raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
-        cursor = self._conn.execute(
-            "INSERT INTO memories (user_id, text, metadata, vector, created_at, principal_id) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                user_id,
-                text,
-                json.dumps(prepared, ensure_ascii=False),
-                vector.tobytes(),
-                time.time(),
-                resolve_principal_id(self._conn, user_id),
-            ),
+
+        in_group = prepared.get("chat_type") == "group" and bool(prepared.get("group_id"))
+        resolved_scope_type = scope_type or ("space" if in_group else "principal")
+        resolved_scope_id = (
+            scope_id
+            if scope_id is not None
+            else (prepared.get("group_id") or user_id if in_group else user_id)
         )
-        memory_id = int(cursor.lastrowid or 0)
+        resolved_sensitivity = sensitivity or ("normal" if in_group else "private")
+        resolved_subjects = [
+            str(item) for item in (subject_ids if subject_ids is not None else [user_id]) if item
+        ]
+        memory_type = str(prepared.get("type") or "")
+        source_type = "user_message" if memory_type in ("", "user_message") else memory_type
+        now = time.time()
+        memory_id = f"mr_{uuid.uuid4().hex}"
+        clean_evidence = [str(item) for item in dict.fromkeys(evidence_event_ids or []) if item]
+        self._conn.execute(
+            "INSERT INTO memory_records "
+            "(memory_id, memory_type, content, source_principal_id, subject_ids, "
+            "source_event_ids, scope_type, scope_id, epistemic_status, confidence, "
+            "sensitivity, importance, occurred_at, learned_at, valid_until, expires_at, "
+            "status, created_at, updated_at, vector, dim, embedding_model, metadata) "
+            "VALUES (:memory_id, :memory_type, :content, :source, :subjects, :events, "
+            ":scope_type, :scope_id, :epistemic, 0.5, :sensitivity, 0.5, NULL, :now, "
+            ":valid_until, :expires_at, 'active', :now, :now, :vector, :dim, :model, :metadata)",
+            {
+                "memory_id": memory_id,
+                "memory_type": "fact" if source_type == "user_message" else "experience",
+                "content": text,
+                "source": user_id,
+                "subjects": json.dumps(resolved_subjects, ensure_ascii=False),
+                "events": json.dumps(clean_evidence, ensure_ascii=False),
+                "scope_type": resolved_scope_type,
+                "scope_id": resolved_scope_id,
+                "epistemic": "SELF_REPORTED" if source_type == "user_message" else "INFERRED",
+                "sensitivity": resolved_sensitivity,
+                "now": now,
+                "valid_until": valid_until,
+                "expires_at": expires_at,
+                "vector": vector.tobytes(),
+                "dim": int(vector.shape[0]),
+                "model": str(getattr(self._embedder, "name", "")),
+                "metadata": json.dumps(prepared, ensure_ascii=False),
+            },
+        )
+        for principal_id in resolved_subjects:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO memory_subjects (memory_id, principal_id) VALUES (?, ?)",
+                (memory_id, principal_id),
+            )
         self._write_evidence(memory_id, evidence_event_ids)
         self._conn.commit()
         self._bump_version()
         return memory_id
 
-    def _write_evidence(self, memory_id: int, event_ids: list[str] | None) -> None:
+    def _write_evidence(self, memory_id: str, event_ids: list[str] | None) -> None:
         """同事务写入记忆证据链；事件 id 为空则跳过（旧数据不伪造来源）。"""
-        if not event_ids or memory_id <= 0:
+        if not event_ids or not memory_id:
             return
         now = time.time()
         for event_id in dict.fromkeys(event_ids):
@@ -247,25 +343,26 @@ class LongTermMemory:
 
     # ---------- 管理侧增删改查（WebUI 用） ----------
 
-    def get(self, memory_id: int) -> MemoryHit | None:
+    def get(self, memory_id: str | int) -> MemoryHit | None:
         row = self._conn.execute(
-            "SELECT id, text, metadata, created_at, user_id FROM memories WHERE id = ?",
-            (int(memory_id),),
+            f"SELECT {_ADMIN_COLUMNS} FROM memory_records WHERE memory_id = ?",
+            (str(memory_id),),
         ).fetchone()
         return self._admin_hit(row) if row else None
 
     @staticmethod
     def _admin_hit(row: tuple) -> MemoryHit:
-        row_id, text, metadata_json, created_at, user_id = row
+        memory_id, content, metadata_json, created_at, source = row
         metadata = _read_metadata(metadata_json)
         return MemoryHit(
-            text=text,
+            text=content,
             score=0.0,
             metadata=metadata,
             created_at=float(created_at),
-            user_id=str(user_id),
+            user_id=str(metadata.get("user_id") or source or ""),
             sender_name=str(metadata.get("sender_name", "")),
-            id=int(row_id),
+            id=str(memory_id),
+            source_principal_id=str(source or ""),
         )
 
     def list(
@@ -274,20 +371,21 @@ class LongTermMemory:
         """按时间倒序列出记忆（管理页用，带 id）。"""
         if limit <= 0:
             return []
-        base = "SELECT id, text, metadata, created_at, user_id FROM memories"
+        base = f"SELECT {_ADMIN_COLUMNS} FROM memory_records"
         if user_id:
             rows = self._conn.execute(
-                base + " WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                base + " WHERE source_principal_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
                 (user_id, limit, max(0, offset)),
             ).fetchall()
         else:
             rows = self._conn.execute(
-                base + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                base + " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
                 (limit, max(0, offset)),
             ).fetchall()
         return [self._admin_hit(row) for row in rows]
 
-    async def update(self, memory_id: int, text: str) -> MemoryHit | None:
+    async def update(self, memory_id: str | int, text: str) -> MemoryHit | None:
         """编辑记忆正文并重新嵌入；返回更新后的记忆，不存在时返回 None。"""
         cleaned = str(text or "").strip()
         if not cleaned:
@@ -296,7 +394,8 @@ class LongTermMemory:
             raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
         if len(cleaned) > MAX_MEMORY_TEXT_CHARS:
             cleaned = cleaned[:MAX_MEMORY_TEXT_CHARS] + "…（内容过长，已截断）"
-        existing = self.get(memory_id)
+        target = str(memory_id)
+        existing = self.get(target)
         if existing is None:
             return None
         vector = np.asarray(await self._embedder.embed(cleaned), dtype=np.float32)
@@ -305,30 +404,37 @@ class LongTermMemory:
             self._mark_dim_mismatch(stored, int(vector.shape[0]))
             raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
         self._conn.execute(
-            "UPDATE memories SET text = ?, vector = ? WHERE id = ?",
-            (cleaned, vector.tobytes(), int(memory_id)),
+            "UPDATE memory_records SET content = ?, vector = ?, dim = ?, updated_at = ? "
+            "WHERE memory_id = ?",
+            (cleaned, vector.tobytes(), int(vector.shape[0]), time.time(), target),
         )
         self._conn.commit()
         self._bump_version()
-        return self.get(memory_id)
+        return self.get(target)
 
-    def delete(self, memory_id: int) -> bool:
-        """删除一条记忆；返回是否真的删掉了。"""
-        cursor = self._conn.execute("DELETE FROM memories WHERE id = ?", (int(memory_id),))
+    def delete(self, memory_id: str | int) -> bool:
+        """删除一条记忆及其主体 / 证据关联；返回是否真的删掉了。"""
+        target = str(memory_id)
+        cursor = self._conn.execute(
+            "DELETE FROM memory_records WHERE memory_id = ?", (target,)
+        )
+        if not cursor.rowcount:
+            self._conn.commit()
+            return False
+        self._conn.execute("DELETE FROM memory_subjects WHERE memory_id = ?", (target,))
+        self._conn.execute("DELETE FROM memory_evidence WHERE memory_id = ?", (target,))
         self._conn.commit()
-        if cursor.rowcount:
-            self._bump_version()
-            return True
-        return False
+        self._bump_version()
+        return True
 
     async def search_admin(self, query: str, top_k: int = 20) -> list[MemoryHit]:
-        """管理页搜索：全库按向量相似度召回（不受用户 / 群隔离限制）。"""
+        """管理页搜索：全库按向量相似度召回（不受作用域 / 敏感度限制）。"""
         if not query.strip() or top_k <= 0 or self._dim_mismatch:
             return []
         query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
         rows = self._conn.execute(
-            "SELECT id, text, metadata, vector, created_at, user_id FROM memories "
-            "ORDER BY created_at DESC LIMIT ?",
+            f"SELECT {_RECORD_COLUMNS} FROM memory_records "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (MAX_GLOBAL_SCAN_ROWS,),
         ).fetchall()
         return self._hits_from_rows(list(rows), query_vec)[:top_k]
@@ -386,19 +492,65 @@ class LongTermMemory:
     ) -> list[MemoryHit]:
         """一次矩阵乘算出全部相似度，禁止逐条 embed 或逐条点积。
 
-        行格式：``(id, text, metadata, vector, created_at, user_id)``；
-        旧式 5 元组 ``(text, metadata, vector, created_at, user_id)`` 也兼容（id 记 0）。
+        行格式：
+        - 16 列：``(memory_id, content, metadata, vector, created_at, source_principal_id,
+          scope_type, scope_id, sensitivity, subject_ids, status, expires_at, valid_until,
+          memory_type, epistemic_status, confidence)``；
+        - 6 列旧格式：``(id, text, metadata, vector, created_at, user_id)``；
+        - 5 列旧格式：``(text, metadata, vector, created_at, user_id)``（id 记空）。
         """
         if not rows:
             return []
-        normalized: list[tuple[int, str, str, bytes, float, str]] = []
+        normalized: list[tuple] = []
         for row in rows:
-            if len(row) == 6:
-                normalized.append(tuple(row))  # type: ignore[arg-type]
+            if len(row) == 16:
+                normalized.append(tuple(row))
+            elif len(row) == 6:
+                row_id, text, metadata_json, blob, created_at, row_user_id = row
+                normalized.append(
+                    (
+                        str(row_id or ""),
+                        text,
+                        metadata_json,
+                        blob,
+                        created_at,
+                        row_user_id,
+                        "principal",
+                        str(row_user_id or ""),
+                        "private",
+                        "[]",
+                        "active",
+                        None,
+                        None,
+                        "fact",
+                        "SELF_REPORTED",
+                        0.5,
+                    )
+                )
             elif len(row) == 5:
-                normalized.append((0, *row))  # type: ignore[arg-type]
+                text, metadata_json, blob, created_at, row_user_id = row
+                normalized.append(
+                    (
+                        "",
+                        text,
+                        metadata_json,
+                        blob,
+                        created_at,
+                        row_user_id,
+                        "principal",
+                        str(row_user_id or ""),
+                        "private",
+                        "[]",
+                        "active",
+                        None,
+                        None,
+                        "fact",
+                        "SELF_REPORTED",
+                        0.5,
+                    )
+                )
             else:
-                raise ValueError("记忆行格式不正确（需要 5 或 6 列）")
+                raise ValueError("记忆行格式不正确（需要 5、6 或 16 列）")
         for index, row in enumerate(normalized):
             blob = row[3]
             if not isinstance(blob, (bytes, bytearray)) or len(blob) % 4 != 0:
@@ -424,30 +576,158 @@ class LongTermMemory:
         scores = np.where(denom > 0, scores, 0.0)
         hits: list[MemoryHit] = []
         for row, score in zip(normalized, scores):
-            row_id, text, metadata_json, _blob, created_at, row_user_id = row
+            (
+                memory_id,
+                content,
+                metadata_json,
+                _blob,
+                created_at,
+                source_principal_id,
+                scope_type,
+                scope_id,
+                sensitivity,
+                subject_ids_raw,
+                status,
+                expires_at,
+                valid_until,
+                memory_type,
+                epistemic_status,
+                confidence,
+            ) = row
             metadata = _read_metadata(metadata_json)
             hits.append(
                 MemoryHit(
-                    text=text,
+                    text=content,
                     score=float(score),
                     metadata=metadata,
                     created_at=float(created_at),
-                    user_id=str(row_user_id),
+                    user_id=str(metadata.get("user_id") or source_principal_id or ""),
                     sender_name=str(metadata.get("sender_name", "")),
-                    id=int(row_id),
+                    id=str(memory_id or ""),
+                    memory_type=str(memory_type or "fact"),
+                    source_principal_id=str(source_principal_id or ""),
+                    subject_ids=_read_subject_ids(subject_ids_raw),
+                    scope_type=str(scope_type or "principal"),
+                    scope_id=str(scope_id or ""),
+                    epistemic_status=str(epistemic_status or "SELF_REPORTED"),
+                    confidence=float(confidence if confidence is not None else 0.5),
+                    sensitivity=str(sensitivity or "private"),
+                    status=str(status or "active"),
+                    expires_at=float(expires_at) if expires_at is not None else None,
+                    valid_until=float(valid_until) if valid_until is not None else None,
                 )
             )
         hits.sort(key=lambda hit: hit.score, reverse=True)
         return hits
 
+    # ---------- 作用域内检索（0.7.2 主链路） ----------
+
+    def _scoped_where(self, ctx: AccessContext, now: float) -> tuple[str, list]:
+        """按访问上下文拼候选层 SQL 过滤条件，返回 ``(where, params)``。
+
+        过滤在打分之前：先缩小候选集（作用域 / 敏感度 / 第三方主体 / 有效期），
+        再算相似度，避免把无权访问的记忆向量读进打分矩阵。
+        """
+        requester = str(ctx.requester_principal_id or "")
+        clauses = [
+            "status = 'active'",
+            "(expires_at IS NULL OR expires_at > ?)",
+            "(valid_until IS NULL OR valid_until > ?)",
+        ]
+        params: list = [now, now]
+        # 群 / 共享空间里只能看本空间记忆（私聊个人记忆绝不带进群里）；
+        # 私聊只能看自己的个人记忆。global 作用域两边都可见（0.7.2 尚无写入方）。
+        is_private_space = ctx.space_type == "private" or not ctx.space_id
+        if is_private_space:
+            scope_sql = "(scope_type = 'principal' AND scope_id = ?)"
+            scope_params: list = [requester]
+        else:
+            scope_sql = "(scope_type = 'space' AND scope_id = ?)"
+            scope_params = [str(ctx.space_id)]
+        scope_sql = f"({scope_sql} OR scope_type = 'global')"
+        clauses.append(scope_sql)
+        params.extend(scope_params)
+        # 敏感记忆：仅本人 + principal 作用域 + reply + 私聊
+        sensitive_sql = "sensitivity != 'sensitive'"
+        if ctx.purpose == "reply" and ctx.space_type == "private":
+            sensitive_sql = (
+                "(sensitivity != 'sensitive' OR (scope_type = 'principal' "
+                "AND source_principal_id = ?))"
+            )
+            params.append(requester)
+        clauses.append(f"({sensitive_sql})")
+        # 第三方主体：space 记忆豁免（群内空间记忆不因主体含他人被拒），其余一律拒绝含他人的主体
+        clauses.append(
+            "(scope_type = 'space' OR NOT EXISTS ("
+            "SELECT 1 FROM memory_subjects ms "
+            "WHERE ms.memory_id = memory_records.memory_id AND ms.principal_id <> ?))"
+        )
+        params.append(requester)
+        return " AND ".join(clauses), params
+
+    async def search_scoped(
+        self,
+        ctx: AccessContext,
+        query: str,
+        *,
+        limit: int = 3,
+        window_days: int | None = None,
+        top_k_scan: int = MAX_GLOBAL_SCAN_ROWS,
+    ) -> list[MemoryHit]:
+        """按访问上下文检索：候选层 SQL 预过滤 → 批式余弦 → 取前 limit 条。"""
+        if not query.strip() or limit <= 0 or self._dim_mismatch:
+            return []
+        requester = str(ctx.requester_principal_id or "")
+        if not requester:
+            return []
+        if top_k_scan <= 0:
+            raise ValueError("top_k_scan 必须大于 0")
+        if window_days is not None and window_days <= 0:
+            raise ValueError("window_days 必须大于 0")
+        started = time.perf_counter()
+        now = float(ctx.now or time.time())
+        where, params = self._scoped_where(ctx, now)
+        total = int(
+            self._conn.execute(
+                f"SELECT COUNT(*) FROM memory_records WHERE {where}", params
+            ).fetchone()[0]
+        )
+        columns = f"SELECT {_RECORD_COLUMNS} FROM memory_records"
+        if total > top_k_scan:
+            days = window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
+            threshold = now - days * 86400
+            rows = self._conn.execute(
+                columns + f" WHERE {where} AND created_at >= ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                [*params, threshold, top_k_scan],
+            ).fetchall()
+            self._log_global_truncation(total, len(rows))
+        else:
+            rows = self._conn.execute(
+                columns + f" WHERE {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                [*params, top_k_scan],
+            ).fetchall()
+            if total > WARN_GLOBAL_SCAN_ROWS:
+                self._log_global_scan(total)
+        query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
+        hits = self._hits_from_rows(list(rows), query_vec)[:limit]
+        self._recall_latencies.append((time.perf_counter() - started) * 1000.0)
+        return hits
+
+    # ---------- 旧检索路径（DEPRECATED，仅保留兼容） ----------
+
     async def search(self, query: str, user_id: str, top_k: int = 3) -> list[MemoryHit]:
-        """M2 语义不变：只检索指定用户的记忆（带行数上限，避免把整段历史读进内存）。"""
+        """DEPRECATED：仅按归属过滤的旧语义；新代码请用 :meth:`search_scoped`。
+
+        仍保持 M2 语义不变：只检索指定归属键的记忆（带行数上限，避免把整段历史读进内存）。
+        """
         if not query.strip() or top_k <= 0 or self._dim_mismatch:
             return []
         query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
         rows = self._conn.execute(
-            "SELECT id, text, metadata, vector, created_at, user_id FROM memories "
-            "WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+            f"SELECT {_RECORD_COLUMNS} FROM memory_records "
+            "WHERE source_principal_id = ? AND status = 'active' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (user_id, MAX_GLOBAL_SCAN_ROWS),
         ).fetchall()
         return self._hits_from_rows(list(rows), query_vec)[:top_k]
@@ -459,7 +739,10 @@ class LongTermMemory:
         max_rows: int = MAX_GLOBAL_SCAN_ROWS,
         window_days: int | None = None,
     ) -> list[MemoryHit]:
-        """全局召回：双阈值 + 时间窗预筛 + 计数日志，不静默截断。"""
+        """DEPRECATED：全局召回旧路径；新代码请用 :meth:`search_scoped`（不受作用域过滤）。
+
+        双阈值 + 时间窗预筛 + 计数日志，不静默截断。
+        """
         if not query.strip() or top_k <= 0 or self._dim_mismatch:
             return []
         if max_rows <= 0:
@@ -467,18 +750,25 @@ class LongTermMemory:
         if window_days is not None and window_days <= 0:
             raise ValueError("window_days 必须大于 0")
         started = time.perf_counter()
-        total = int(self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
-        columns = "SELECT id, text, metadata, vector, created_at, user_id FROM memories"
+        total = int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM memory_records WHERE status = 'active'"
+            ).fetchone()[0]
+        )
+        columns = f"SELECT {_RECORD_COLUMNS} FROM memory_records"
         if total > max_rows:
             days = window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
             threshold = time.time() - days * 86400
             rows = self._conn.execute(
-                columns + " WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
+                columns + " WHERE status = 'active' AND created_at >= ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (threshold, max_rows),
             ).fetchall()
             self._log_global_truncation(total, len(rows))
         else:
-            rows = self._conn.execute(columns).fetchall()
+            rows = self._conn.execute(
+                columns + " WHERE status = 'active' ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
             if total > WARN_GLOBAL_SCAN_ROWS:
                 self._log_global_scan(total)
         query_vec = np.asarray(await self._embedder.embed(query), dtype=np.float32)
@@ -511,12 +801,13 @@ class LongTermMemory:
         logger.info("global recall latency: p95_ms=%.1f", self.recall_p95_ms())
 
     def count(self, user_id: str | None = None) -> int:
-        """记录数（可按用户过滤），供测试与诊断。"""
+        """记录数（可按归属过滤），供测试与诊断。"""
         if user_id is None:
-            row = self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()
+            row = self._conn.execute("SELECT COUNT(*) FROM memory_records").fetchone()
         else:
             row = self._conn.execute(
-                "SELECT COUNT(*) FROM memories WHERE user_id = ?", (user_id,)
+                "SELECT COUNT(*) FROM memory_records WHERE source_principal_id = ?",
+                (user_id,),
             ).fetchone()
         return int(row[0]) if row else 0
 
@@ -524,32 +815,32 @@ class LongTermMemory:
         """按时间倒序取近期记忆（反思任务与会话历史用），最多 limit 条。"""
         if limit <= 0:
             return []
+        base = f"SELECT {_ADMIN_COLUMNS} FROM memory_records"
         if user_id is None:
             rows = self._conn.execute(
-                "SELECT id, text, metadata, created_at, user_id FROM memories "
-                "ORDER BY created_at DESC, id DESC LIMIT ?",
-                (limit,),
+                base + " ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
             ).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT id, text, metadata, created_at, user_id FROM memories WHERE user_id = ? "
-                "ORDER BY created_at DESC, id DESC LIMIT ?",
+                base + " WHERE source_principal_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (user_id, limit),
             ).fetchall()
         return [self._admin_hit(row) for row in rows]
 
     def recent_count(self, seconds: float = 86400.0, user_id: str | None = None) -> int:
-        """统计最近 seconds 秒内的记忆条数（可按用户过滤）。"""
+        """统计最近 seconds 秒内的记忆条数（可按归属过滤）。"""
         if seconds <= 0:
             return 0
         threshold = time.time() - seconds
         if user_id is None:
             row = self._conn.execute(
-                "SELECT COUNT(*) FROM memories WHERE created_at >= ?", (threshold,)
+                "SELECT COUNT(*) FROM memory_records WHERE created_at >= ?", (threshold,)
             ).fetchone()
         else:
             row = self._conn.execute(
-                "SELECT COUNT(*) FROM memories WHERE created_at >= ? AND user_id = ?",
+                "SELECT COUNT(*) FROM memory_records "
+                "WHERE created_at >= ? AND source_principal_id = ?",
                 (threshold, user_id),
             ).fetchone()
         return int(row[0]) if row else 0

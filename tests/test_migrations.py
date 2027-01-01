@@ -132,7 +132,7 @@ def test_old_db_upgrades_to_latest(tmp_path):
     rows = conn.execute(
         "SELECT version, name FROM schema_migrations ORDER BY version"
     ).fetchall()
-    assert rows == [(1, "baseline"), (2, "identity"), (3, "events")]
+    assert rows == [(1, "baseline"), (2, "identity"), (3, "events"), (4, "memory_records")]
     assert _counts(conn) == before
     assert _table_names(conn) == {
         "memories",
@@ -148,6 +148,9 @@ def test_old_db_upgrades_to_latest(tmp_path):
         "space_memberships",
         "events",
         "memory_evidence",
+        "memory_records",
+        "memory_subjects",
+        "memory_versions",
         "schema_migrations",
     }
     conn.close()
@@ -174,6 +177,9 @@ def test_fresh_db_created_at_latest(tmp_path):
         "space_memberships",
         "events",
         "memory_evidence",
+        "memory_records",
+        "memory_subjects",
+        "memory_versions",
         "schema_migrations",
     }
     conn.close()
@@ -220,7 +226,7 @@ def test_migration_failure_rolls_back(tmp_path):
     versions = [
         row[0] for row in conn.execute("SELECT version FROM schema_migrations")
     ]
-    assert versions == [1, 2, 3]
+    assert versions == [1, 2, 3, 4]
     conn.close()
 
 
@@ -254,8 +260,12 @@ def test_old_data_still_readable_after_upgrade(tmp_path):
 
     assert profile_store.get("alice")["nickname"] == "小慕"
     assert persona_store.get() == "旧人格"
-    assert memory_store.count() == 1
+    # 0.7.2：旧 memories 不导入新表（旧记忆视为干扰，只留作回滚冗余）
+    assert memory_store.count() == 0
     assert memory_store.version() == 3  # memory_meta.version 属业务版本，迁移不动它
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1
+    conn.close()
 
     profile_store.close()
     persona_store.close()

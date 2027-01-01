@@ -163,21 +163,25 @@ class EventStore:
         ).fetchone()
         return self._row_to_dict(row) if row else None
 
-    def evidence_for(self, memory_id: int) -> list[dict]:
-        """按 memory_id 反查记忆证据（含来源事件摘要）。"""
+    def evidence_for(self, memory_id: str | int) -> list[dict]:
+        """按 memory_id 反查记忆证据（含来源事件摘要）。
+
+        0.7.2 起 memory_id 是 ``mr_...`` 字符串；旧整型 id 仍按字符串匹配，兼容历史行。
+        """
+        target = str(memory_id)
         rows = self._conn.execute(
             "SELECT e.evidence_id, e.memory_id, e.event_id, e.evidence_type, "
             "e.evidence_strength, e.created_at, "
             "ev.platform, ev.platform_event_id, ev.event_type, ev.source_principal_id, "
             "ev.space_id, ev.occurred_at, ev.content "
             "FROM memory_evidence e LEFT JOIN events ev ON ev.event_id = e.event_id "
-            "WHERE e.memory_id = ? ORDER BY e.created_at, e.evidence_id",
-            (int(memory_id),),
+            "WHERE CAST(e.memory_id AS TEXT) = ? ORDER BY e.created_at, e.evidence_id",
+            (target,),
         ).fetchall()
         return [
             {
                 "evidence_id": row[0],
-                "memory_id": int(row[1]),
+                "memory_id": str(row[1]),
                 "event_id": row[2],
                 "evidence_type": row[3],
                 "evidence_strength": float(row[4]),

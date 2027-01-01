@@ -212,7 +212,8 @@ def test_legacy_backfill_is_idempotent_and_keeps_memory_count(tmp_path):
     assert len(store.list_principals()) == 2
     assert store.find_active_binding("legacy", "legacy", "alice") is None  # legacy 不是 active
     memory = LongTermMemory(db)
-    assert memory.count() == 2
+    # 0.7.2：旧 memories 不导入新表（旧记忆视为干扰），新表为空但旧表数据仍在
+    assert memory.count() == 0
     memory.close()
     store.close()
 
@@ -302,9 +303,9 @@ async def test_two_platforms_same_user_id_are_isolated(tmp_path):
     hits_a = await memory.search("A平台消息", user_id=pid_a, top_k=5)
     assert hits_a and all(hit.user_id == pid_a for hit in hits_a)
 
-    # 运行时写入同时落到 principal_id 列（不只是迁移回填）
+    # 运行时写入落到新表的归属列（不只是迁移回填）
     rows = memory._conn.execute(
-        "SELECT DISTINCT user_id, principal_id FROM memories"
+        "SELECT DISTINCT source_principal_id, scope_id FROM memory_records"
     ).fetchall()
     assert set(rows) == {(pid_a, pid_a), (pid_b, pid_b)}
     prof_rows = profiles._conn.execute(
@@ -319,13 +320,16 @@ async def test_two_platforms_same_user_id_are_isolated(tmp_path):
 
 
 async def test_principal_id_not_written_for_unregistered_owner(tmp_path):
-    """默认模式（开关关闭）：归属键是原始 user_id，不是已登记的 principal，列保持 NULL。"""
+    """默认模式（开关关闭）：归属键是原始 user_id，不臆造 principal。"""
     db = tmp_path / "memory.db"
     memory = LongTermMemory(db)
     await memory.add("普通模式消息", user_id="10001")
-    assert memory._conn.execute(
-        "SELECT principal_id FROM memories WHERE user_id = '10001'"
-    ).fetchone()[0] is None
+    row = memory._conn.execute(
+        "SELECT source_principal_id, scope_type, scope_id FROM memory_records "
+        "WHERE source_principal_id = '10001'"
+    ).fetchone()
+    assert row == ("10001", "principal", "10001")
+    assert memory._conn.execute("SELECT COUNT(*) FROM principals").fetchone()[0] == 0
     memory.close()
 
     profiles = UserProfileStore(db)
@@ -337,7 +341,7 @@ async def test_principal_id_not_written_for_unregistered_owner(tmp_path):
 
 
 async def test_principal_id_written_for_registered_principal(tmp_path):
-    """归属键能在 principals 表查到（含 legacy principal）时才写进 principal_id 列。"""
+    """归属键能在 principals 表查到（含 legacy principal）时按 principal 落库。"""
     db = tmp_path / "memory.db"
     conn = sqlite3.connect(db)
     run_migrations(conn)
@@ -349,14 +353,18 @@ async def test_principal_id_written_for_registered_principal(tmp_path):
 
     memory = LongTermMemory(db)
     await memory.add("身份模式消息", user_id=pid)
-    assert memory._conn.execute(
-        "SELECT principal_id FROM memories WHERE user_id = ?", (pid,)
-    ).fetchone()[0] == pid
-    # 未登记的原始 user_id 仍为 NULL，不臆造 principal
+    row = memory._conn.execute(
+        "SELECT source_principal_id, scope_id FROM memory_records "
+        "WHERE source_principal_id = ?",
+        (pid,),
+    ).fetchone()
+    assert row == (pid, pid)
+    # 未登记的原始 user_id 仍按原样归属，不臆造 principal
     await memory.add("旧归属消息", user_id="20001")
-    assert memory._conn.execute(
-        "SELECT principal_id FROM memories WHERE user_id = '20001'"
-    ).fetchone()[0] is None
+    row = memory._conn.execute(
+        "SELECT source_principal_id FROM memory_records WHERE source_principal_id = '20001'"
+    ).fetchone()
+    assert row == ("20001",)
     memory.close()
 
     profiles = UserProfileStore(db)
