@@ -372,6 +372,18 @@ CREATE INDEX IF NOT EXISTS idx_mc_obs ON memory_candidates(obs_id);
 """
 
 
+# 版本 6（观察域）：group_observe_state —— 群观察运行时开关持久化（0.7.3.1）
+# /observe off 关闭后重启不失效；默认无记录 = 跟随配置 observe_enabled
+_OBSERVE_STATE_DDL_SQL = """
+CREATE TABLE IF NOT EXISTS group_observe_state (
+    space_id    TEXT PRIMARY KEY,
+    observe_off INTEGER NOT NULL DEFAULT 0,
+    updated_at  REAL NOT NULL,
+    updated_by  TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="baseline", steps=(_BASELINE_SQL,)),
     Migration(
@@ -400,6 +412,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="passive_observer",
         steps=(_OBSERVER_DDL_SQL,),
         backup_tag="0.7.3",
+    ),
+    Migration(
+        version=6,
+        name="observe_state",
+        steps=(_OBSERVE_STATE_DDL_SQL,),
+        backup_tag="0.7.3.1",
     ),
 )
 

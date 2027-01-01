@@ -60,7 +60,20 @@ def _deny(reason: str) -> PolicyDecision:
 
 
 class PolicyService:
-    """记忆访问策略：状态/有效期 → 作用域 → 敏感度 → 第三方主体。"""
+    """记忆访问策略：状态/有效期 → 作用域 → 受众 → 敏感度 → 第三方主体。
+
+    规则表（确定性，不调模型）：
+
+    - ``principal`` 作用域：只有本人可读；
+    - ``space`` 作用域：同空间成员可读，但只限 ``normal`` 敏感度；
+    - ``global`` 作用域：可读（0.7.2 尚无写入方）；
+    - 受众（``audience_principal_ids``）：一次访问还面向其他人时（如群聊回复，
+      听众除提问者之外还有人），个人作用域记忆与 ``private`` / ``sensitive``
+      记忆一律不得带出，避免把私密内容说给第三方听；
+    - ``sensitive``：仅本人 + ``principal`` 作用域 + ``reply`` + 私聊；
+    - ``private``：仅本人 + 私聊（``reply`` / ``proactive``），绝不进群或他人上下文；
+    - 第三方主体：非 ``space`` 记录的主体含他人时拒绝（``space`` 豁免）。
+    """
 
     def check_memory(self, record: MemoryRecordView, ctx: AccessContext) -> PolicyDecision:
         if record.status != "active":
@@ -86,16 +99,23 @@ class PolicyService:
             # shared 等需要 SharingGrant 的作用域在 0.7.5 之前一律拒绝
             return _deny(f"scope_{scope}")
 
-        if record.sensitivity == "sensitive":
-            owner = bool(requester) and requester == record.source_principal_id
-            private_scope = scope == "principal"
-            if not (
-                owner
-                and private_scope
-                and ctx.purpose == "reply"
-                and ctx.space_type == "private"
-            ):
-                return _deny("sensitive")
+        # 受众校验：还有别的听众时，个人作用域和私密级记忆都不能带出来
+        audience = tuple(a for a in ctx.audience_principal_ids if a and a != requester)
+        if audience and (scope == "principal" or record.sensitivity != "normal"):
+            return _deny("audience_restricted")
+
+        owner = bool(requester) and requester == record.source_principal_id
+        if record.sensitivity == "sensitive" and not (
+            owner
+            and scope == "principal"
+            and ctx.purpose == "reply"
+            and ctx.space_type == "private"
+        ):
+            return _deny("sensitive")
+        if record.sensitivity == "private" and not (
+            owner and ctx.space_type == "private" and ctx.purpose in ("reply", "proactive")
+        ):
+            return _deny("private")
 
         if scope != "space" and any(
             subject and subject != requester for subject in record.subject_ids

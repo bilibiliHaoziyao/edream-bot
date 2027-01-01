@@ -25,16 +25,21 @@ from edream.core.conversation import (
 )
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
 from edream.core.event_store import EventStore
-from edream.core.events import AttentionQueue, MessageEvent, one_line
+from edream.core.events import AttentionQueue, MessageEvent
 from edream.core.identity import IdentityStore
 from edream.core.observer import PassiveObserver
+from edream.core.privacy import (
+    PrivacySanitizer,
+    RecipientRef,
+    SourceMemoryRef,
+    mask_identifiers,
+)
+from edream.core.proactive import ProactiveEngine, ProactiveSession
 from edream.core.prompt_context import (
     build_identity_lines,
     build_scene_directive,
     format_current_time,
 )
-from edream.core.privacy import PrivacySanitizer, RecipientRef, SourceMemoryRef, mask_identifiers
-from edream.core.proactive import ProactiveEngine, ProactiveSession
 from edream.core.relation import (
     RelationEngine,
     RelationScorer,
@@ -225,9 +230,6 @@ class AgentCore(AgentDeliveryMixin):
             and profiles is not None
         ):
             self.reflection = self._build_reflection()
-        # 反思要点注入缓存：记忆库版本号变化时重新生成
-        self._insights_version = -1
-        self._insights_body = ""
         self._tts: Any | None = None
         self._tts_config: Any | None = None
         self._sticker_store_cache: Any | None = None
@@ -797,36 +799,7 @@ class AgentCore(AgentDeliveryMixin):
         scene = build_scene_directive(chat_type, persona.private_prompt, persona.group_prompt)
         if scene:
             directives.append(scene)
-        insights = self._insights_directive()
-        if insights:
-            directives.append(insights)
         return tuple(directives)
-
-    def _insights_directive(self) -> str:
-        """反思要点常驻段：记忆库版本号变化时才重新读取（有更新就重注入）。"""
-        memory = self.memory
-        if memory is None or not self._config.memory.enabled:
-            return ""
-        try:
-            version = memory.version()
-        except Exception:  # noqa: BLE001 — 版本号读失败就不注入，不阻塞决策
-            logger.warning("记忆库版本号读取失败，本轮跳过反思要点注入")
-            return ""
-        if version != self._insights_version:
-            try:
-                texts = memory.list_insights()
-            except Exception:  # noqa: BLE001 — 要点读失败不清空旧缓存，下轮重试
-                logger.warning("反思要点读取失败，本轮跳过注入")
-                return self._insights_body
-            lines = [f"- {one_line(item)}" for item in texts if str(item).strip()]
-            self._insights_version = version
-            self._insights_body = "\n".join(lines)
-        if not self._insights_body:
-            return ""
-        return (
-            f"以下是对身边人的稳定了解（记忆库版本 v{version}，有更新时会重新注入）：\n"
-            f"{self._insights_body}"
-        )
 
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""
