@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+from collections import OrderedDict
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Sequence
 
@@ -22,6 +23,7 @@ from edream.core.conversation import (
     session_key_v2,
 )
 from edream.core.decision import Decision, DecisionEngine, SessionDecisionInput
+from edream.core.event_store import EventStore
 from edream.core.events import AttentionQueue, MessageEvent, one_line
 from edream.core.identity import IdentityStore
 from edream.core.prompt_context import (
@@ -57,6 +59,8 @@ ReplyHandler = Callable[[MessageEvent, str], Awaitable[None]]
 # 同一会话连续处理失败的上限：确定性异常（坏画像、坏配置）每轮重试都是白烧 LLM，
 # 队列满时还会顶掉别人的消息
 _MAX_GROUP_FAILURES = 3
+# 内存事件 id（evt-...）到持久化事件 id（ev-...）的映射上限：只用于写记忆证据
+_MAX_EVENT_ID_CACHE = 4096
 
 
 def _log_spawned_error(task: "asyncio.Task[None]") -> None:
@@ -91,6 +95,23 @@ def _build_identity(config: AppConfig) -> IdentityStore | None:
     except Exception:  # noqa: BLE001 — 身份库初始化失败退回原始 user_id 归属
         logger.exception("身份存储初始化失败，本次运行将退回原始 user_id 归属")
         return None
+
+
+def _build_event_store(config: AppConfig) -> EventStore | None:
+    """按配置构建事件存储（与记忆库共用 SQLite 文件）；关闭或失败返回 None。"""
+    if not config.events.persist or not config.memory.enabled:
+        return None
+    try:
+        store = EventStore(db_path=config.memory.db_path)
+    except Exception:  # 事件库初始化失败降级为不记录事件
+        logger.exception("事件存储初始化失败，本次运行将不记录入站事件")
+        return None
+    if config.events.retention_days > 0:
+        try:
+            store.prune(config.events.retention_days)
+        except Exception:  # noqa: BLE001 — 清理失败不影响启动
+            logger.warning("事件记录清理失败: reason=event_store_error")
+    return store
 
 
 class AgentCore(AgentDeliveryMixin):
@@ -142,6 +163,8 @@ class AgentCore(AgentDeliveryMixin):
             else (_build_identity(config) if config.core.session_key_namespace else None)
         )
         self._principal_cache: dict[tuple[str, str, str], str] = {}
+        self.event_store = _build_event_store(config)
+        self._event_ids: OrderedDict[str, str] = OrderedDict()
 
         self.relation_engine: RelationEngine | None = None
         self.relation_scorer: RelationScorer | None = None
@@ -452,8 +475,62 @@ class AgentCore(AgentDeliveryMixin):
 
     # ---------- 入站 ----------
 
+    def _record_event(self, event: MessageEvent) -> bool:
+        """写入事件表；重复事件返回 False。事件库异常降级为不记录但照常投递。"""
+        store = self.event_store
+        if store is None:
+            return True
+        try:
+            event_id = store.record(
+                event,
+                principal_id=self._owner_of(event),
+                space_id=event.group_id,
+            )
+        except Exception:  # noqa: BLE001 — 事件记录失败不阻断入站
+            logger.warning("事件记录失败: reason=event_store_error")
+            return True
+        if event_id is None:
+            logger.info("重复入站事件已丢弃: reason=event_dedup")
+            return False
+        self._event_ids[event.event_id] = event_id
+        while len(self._event_ids) > _MAX_EVENT_ID_CACHE:
+            self._event_ids.popitem(last=False)
+        return True
+
+    def _persisted_event_id(self, event: MessageEvent) -> str | None:
+        """内存事件 id（evt-...）对应的持久化事件 id（ev-...）；未记录时为 None。"""
+        return self._event_ids.get(event.event_id)
+
+    def _evidence_ids(self, event: MessageEvent) -> list[str]:
+        """写记忆证据链用的事件 id 列表；事件未落盘时为空（不伪造来源）。"""
+        event_id = self._event_ids.get(event.event_id)
+        return [event_id] if event_id else []
+
+    def _mark_event(self, event: MessageEvent, status: str) -> None:
+        """回写事件处理状态；状态更新失败只记原因，不阻断主链路。"""
+        store = self.event_store
+        event_id = self._event_ids.get(event.event_id)
+        if store is None or not event_id:
+            return
+        try:
+            store.mark_processed(event_id, status)
+        except Exception:  # noqa: BLE001 — 状态回写失败不阻断主链路
+            logger.warning("事件状态更新失败: reason=event_store_error")
+
+    def _mark_dropped(
+        self, before: Sequence[MessageEvent], after: Sequence[MessageEvent]
+    ) -> None:
+        """插件接管并丢弃的事件记为 skipped。"""
+        kept = {event.event_id for event in after}
+        for event in before:
+            if event.event_id not in kept:
+                self._mark_event(event, "skipped")
+
     def submit(self, event: MessageEvent) -> None:
-        """唯一入站收口：先刷新静默状态，再入注意力队列。"""
+        """唯一入站收口：先记事件去重，再刷新静默状态并放入注意力队列。"""
+        if not self._record_event(event):
+            self._release_target(event)
+            return
         key = self._key_for(event)
         owner = self._owner_of(event)
         self._remember_identity(event)
@@ -484,7 +561,9 @@ class AgentCore(AgentDeliveryMixin):
         if not batch:
             return Decision(action="silence", reason="没有消息唤醒忆梦")
         if self._plugins is not None:
-            batch = await self._plugins.filter_inbound(batch)
+            kept = await self._plugins.filter_inbound(batch)
+            self._mark_dropped(batch, kept)
+            batch = kept
             if not batch:
                 return Decision(action="silence", reason="消息已由插件处理")
         batch = self._drop_stray_commands(batch)
@@ -506,6 +585,7 @@ class AgentCore(AgentDeliveryMixin):
                     logger.error("会话 %s 连续 %d 轮处理失败，丢弃本批 %d 条消息", key, count, len(events))
                     for event in events:
                         self._release_target(event)
+                        self._mark_event(event, "failed")
                     continue
                 self._group_failures[key] = count
                 logger.exception("会话 %s 本轮处理失败，消息已放回队列", key)
@@ -524,6 +604,9 @@ class AgentCore(AgentDeliveryMixin):
         自己处理这一条则结果确定。指令与钩子照常先跑。
         """
         key = self._key_for(event)
+        if not self._record_event(event):
+            self._release_target(event)
+            return Decision(action="silence", reason="重复事件")
         owner = self._owner_of(event)
         self._remember_identity(event)
         if self.proactive is not None:
@@ -538,10 +621,11 @@ class AgentCore(AgentDeliveryMixin):
         if not self._absorb_asleep(events):
             return Decision(action="silence", reason="这条消息没有唤醒忆梦")
         if self._plugins is not None:
-            remaining = await self._plugins.filter_inbound(events)
+            remaining = list(await self._plugins.filter_inbound(events))
+            self._mark_dropped(events, remaining)
             if not remaining:
                 return Decision(action="silence", reason="消息已由插件处理")
-            events = list(remaining)
+            events = remaining
         events = self._drop_stray_commands(events)
         if not events:
             return Decision(action="silence", reason="这条没登记的指令不交给模型")
@@ -568,6 +652,7 @@ class AgentCore(AgentDeliveryMixin):
         for event in strays:
             logger.info("未登记的指令，本轮不交给模型: reason=unknown_command")
             self._release_target(event)
+            self._mark_event(event, "skipped")
         return [event for event in events if event.event_id not in stray_ids]
 
     def _absorb_asleep(self, events: list[MessageEvent]) -> list[MessageEvent]:
@@ -585,6 +670,7 @@ class AgentCore(AgentDeliveryMixin):
                 self._key_for(event), {"role": "user", "content": event.describe()}
             )
             self._release_target(event)
+            self._mark_event(event, "skipped")
         return woken
 
     def _remember_identity(self, event: MessageEvent) -> None:
@@ -670,7 +756,9 @@ class AgentCore(AgentDeliveryMixin):
         if not remaining:
             return None
         if self._plugins is not None:
-            remaining = await self._plugins.filter_inbound(remaining)
+            filtered = list(await self._plugins.filter_inbound(remaining))
+            self._mark_dropped(remaining, filtered)
+            remaining = filtered
             if not remaining:
                 return Decision(action="silence", reason="消息已由插件处理")
         remaining = self._drop_stray_commands(remaining)
@@ -695,6 +783,8 @@ class AgentCore(AgentDeliveryMixin):
                     self.conversation_store.append_pair(LEGACY_KEY, event.content, decision.reply)
                     await self._remember_user_message(event)
                     await self._remember_reply(event, decision.reply)
+        for event in remaining:
+            self._mark_event(event, "processed")
         return decision if events else None
 
     async def _run_group(
@@ -711,6 +801,7 @@ class AgentCore(AgentDeliveryMixin):
         # 否则官方平台的 msg_id 会一直滞留到目标表上限
         for event in events:
             self._release_target(event)
+            self._mark_event(event, "processed")
         return decision
 
     async def _decide_group(
@@ -1035,6 +1126,12 @@ class AgentCore(AgentDeliveryMixin):
                 logger.warning("关闭 TTS 连接失败")
             self._tts = None
             self._tts_config = None
+        if self.event_store is not None:
+            try:
+                self.event_store.close()
+            except Exception:  # noqa: BLE001 — 关闭事件库失败不影响停机
+                logger.warning("关闭事件库失败")
+            self.event_store = None
         logger.info("忆梦大脑已停止")
 
     async def _heartbeat_loop(self) -> None:

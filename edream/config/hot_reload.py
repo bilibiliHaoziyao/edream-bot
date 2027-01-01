@@ -34,6 +34,7 @@ _RESTART_REQUIRED_FIELDS = frozenset(
         "webui.enabled",
         "webui.host",
         "webui.port",
+        "events.persist",  # EventStore 启动时装配
     }
 )
 # 列表元素是数据类的字段：热更时要把补丁里的 dict 还原成实例（运行时按属性读取）

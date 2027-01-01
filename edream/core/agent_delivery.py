@@ -98,7 +98,12 @@ class AgentDeliveryMixin:
             meta = build_memory_metadata(event, "user_message")
             if owner != event.user_id:
                 meta["user_id"] = owner
-            await memory.add(event.content, user_id=owner, metadata=meta)
+            await memory.add(
+                event.content,
+                user_id=owner,
+                metadata=meta,
+                evidence_event_ids=self._evidence_ids(event),  # type: ignore[attr-defined]
+            )
         except Exception:  # noqa: BLE001 — 只记原因，不记记忆正文或身份
             logger.warning("长期记忆写入失败: reason=memory_write_error")
 
@@ -117,7 +122,13 @@ class AgentDeliveryMixin:
             meta = build_memory_metadata(event, memory_type)
             if owner != event.user_id:
                 meta["user_id"] = owner
-            await memory.add(reply, user_id=owner, metadata=meta)
+            # 主动消息没有对应的入站事件，_evidence_ids 返回空列表，不伪造来源
+            await memory.add(
+                reply,
+                user_id=owner,
+                metadata=meta,
+                evidence_event_ids=self._evidence_ids(event),  # type: ignore[attr-defined]
+            )
         except Exception:  # noqa: BLE001 — 只记原因，不记记忆正文或身份
             logger.warning("长期记忆写入失败: reason=memory_write_error")
 

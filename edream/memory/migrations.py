@@ -250,6 +250,42 @@ def _backfill_legacy_identity(conn: sqlite3.Connection) -> None:
                 )
 
 
+# 版本 3（事件域）：events / memory_evidence（0.7.1）
+_EVENTS_DDL_SQL = """
+CREATE TABLE IF NOT EXISTS events (
+    event_id            TEXT PRIMARY KEY,
+    platform            TEXT NOT NULL DEFAULT '',
+    platform_event_id   TEXT NOT NULL DEFAULT '',
+    event_type          TEXT NOT NULL DEFAULT 'message',
+    source_principal_id TEXT NOT NULL DEFAULT '',
+    participant_ids     TEXT NOT NULL DEFAULT '[]',
+    space_id            TEXT NOT NULL DEFAULT '',
+    occurred_at         REAL NOT NULL,
+    received_at         REAL NOT NULL,
+    content             TEXT,
+    content_reference   TEXT,
+    metadata            TEXT NOT NULL DEFAULT '{}',
+    processing_status   TEXT NOT NULL DEFAULT 'received',
+    dedup_hash          TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_events_dedup
+    ON events(platform, platform_event_id)
+    WHERE platform_event_id != '';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_events_hash ON events(dedup_hash);
+CREATE INDEX IF NOT EXISTS idx_events_space_time ON events(space_id, occurred_at);
+CREATE TABLE IF NOT EXISTS memory_evidence (
+    evidence_id       TEXT PRIMARY KEY,
+    memory_id         INTEGER NOT NULL,
+    event_id          TEXT,
+    evidence_type     TEXT NOT NULL DEFAULT 'quoted',
+    evidence_strength REAL NOT NULL DEFAULT 1.0,
+    created_at        REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_evidence_memory ON memory_evidence(memory_id);
+CREATE INDEX IF NOT EXISTS idx_memory_evidence_event ON memory_evidence(event_id);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="baseline", steps=(_BASELINE_SQL,)),
     Migration(
@@ -261,6 +297,11 @@ MIGRATIONS: tuple[Migration, ...] = (
             _backfill_legacy_identity,
         ),
         backup_tag="0.7.0",
+    ),
+    Migration(
+        version=3,
+        name="events",
+        steps=(_EVENTS_DDL_SQL,),
     ),
 )
 

@@ -245,6 +245,7 @@ class BaseAdapter(ABC):
             images=tuple(parsed.images),
             videos=tuple(parsed.videos),
             platform_type=self.platform_type or self.platform,
+            platform_event_id=parsed.msg_id,
         )
         if len(self._targets) >= _MAX_PENDING_TARGETS:
             # 淘汰最早一批记录（dict 保持插入序）

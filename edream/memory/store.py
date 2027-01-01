@@ -12,6 +12,7 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -173,6 +174,7 @@ class LongTermMemory:
         text: str,
         user_id: str,
         metadata: dict | None = None,
+        evidence_event_ids: list[str] | None = None,
     ) -> int:
         """写入一条长期记忆，返回记录 id。"""
         if not isinstance(text, str) or not text.strip():
@@ -203,9 +205,26 @@ class LongTermMemory:
                 resolve_principal_id(self._conn, user_id),
             ),
         )
+        memory_id = int(cursor.lastrowid or 0)
+        self._write_evidence(memory_id, evidence_event_ids)
         self._conn.commit()
         self._bump_version()
-        return int(cursor.lastrowid or 0)
+        return memory_id
+
+    def _write_evidence(self, memory_id: int, event_ids: list[str] | None) -> None:
+        """同事务写入记忆证据链；事件 id 为空则跳过（旧数据不伪造来源）。"""
+        if not event_ids or memory_id <= 0:
+            return
+        now = time.time()
+        for event_id in dict.fromkeys(event_ids):
+            if not event_id:
+                continue
+            self._conn.execute(
+                "INSERT INTO memory_evidence "
+                "(evidence_id, memory_id, event_id, evidence_type, evidence_strength, created_at) "
+                "VALUES (?, ?, ?, 'quoted', 1.0, ?)",
+                (f"me-{uuid.uuid4().hex}", memory_id, event_id, now),
+            )
 
     # ---------- 版本号（记忆有更新时递增，供 system prompt 重注入） ----------
 
