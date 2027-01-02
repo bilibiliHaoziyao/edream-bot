@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from edream.adapters.base import ParsedInbound, QQAdapter, ReplyTarget
-from edream.config import AppConfig, ConversationConfig, MemoryConfig, ReplyConfig, WakeConfig
+from edream.config import (
+    AppConfig,
+    ConversationConfig,
+    MemoryConfig,
+    ReplyConfig,
+    WakeConfig,
+)
 from edream.core import AgentCore, MessageEvent
 from edream.core.wake import (
     evaluate,
@@ -234,8 +240,10 @@ async def test_unwoken_message_skips_memory_and_relation(tmp_path):
         # 对照：被 @ 的消息才会写记忆、算互动
         adapter.ingest(ParsedInbound("group", "555", "u1", "忆梦你好", msg_id="m2", is_at=True))
         await agent.run_once()
+        owner = agent._owner_of(MessageEvent("qq", "u1", "x"))
+        assert owner.startswith("pr_")
         assert agent.memory.count() > 0
-        assert profiles.get("u1")["interactions"] == 1
+        assert profiles.get(owner)["interactions"] == 1
     finally:
         await agent.stop()
         profiles.close()

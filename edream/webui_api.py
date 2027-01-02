@@ -9,12 +9,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import dataclasses
 import json
 import logging
-import asyncio
 import os
 import re
 import secrets
@@ -39,12 +39,12 @@ from edream.config import (
     ProviderConfig,
     dump_config_toml,
 )
-from edream.config.presets import PRESET_KEYS, apply_preset, preset_status
-from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
 from edream.config.loader import LEGACY_PROVIDER_ID
+from edream.config.persona_default import DEFAULT_PERSONA_PROMPT
+from edream.config.presets import PRESET_KEYS, apply_preset, preset_status
 from edream.core.agent import AgentCore
 from edream.core.alerts import MailError, build_test_email, send_mail_async
-from edream.core.conversation import build_session_key
+from edream.core.events import MessageEvent
 from edream.core.relation import ScoreDelta
 from edream.emotion.engine import EmotionState
 from edream.llm import (
@@ -128,7 +128,7 @@ def save_config_file(saved_config: dict[str, Any], path: Path) -> bool:
             logging.getLogger("edream.webui").warning("配置权限收紧失败: %s", path)
         os.replace(temp, path)
         return True
-    except Exception:  # noqa: BLE001 — 落盘失败（含 TOML 渲染失败）不能把请求打成 500
+    except Exception:
         temp.unlink(missing_ok=True)
         logging.getLogger("edream.webui").warning("配置落盘失败: %s", path, exc_info=True)
         return False
@@ -808,7 +808,7 @@ def create_webui_app(
         """人设微调：5–10 条他人消息 + 期望输出 → 生成人设补充建议，可选直接应用。"""
         from edream.memory.persona_tune import tune_persona
 
-        llm = agent._llm  # noqa: SLF001 — WebUI 与 Agent 共用当前模型
+        llm = agent._llm
         try:
             result = await tune_persona(
                 llm, config.persona.prompt, list(body.messages), body.expected
@@ -1093,14 +1093,14 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail=f"模型服务配置不合法: {exc}")
         try:
             await built.close()
-        except Exception:  # noqa: BLE001 — 关闭校验用的连接失败不影响结果
+        except Exception:
             logging.getLogger("edream.webui").warning("关闭校验用的模型服务连接失败", exc_info=True)
 
     async def _reload_llm() -> str:
         """热切换到当前服务；失败时配置已落盘，返回一句警告给界面（路由器保持原服务不动）。"""
         try:
             await agent.reload_llm()
-        except Exception as exc:  # noqa: BLE001 — 配置已保存，不能把请求打成 500
+        except Exception as exc:
             logging.getLogger("edream.webui").warning("模型服务热切换失败", exc_info=True)
             return f"模型服务已保存，但切换失败：{exc}"
         return ""
@@ -1172,7 +1172,11 @@ def create_webui_app(
     @app.get("/api/providers/deepseek-status", dependencies=[Depends(auth)])
     async def providers_deepseek_status() -> dict[str, Any]:
         """DeepSeek 当前时段（高峰 / 空闲）与账户余额；其它服务只返回 is_deepseek=False。"""
-        from edream.llm.deepseek_status import fetch_balance, is_deepseek_base, peak_state
+        from edream.llm.deepseek_status import (
+            fetch_balance,
+            is_deepseek_base,
+            peak_state,
+        )
 
         current = config.llm.active_provider()
         state = peak_state()
@@ -1314,6 +1318,28 @@ def create_webui_app(
     async def logs(tail: int = Query(200, ge=1, le=_LOG_BUFFER_SIZE)) -> list[dict[str, Any]]:
         return log_handler.tail(tail)
 
+    def _owner_key(user_id: str) -> str:
+        """管理侧外部 user_id → 内部 principal（有 console 绑定时）；没有则原样返回。"""
+        raw = str(user_id or "").strip()
+        if not raw or agent.identity is None:
+            return raw
+        try:
+            binding = agent.identity.find_active_binding("console", "", raw)
+        except Exception:  # noqa: BLE001 — 身份查询失败按原值过滤
+            return raw
+        return binding.principal_id if binding is not None else raw
+
+    def _group_key(group_id: str) -> str:
+        """管理侧外部群号 → 内部空间键（有 console 群空间时）；没有则原样返回。"""
+        raw = str(group_id or "").strip()
+        if not raw or agent.identity is None:
+            return raw
+        try:
+            space = agent.identity.get_or_create_space("console", "", raw)
+        except Exception:  # noqa: BLE001 — 空间解析失败按原值
+            return raw
+        return str(space.space_id or "") or raw
+
     @app.get("/api/conversations", dependencies=[Depends(auth)])
     async def conversations(
         user_id: str = Query("", description="按用户过滤（短期会话与长期记忆都只给这个用户）；留空返回全部"),
@@ -1321,20 +1347,14 @@ def create_webui_app(
     ) -> dict[str, Any]:
         store = agent.conversation_store
         if user_id:
-            key = build_session_key(
-                "private",
-                user_id,
-                "",
-                private_isolated=config.conversation.private_isolated,
-                compat_mode=not config.conversation.enabled,
-            )
+            key = agent._key_for(MessageEvent(platform="console", user_id=user_id, content=""))
             recent = store.get_history(key)[-limit:]
         else:
             recent = agent.history[-limit:]
         short_term = [{"role": m["role"], "content": m["content"]} for m in recent]
         long_term: list[dict[str, Any]] = []
         if agent.memory is not None:
-            hits = agent.memory.recent(limit=limit, user_id=user_id or None)
+            hits = agent.memory.recent(limit=limit, user_id=_owner_key(user_id) or None)
             long_term = [
                 {
                     "text": hit.text,
@@ -1350,7 +1370,7 @@ def create_webui_app(
         if not key or not 1 <= limit <= 100:
             raise HTTPException(status_code=400, detail="会话键不存在或 limit 越界")
         store = agent.conversation_store
-        if key not in store.keys():
+        if key not in store.keys():  # noqa: SIM118 — ConversationStore 不是可迭代字典
             raise HTTPException(status_code=400, detail="会话键不存在或 limit 越界")
         history = store.get_history(key)[-limit:]
         return {
@@ -1395,20 +1415,21 @@ def create_webui_app(
         if memory is None:
             return {"items": [], "total": 0, "version": 0, "insights": []}
         query = q.strip()
+        user_key = _owner_key(user_id) or None
         if query:
             if search:
                 hits = await memory.search_admin(query, top_k=limit)
             else:
                 hits = [
                     hit
-                    for hit in memory.list(limit=200, offset=0, user_id=user_id or None)
+                    for hit in memory.list(limit=200, offset=0, user_id=user_key)
                     if query in hit.text
                 ][:limit]
         else:
-            hits = memory.list(limit=limit, offset=offset, user_id=user_id or None)
+            hits = memory.list(limit=limit, offset=offset, user_id=user_key)
         return {
             "items": [_memory_item(hit) for hit in hits],
-            "total": memory.count(user_id or None),
+            "total": memory.count(user_key),
             "version": memory.version(),
             "insights": memory.list_insights(),
         }
@@ -1427,8 +1448,11 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail="记忆文本过长")
         chat_type = body.chat_type if body.chat_type in ("private", "group") else "private"
         group_id = body.group_id.strip() if chat_type == "group" else ""
+        owner = _owner_key(user_id)
+        if chat_type == "group" and group_id:
+            group_id = _group_key(group_id)
         metadata = {
-            "user_id": user_id,
+            "user_id": owner,
             "sender_name": body.sender_name.strip(),
             "chat_type": chat_type,
             "group_id": group_id,
@@ -1437,7 +1461,7 @@ def create_webui_app(
         from edream.memory.store import MemoryDimensionError
 
         try:
-            memory_id = await memory.add(text, user_id=user_id, metadata=metadata)
+            memory_id = await memory.add(text, user_id=owner, metadata=metadata)
         except (ValueError, MemoryDimensionError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         hit = memory.get(memory_id)
@@ -1491,6 +1515,41 @@ def create_webui_app(
             raise HTTPException(status_code=404, detail="记忆不存在")
         return {"deleted": True, "version": memory.version()}
 
+    def social_store():
+        from edream.memory.social import SocialStore
+
+        if not config.webui.token:
+            raise HTTPException(status_code=403, detail="查看和撤销记录需要配置 webui.token")
+        if agent.memory is None:
+            raise HTTPException(status_code=400, detail="长期记忆未启用")
+        return SocialStore(config.memory.db_path)
+
+    @app.get("/api/social", dependencies=[Depends(auth)])
+    async def social(space_id: str = "") -> dict[str, Any]:
+        store = social_store()
+        try:
+            if not space_id:
+                rows = store.db.execute(
+                    "SELECT space_id, adapter_instance_id, external_space_id FROM chat_spaces "
+                    "WHERE space_id IN (SELECT space_id FROM relations UNION "
+                    "SELECT space_id FROM shared_experiences) ORDER BY adapter_instance_id"
+                )
+                return {"spaces": [dict(row) for row in rows]}
+            return {"relations": store.list(space_id), "experiences": store.list_experiences(space_id)}
+        finally:
+            store.close()
+
+    @app.delete("/api/social/{space_id}/{record_id}", dependencies=[Depends(auth)])
+    async def revoke_social(space_id: str, record_id: str) -> dict[str, bool]:
+        store = social_store()
+        try:
+            revoke = store.revoke_experience if record_id.startswith("exp_") else store.revoke
+            if not revoke(space_id, record_id):
+                raise HTTPException(status_code=404, detail="记录不存在或已撤销")
+            return {"revoked": True}
+        finally:
+            store.close()
+
     @app.get("/api/relations", dependencies=[Depends(auth)])
     async def relations(limit: int = 20) -> dict[str, Any]:
         if not 1 <= limit <= 100:
@@ -1537,6 +1596,7 @@ def create_webui_app(
         user_id = body.user_id.strip()
         if not user_id:
             raise HTTPException(status_code=400, detail="user_id 不能为空")
+        key = _owner_key(user_id)
         if not body.reason.strip():
             raise HTTPException(status_code=400, detail="reason 不能为空")
         limit = config.relation.delta_limit
@@ -1546,14 +1606,14 @@ def create_webui_app(
         if engine is None:
             raise HTTPException(status_code=400, detail="关系系统未启用")
         state = engine.apply(
-            user_id,
+            key,
             ScoreDelta(
                 body.affinity_delta, body.trust_delta, body.reason.strip(), "rule"
             ),
             time.time(),
         )
         return {
-            "user_id": user_id,
+            "user_id": key,
             "affinity": state.affinity,
             "trust": state.trust,
             "score": state.score,
@@ -1669,8 +1729,6 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail="message 不能为空")
         if len(message) > _MAX_CHAT_CHARS:
             raise HTTPException(status_code=400, detail=f"消息超过 {_MAX_CHAT_CHARS} 字上限")
-        from edream.core.events import MessageEvent
-
         event = MessageEvent(platform="console", user_id=user_id, content=message)
         delivered: list[str] = []
         console_waiters[event.event_id] = delivered
@@ -1855,13 +1913,13 @@ def create_webui_app(
             raise HTTPException(status_code=404, detail=f"插件 {name} 不存在")
         manager = _manager()
         try:
-            values = manager.set_plugin_config(name, dict(body.values))
+            manager.set_plugin_config(name, dict(body.values))
         except PluginError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         # 配置改了要让插件读到新值：重载插件（失败只记日志，配置仍保留）
         try:
             await manager.reload(name)
-        except Exception:  # noqa: BLE001 — 配置已保存，重载失败不回显 500
+        except Exception:
             logging.getLogger("edream.webui").warning("插件 %s 配置已保存但重载失败", name, exc_info=True)
         return {"saved": True, "config": manager.config_schema(name)}
 

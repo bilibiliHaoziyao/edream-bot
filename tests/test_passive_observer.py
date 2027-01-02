@@ -197,7 +197,9 @@ async def test_candidate_becomes_memory_only_after_policy_pass(tmp_path):
         "SELECT content, scope_type, scope_id, sensitivity, status FROM memory_records",
     )
     assert len(rows) == 1
-    assert rows[0] == ("我叫小明，我喜欢吃苹果", "space", "555", "normal", "active")
+    space = agent.identity.get_space_by_external("qq", "qq", "555") if agent.identity else None
+    expected_scope = space.space_id if space is not None else "555"
+    assert rows[0] == ("我叫小明，我喜欢吃苹果", "space", expected_scope, "normal", "active")
     assert _rows(tmp_path / "mem.db", "SELECT status FROM memory_candidates") == [("accepted",)]
     await agent.stop()
 

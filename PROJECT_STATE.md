@@ -4,6 +4,8 @@
 
 ## 当前阶段
 
+**核心 0.7.4 本地已完成，尚未发布**：身份与群空间隔离、观察关闭保护、反思筛选、v7 单向关系、v8 共同经历和管理端查询/撤销已实现。仅接受内部显式确认的记录，不接入聊天或主动消息。2027-01-02 本地 pytest 1202 通过、1 跳过、4 警告；本版变更文件 Ruff 检查通过，WebUI 已通过本地空间切换和撤销交互验收；全库 Ruff 仍有 286 项历史诊断。`edream-0.7.4` wheel 与 sdist 已构建到工作区外的 `/tmp/edream074dist/`，尚未提交、推送、打 tag 或发布。
+
 **核心 0.7.3.1 已发布**：`main` = 8593f34（PR #18 squash 合并），tag `v0.7.3.1` 已推，Release 已上传 `edream-0.7.3.1-py3-none-any.whl` / `edream-0.7.3.1.tar.gz` / `edream-core-win64.zip` + `.sha256`；CI 与 Launcher Build 均成功。启动器仍为 1.1.0.0 不变。日常开发在 `develop`（已合并 main 回 develop，`d50046e`）。
 
 上一版本 **0.7.3 已正式发布**：`main` = 5692796，tag `v0.7.3`，Release 已上传资产；GitHub Actions 的 CI 与 Launcher Build 均成功。

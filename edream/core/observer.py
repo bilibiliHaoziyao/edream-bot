@@ -302,6 +302,123 @@ class PassiveObserver:
             return ""
         return str(getattr(space, "policy_id", "") or "") if space is not None else ""
 
+    def _space_id_for(self, event: MessageEvent, group_id: str) -> str:
+        """外部群号 → 内部空间键；无身份库时沿用外部群号，解析失败返回空串（失败关闭）。"""
+        identity = self._identity
+        if identity is None:
+            return group_id
+        creator = getattr(identity, "get_or_create_space", None)
+        if not callable(creator):
+            return group_id
+        try:
+            space = creator(event.platform, event.platform_type or event.platform, group_id)
+        except Exception:  # noqa: BLE001 — 空间不可确认时关闭该群观察
+            logger.warning("群观察空间解析失败，已跳过: reason=space_error")
+            return ""
+        return str(getattr(space, "space_id", "") or "")
+
+    def _space_policy_id_by_space(self, space_id: str) -> str:
+        """按内部空间键查 policy_id；没有身份库或查不到时返回空串。"""
+        identity = self._identity
+        if identity is None:
+            return ""
+        getter = getattr(identity, "get_space", None)
+        if not callable(getter):
+            return ""
+        try:
+            space = getter(space_id)
+        except Exception:  # noqa: BLE001 — 查不到 space 不影响观察判定
+            return ""
+        return str(getattr(space, "policy_id", "") or "") if space is not None else ""
+
+    def _group_config_for_space(self, space_id: str) -> GroupConversationConfig | None:
+        """按内部空间键反查外部群号再取群配置；无身份库时空间键即外部群号。"""
+        identity = self._identity
+        external = space_id
+        if identity is not None:
+            getter = getattr(identity, "get_space", None)
+            if callable(getter):
+                try:
+                    space = getter(space_id)
+                except Exception:  # noqa: BLE001 — 反查失败按群号原样查
+                    space = None
+                if space is not None:
+                    external = str(getattr(space, "external_space_id", "") or "") or space_id
+        return self._group_config(external)
+
+    def _external_id_for(self, space_id: str) -> str:
+        """内部空间键反查外部群号；无身份库或查不到时原样返回。"""
+        identity = self._identity
+        if identity is None:
+            return space_id
+        getter = getattr(identity, "get_space", None)
+        if not callable(getter):
+            return space_id
+        try:
+            space = getter(space_id)
+        except Exception:  # noqa: BLE001 — 反查失败按原值比较
+            return space_id
+        if space is None:
+            return space_id
+        return str(getattr(space, "external_space_id", "") or "") or space_id
+
+    def _space_ids_for_external(self, external_id: str) -> set[str]:
+        """按外部群号列出所有平台的内部空间键（跨平台隔离，用于状态展示与反查）。"""
+        if not external_id:
+            return set()
+        try:
+            rows = self._conn.execute(
+                "SELECT space_id FROM chat_spaces WHERE external_space_id = ?",
+                (external_id,),
+            ).fetchall()
+        except sqlite3.Error:
+            return set()
+        return {str(row[0]) for row in rows if row[0]}
+
+    def _is_group_off(self, space_id: str, external_id: str = "") -> bool:
+        """关闭状态命中判断：按内部空间键精确命中；旧版按外部群号写的行仍按群号兜底（失败关闭）。"""
+        if space_id and space_id in self._group_off:
+            return True
+        return bool(external_id and external_id in self._group_off)
+
+    def _resolve_space_id(
+        self, group_id: str, platform: str = "", platform_type: str = ""
+    ) -> str:
+        """外部群号 → 内部空间键。
+
+        无身份库时沿用外部群号；有身份库时必须能按平台确认空间，否则返回空串（失败关闭），
+        不把「群号相同但平台未知」当成同一个空间。
+        """
+        identity = self._identity
+        if identity is None:
+            return group_id
+        if not platform:
+            matches = self._space_ids_for_external(group_id)
+            if len(matches) == 1:
+                return next(iter(matches))
+            if len(matches) > 1:
+                # 多个平台共用同一个群号：无法判断要关哪一个，拒绝而不是乱关
+                return ""
+            # 身份库还没有该群的任何空间：按群号记一条遗留键，观察时按外部群号兜底命中
+            return group_id
+        getter = getattr(identity, "get_space_by_external", None)
+        if callable(getter):
+            try:
+                space = getter(platform, platform_type or platform, group_id)
+            except Exception:  # noqa: BLE001 — 查不到按空间不可确认处理
+                space = None
+            if space is not None:
+                return str(getattr(space, "space_id", "") or "")
+        creator = getattr(identity, "get_or_create_space", None)
+        if not callable(creator):
+            return ""
+        try:
+            space = creator(platform, platform_type or platform, group_id)
+        except Exception:  # noqa: BLE001 — 空间不可确认时失败关闭
+            logger.warning("群空间解析失败，已跳过: reason=space_error")
+            return ""
+        return str(getattr(space, "space_id", "") or "")
+
     def policy_for(self, event: MessageEvent) -> GroupObservationPolicy:
         """该消息所属群的观察策略（桌面配置 + space policy_id）。"""
         group_id = event.group_id if event.chat_type == "group" else ""
@@ -325,7 +442,8 @@ class PassiveObserver:
         if event.chat_type != "group" or not event.group_id:
             return None
         group_id = str(event.group_id)
-        if group_id in self._group_off:
+        space_id = self._space_id_for(event, group_id)
+        if not space_id or self._is_group_off(space_id, group_id):
             return None
         cfg = self._group_config(group_id)
         policy = GroupObservationPolicy.from_config(
@@ -344,12 +462,13 @@ class PassiveObserver:
         now = self._clock()
         expires_at = now + int(cfg.observe_retention_hours) * 3600.0
         summary = content if len(content) <= SUMMARY_MAX_CHARS else content[:SUMMARY_MAX_CHARS]
+        persisted_event_id = str(event_id or event.event_id or "")
         observation = Observation(
             obs_id=_new_obs_id(),
-            space_id=group_id,
-            event_id=str(event_id or event.event_id or ""),
+            space_id=space_id,
+            event_id=persisted_event_id,
             principal_id=speaker,
-            content_hash=_content_hash(group_id, str(event.event_id or ""), content),
+            content_hash=_content_hash(space_id, persisted_event_id, content),
             summary=summary,
             observed_at=now,
             expires_at=expires_at,
@@ -374,7 +493,7 @@ class PassiveObserver:
             if cursor.rowcount == 0:
                 self._conn.rollback()
                 return None
-            self._trim_buffer(group_id, max(1, int(cfg.observe_max_buffer)))
+            self._trim_buffer(space_id, max(1, int(cfg.observe_max_buffer)))
             self._conn.commit()
         except Exception:  # noqa: BLE001 — 观察写入失败不阻断主流程
             self._conn.rollback()
@@ -506,12 +625,21 @@ class PassiveObserver:
                 result["rejected"] += 1
                 continue
             # 群观察已被 /observe off 关闭：积压候选一并作废，绝不再写长期记忆
-            if observation.space_id in self._group_off:
+            if self._is_group_off(
+                observation.space_id, self._external_id_for(observation.space_id)
+            ):
                 self._set_candidate_status(candidate.cand_id, "rejected")
                 result["rejected"] += 1
                 continue
-            cfg = self._group_config(observation.space_id)
-            group_policy = GroupObservationPolicy.from_config(cfg)
+            cfg = self._group_config_for_space(observation.space_id)
+            group_policy = GroupObservationPolicy.from_config(
+                cfg, space_policy_id=self._space_policy_id_by_space(observation.space_id)
+            )
+            if not group_policy.observe_enabled:
+                # 群配置已关闭/移除：排队中的候选同样作废，不落长期记忆
+                self._set_candidate_status(candidate.cand_id, "rejected")
+                result["rejected"] += 1
+                continue
             decision = group_policy.check_candidate(
                 candidate, space_id=observation.space_id, policy=policy, now=at
             )
@@ -533,7 +661,7 @@ class PassiveObserver:
             }
             evidence = [observation.event_id] if observation.event_id else None
             try:
-                await memory.add(
+                written_id = await memory.add(
                     candidate.content,
                     user_id=target,
                     metadata=metadata,
@@ -548,6 +676,17 @@ class PassiveObserver:
                 )
             except Exception:  # noqa: BLE001 — 写记忆失败保持 pending，下轮再试
                 self._conn.rollback()
+                continue
+            # 审核写入期间可能被 /observe off 打断：写入完成后复检，已关闭则立即撤回
+            if self._is_group_off(
+                observation.space_id, self._external_id_for(observation.space_id)
+            ):
+                try:
+                    memory.delete(written_id)
+                except Exception:  # noqa: BLE001 — 撤回失败仍需把候选置为拒绝
+                    logger.warning("关闭观察后撤回写入记忆失败: reason=rollback_error")
+                self._set_candidate_status(candidate.cand_id, "rejected")
+                result["rejected"] += 1
                 continue
             self._set_candidate_status(candidate.cand_id, "accepted")
             self._conn.execute(
@@ -601,31 +740,56 @@ class PassiveObserver:
         self._conn.commit()
         return removed
 
-    def set_group_off(self, group_id: str, principal_id: str) -> bool:
+    def set_group_off(
+        self,
+        group_id: str,
+        principal_id: str,
+        *,
+        platform: str = "",
+        platform_type: str = "",
+    ) -> bool:
         """群成员 /observe off：0.7.3 先按配置白名单（allow_principals）近似管理员。
 
-        关闭状态写入 ``group_observe_state``（迁移 v6）：重启后仍然有效，
-        同时把该群待审核候选立即作废。
+        先解析到内部空间键并持久化到 ``group_observe_state``（迁移 v6），成功后才更新
+        内存态并作废排队候选；空间不可确认或未持久化时返回 False，不谎报关闭成功。
         """
-        cfg = self._group_config(group_id)
+        key = self._resolve_space_id(group_id, platform, platform_type)
+        if not key:
+            logger.warning("群观察关闭跳过: reason=space_unresolved")
+            return False
+        cfg = self._group_config_for_space(key)
         policy = GroupObservationPolicy.from_config(cfg)
         if not policy.can_manage(principal_id):
             return False
-        self._group_off.add(group_id)
-        self._save_group_state(group_id, True, principal_id)
-        self._reject_pending_for_space(group_id)
+        if not self._save_group_state(key, True, principal_id):
+            return False
+        self._group_off.add(key)
+        self._reject_pending_for_space(key)
         return True
 
-    def set_group_on(self, group_id: str, principal_id: str) -> bool:
-        cfg = self._group_config(group_id)
+    def set_group_on(
+        self,
+        group_id: str,
+        principal_id: str,
+        *,
+        platform: str = "",
+        platform_type: str = "",
+    ) -> bool:
+        key = self._resolve_space_id(group_id, platform, platform_type)
+        if not key:
+            logger.warning("群观察开启跳过: reason=space_unresolved")
+            return False
+        cfg = self._group_config_for_space(key)
         policy = GroupObservationPolicy.from_config(cfg)
         if not policy.can_manage(principal_id):
             return False
-        self._group_off.discard(group_id)
-        self._save_group_state(group_id, False, principal_id)
+        if not self._save_group_state(key, False, principal_id):
+            return False
+        self._group_off.discard(key)
         return True
 
-    def _save_group_state(self, space_id: str, observe_off: bool, principal_id: str) -> None:
+    def _save_group_state(self, space_id: str, observe_off: bool, principal_id: str) -> bool:
+        """写关闭状态；失败回滚并返回 False（调用方不得据此改动内存态）。"""
         try:
             self._conn.execute(
                 "INSERT INTO group_observe_state "
@@ -635,12 +799,19 @@ class PassiveObserver:
                 (space_id, 1 if observe_off else 0, self._clock(), str(principal_id or "")),
             )
             self._conn.commit()
-        except Exception:  # noqa: BLE001 — 持久化失败只影响重启恢复，不影响当前运行态
+        except Exception:  # noqa: BLE001 — 持久化失败必须如实报错，不能假装关闭成功
             self._conn.rollback()
             logger.warning("群观察关闭状态持久化失败: reason=observe_state_error")
+            return False
+        return True
 
     def _reject_pending_for_space(self, space_id: str) -> int:
-        """关闭观察时把该群仍在排队的待审核候选全部作废（不留到关闭之后入库）。"""
+        """关闭观察时把该群仍在排队的待审核候选全部作废（不留到关闭之后入库）。
+
+        ``space_id`` 是内部空间键；无身份库时即外部群号，与 observation.space_id 一致。
+        """
+        if not space_id:
+            return 0
         cursor = self._conn.execute(
             "UPDATE memory_candidates SET status = 'rejected' WHERE status = 'pending' "
             "AND obs_id IN (SELECT obs_id FROM group_observations WHERE space_id = ?)",
@@ -651,13 +822,17 @@ class PassiveObserver:
 
     def enabled_groups(self) -> list[str]:
         groups = getattr(self._conversation, "groups", None) or {}
-        return sorted(
-            gid
-            for gid, cfg in groups.items()
-            if isinstance(cfg, GroupConversationConfig)
-            and cfg.observe_enabled
-            and gid not in self._group_off
-        )
+        result: list[str] = []
+        for gid, cfg in groups.items():
+            if not (isinstance(cfg, GroupConversationConfig) and cfg.observe_enabled):
+                continue
+            if self._is_group_off(gid, gid):
+                continue
+            spaces = self._space_ids_for_external(gid)
+            if spaces and all(sid in self._group_off for sid in spaces):
+                continue
+            result.append(gid)
+        return sorted(result)
 
     def list_observations(self, space_id: str = "", limit: int = 50) -> list[Observation]:
         sql = (

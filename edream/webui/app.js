@@ -2841,6 +2841,14 @@ async function renderMemories(view) {
         </div>
         <div class="panel-body flush" id="memory-list">${body}</div>
       </section>
+      <details class="fx-card panel" id="social-panel">
+        <summary class="panel-head">用户关系与共同经历</summary>
+        <div class="panel-body">
+          <label>群空间 <select id="social-space" disabled></select></label>
+          <p class="hint">每类最多显示 100 条有效记录。撤销不会删除原始证据。</p>
+          <div id="social-rows" aria-live="polite" style="overflow-wrap:anywhere"></div>
+        </div>
+      </details>
       <section class="fx-card panel">
         <header class="panel-head">${icon('i-activity', 'panel-icon')}<h3>反思要点（常驻注入）</h3>
           <div class="head-side"><span class="hint">这些要点会随记忆库版本变化重新注入 system prompt</span></div>
@@ -2852,6 +2860,59 @@ async function renderMemories(view) {
   }
 
   function bind() {
+    const panel = $('#social-panel', view);
+    const select = $('#social-space', panel);
+    const rows = $('#social-rows', panel);
+    async function refreshSocial() {
+      select.disabled = true;
+      rows.textContent = '正在加载记录…';
+      try {
+        if (!select.options.length) {
+          const { spaces } = await getJSON('/api/social');
+          for (const s of spaces) {
+            select.add(new Option(`${s.adapter_instance_id} · ${s.external_space_id}`, s.space_id));
+          }
+        }
+        if (!select.value) {
+          rows.textContent = '暂无已确认的关系或经历。';
+          return;
+        }
+        const space = select.value;
+        const data = await getJSON(`/api/social?space_id=${encodeURIComponent(space)}`);
+        rows.textContent = '';
+        for (const item of [...data.relations, ...data.experiences]) {
+          const id = item.relation_id || item.experience_id;
+          const line = document.createElement('p');
+          line.textContent = item.relation_id
+            ? `${item.source_principal_id} → ${item.target_principal_id} · ${item.relation_type} · 证据 ${item.evidence_id} `
+            : `${new Date(item.occurred_at * 1000).toLocaleDateString()} · ${item.title} · ${Object.entries(item.participant_evidence).map(([p, e]) => `${p}（证据 ${e}）`).join('、')} `;
+          const button = document.createElement('button');
+          button.className = 'fx-button fx-button--secondary fx-button--sm';
+          button.type = 'button';
+          button.textContent = '撤销';
+          button.onclick = async () => {
+            if (!window.confirm('撤销这条记录？撤销后无法恢复。')) return;
+            button.disabled = true;
+            try {
+              await sendJSON('DELETE', `/api/social/${encodeURIComponent(space)}/${encodeURIComponent(id)}`);
+              await refreshSocial();
+            } catch (e) {
+              button.disabled = false;
+              window.alert(e.message);
+            }
+          };
+          line.append(button);
+          rows.append(line);
+        }
+        if (!rows.childElementCount) rows.textContent = '该空间暂无有效记录。';
+      } catch (e) {
+        rows.textContent = `加载失败：${e.message}`;
+      } finally {
+        select.disabled = !select.options.length;
+      }
+    }
+    panel.ontoggle = () => { if (panel.open) refreshSocial(); };
+    select.onchange = refreshSocial;
     const userInput = $('#memory-user', view);
     const qInput = $('#memory-q', view);
     const search = () => {

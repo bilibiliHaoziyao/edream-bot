@@ -80,17 +80,21 @@ async def test_group_recall_excludes_private_memories(tmp_path):
     from edream.llm import MockProvider
 
     store = LongTermMemory(tmp_path / "mem.db")
-    await store.add("我的银行卡密码是 888888", user_id="u1", metadata=_metadata("u1", "小寒"))
-    await store.add(
-        "我在群里说过喜欢天文", user_id="u1", metadata=_metadata("u1", "小寒", group_id="G1")
-    )
-    await store.add(
-        "我在别的群说过喜欢地理", user_id="u2", metadata=_metadata("u2", "小明", group_id="G2")
-    )
     agent = AgentCore(
         config=AppConfig(memory=MemoryConfig(db_path=str(tmp_path / "mem.db"))),
         llm=MockProvider(),
         memory=store,
+    )
+    u1 = agent._owner_of(MessageEvent("qq", "u1", "x"))
+    u2 = agent._owner_of(MessageEvent("qq", "u2", "x"))
+    g1 = agent._space_key_for(MessageEvent("qq", "u1", "x", group_id="G1", chat_type="group"))
+    g2 = agent._space_key_for(MessageEvent("qq", "u2", "x", group_id="G2", chat_type="group"))
+    await store.add("我的银行卡密码是 888888", user_id=u1, metadata=_metadata(u1, "小寒"))
+    await store.add(
+        "我在群里说过喜欢天文", user_id=u1, metadata=_metadata(u1, "小寒", group_id=g1)
+    )
+    await store.add(
+        "我在别的群说过喜欢地理", user_id=u2, metadata=_metadata(u2, "小明", group_id=g2)
     )
 
     group_events = [MessageEvent("qq", "u1", "密码是多少", group_id="G1", chat_type="group")]

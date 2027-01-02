@@ -419,6 +419,61 @@ MIGRATIONS: tuple[Migration, ...] = (
         steps=(_OBSERVE_STATE_DDL_SQL,),
         backup_tag="0.7.3.1",
     ),
+    Migration(
+        version=7,
+        name="social_relations",
+        backup_tag="0.7.4",
+        steps=("""
+CREATE TABLE relations (
+    relation_id TEXT PRIMARY KEY,
+    source_principal_id TEXT NOT NULL REFERENCES principals(principal_id),
+    target_principal_id TEXT NOT NULL REFERENCES principals(principal_id),
+    perspective_principal_id TEXT NOT NULL REFERENCES principals(principal_id),
+    relation_type TEXT NOT NULL,
+    confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1),
+    valid_from REAL NOT NULL,
+    valid_until REAL CHECK(valid_until > valid_from),
+    space_id TEXT NOT NULL REFERENCES chat_spaces(space_id),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked')),
+    CHECK(source_principal_id <> target_principal_id),
+    CHECK(perspective_principal_id IN (source_principal_id, target_principal_id))
+);
+CREATE INDEX relations_scope ON relations(space_id, status, valid_from DESC);
+CREATE TABLE relation_evidence (
+    relation_id TEXT NOT NULL REFERENCES relations(relation_id),
+    evidence_id TEXT NOT NULL,
+    PRIMARY KEY (relation_id, evidence_id)
+);
+""",),
+    ),
+    Migration(
+        version=8,
+        name="shared_experiences",
+        backup_tag="0.7.4-v8",
+        steps=("""
+CREATE TABLE shared_experiences (
+    experience_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL REFERENCES chat_spaces(space_id),
+    title TEXT NOT NULL,
+    occurred_at REAL NOT NULL CHECK(occurred_at > 0),
+    valid_until REAL CHECK(valid_until > occurred_at),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked'))
+);
+CREATE INDEX experiences_scope ON shared_experiences(space_id, status, occurred_at DESC);
+CREATE TABLE experience_participants (
+    experience_id TEXT NOT NULL REFERENCES shared_experiences(experience_id),
+    principal_id TEXT NOT NULL REFERENCES principals(principal_id),
+    PRIMARY KEY (experience_id, principal_id)
+);
+CREATE TABLE experience_evidence (
+    experience_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    PRIMARY KEY (experience_id, principal_id),
+    FOREIGN KEY (experience_id, principal_id) REFERENCES experience_participants(experience_id, principal_id)
+);
+""",),
+    ),
 )
 
 LATEST_VERSION: int = max(migration.version for migration in MIGRATIONS)

@@ -88,16 +88,35 @@ class AgentDeliveryMixin:
         except Exception:  # noqa: BLE001 — 只记原因，不记用户身份
             logger.warning("用户画像互动计数更新失败: reason=profile_write_error")
 
+    def _memory_write_target(
+        self, event: MessageEvent, memory_type: str
+    ) -> tuple[str, dict] | None:
+        """归属键 + 来源 metadata：用内部 principal / 空间键，解析失败返回 None（失败关闭）。"""
+        owner = self._owner_of(event)  # type: ignore[attr-defined]
+        if not owner:
+            logger.warning("长期记忆写入跳过: reason=owner_unresolved")
+            return None
+        meta = build_memory_metadata(event, memory_type)
+        if owner != event.user_id:
+            meta["user_id"] = owner
+        if meta.get("chat_type") == "group" or meta.get("group_id"):
+            space_id = self._space_key_for(event)  # type: ignore[attr-defined]
+            if not space_id:
+                logger.warning("长期记忆写入跳过: reason=space_unresolved")
+                return None
+            meta["group_id"] = space_id
+        return owner, meta
+
     async def _remember_user_message(self, event: MessageEvent) -> None:
         """把用户这条消息写进长期记忆；来源 metadata 由 build_memory_metadata 统一生成。"""
         memory = self.memory  # type: ignore[attr-defined]
         if memory is None or not event.content.strip():
             return
         try:
-            owner = self._owner_of(event)  # type: ignore[attr-defined]
-            meta = build_memory_metadata(event, "user_message")
-            if owner != event.user_id:
-                meta["user_id"] = owner
+            target = self._memory_write_target(event, "user_message")
+            if target is None:
+                return
+            owner, meta = target
             await memory.add(
                 event.content,
                 user_id=owner,
@@ -118,10 +137,10 @@ class AgentDeliveryMixin:
         if memory is None or not reply.strip():
             return
         try:
-            owner = self._owner_of(event)  # type: ignore[attr-defined]
-            meta = build_memory_metadata(event, memory_type)
-            if owner != event.user_id:
-                meta["user_id"] = owner
+            target = self._memory_write_target(event, memory_type)
+            if target is None:
+                return
+            owner, meta = target
             # 主动消息没有对应的入站事件，_evidence_ids 返回空列表，不伪造来源
             await memory.add(
                 reply,
