@@ -61,7 +61,7 @@ def test_principal_scope_rejects_third_party_subject():
 def test_global_scope_allowed_but_unknown_scope_denied():
     assert POLICY.check_memory(_record(scope_type="global", scope_id=""), _ctx()).allow
     shared = POLICY.check_memory(_record(scope_type="shared", scope_id="x"), _ctx())
-    assert not shared.allow and shared.reason == "scope_shared"
+    assert not shared.allow and shared.reason == "sharing_grant_required"
 
 
 def test_sensitive_only_in_private_reply_by_owner():

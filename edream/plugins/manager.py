@@ -37,6 +37,7 @@ from edream.plugins.manifest import (
     ASTRBOT_METADATA_FILENAMES,
     PluginError,
     PluginManifest,
+    _guard_zip,
     _zip_plugin_root,
     is_valid_plugin_name,
     load_manifest,
@@ -740,11 +741,12 @@ class PluginManager:
             target = self._dir / manifest.name
             with tempfile.TemporaryDirectory() as tmp:
                 with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                    _guard_zip(zf, name)
                     if manifest.kind == "astrbot":
                         root = ""
-                        for filename in ASTRBOT_METADATA_FILENAMES:
+                        for metadata_filename in ASTRBOT_METADATA_FILENAMES:
                             try:
-                                root = _zip_plugin_root(zf, name, filename)
+                                root = _zip_plugin_root(zf, name, metadata_filename)
                                 break
                             except PluginError:
                                 continue

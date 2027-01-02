@@ -183,7 +183,9 @@ class AgentCore(AgentDeliveryMixin):
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._reply_handlers: dict[str, ReplyHandler] = {}
         self._adapter_supervisor: Any | None = None
-        self.runtime_control: Any | None = None  # RuntimeControl：/restart 等指令或后台任务请求重启
+        self.runtime_control: Any | None = (
+            None  # RuntimeControl：/restart 等指令或后台任务请求重启
+        )
         self._group_failures: dict[SessionKey, int] = {}  # 会话键 -> 连续处理失败轮数
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
@@ -204,6 +206,11 @@ class AgentCore(AgentDeliveryMixin):
         self.event_store = _build_event_store(config)
         self._event_ids: OrderedDict[str, str] = OrderedDict()
         self._observer: PassiveObserver | None = _build_observer(config, self.identity)
+        self.sharing = None
+        if self.memory is not None:
+            from edream.memory.sharing import SharingGrantStore
+
+            self.sharing = SharingGrantStore(config.memory.db_path)
 
         self.relation_engine: RelationEngine | None = None
         self.relation_scorer: RelationScorer | None = None
@@ -211,12 +218,22 @@ class AgentCore(AgentDeliveryMixin):
             self.relation_engine = RelationEngine(
                 config.relation, profiles, config.proactive.tiers
             )
-            self.relation_scorer = RelationScorer(llm, config.relation, self.relation_engine)
+            self.relation_scorer = RelationScorer(
+                llm, config.relation, self.relation_engine
+            )
         self.privacy = PrivacySanitizer(llm)
         self.proactive: ProactiveEngine | None = None
-        if config.proactive.enabled and profiles is not None and self.relation_engine is not None:
+        if (
+            config.proactive.enabled
+            and profiles is not None
+            and self.relation_engine is not None
+        ):
             self.proactive = ProactiveEngine(
-                config.proactive, self, self.relation_engine, self.memory
+                config.proactive,
+                self,
+                self.relation_engine,
+                self.memory,
+                sharing=self.sharing,
             )
 
         if persona_store is not None:
@@ -285,7 +302,11 @@ class AgentCore(AgentDeliveryMixin):
 
     async def reflect_now(self) -> Any:
         """立即执行一次反思（WebUI 手动触发）；仅启用长期记忆与画像时可用。"""
-        if not self._config.memory.enabled or self.memory is None or self.profiles is None:
+        if (
+            not self._config.memory.enabled
+            or self.memory is None
+            or self.profiles is None
+        ):
             raise ValueError("长期记忆或用户画像未启用，无法执行反思")
         task = self.reflection or self._build_reflection()
         if task is None:
@@ -364,7 +385,9 @@ class AgentCore(AgentDeliveryMixin):
         if any(key.startswith("emotion.") for key in keys):
             if self._config.emotion.enabled:
                 fallback = (
-                    LLMEmotionFallback(self._llm) if self._config.emotion.llm_fallback else None
+                    LLMEmotionFallback(self._llm)
+                    if self._config.emotion.llm_fallback
+                    else None
                 )
                 self.decision_engine.set_emotion_engine(
                     EmotionEngine(self._config.emotion, fallback=fallback)
@@ -372,7 +395,9 @@ class AgentCore(AgentDeliveryMixin):
             else:
                 self.decision_engine.set_emotion_engine(None)
         if "relation.tier_boundaries" in keys and self.relation_engine is not None:
-            self.relation_engine.set_tier_boundaries(self._config.relation.tier_boundaries)
+            self.relation_engine.set_tier_boundaries(
+                self._config.relation.tier_boundaries
+            )
         if any(key.startswith("search.") for key in keys) and self._plugins is not None:
             # 搜索后端开 / 关会增删 web_search 工具：重载内置搜索插件让工具表跟着变
             self._spawn(self._reload_builtin_plugin("web_search"))
@@ -538,7 +563,12 @@ class AgentCore(AgentDeliveryMixin):
             return ""
         identity = self.identity
         if identity is None:
-            return "" if self._config.memory.enabled or self._config.core.session_key_namespace else gid
+            return (
+                ""
+                if self._config.memory.enabled
+                or self._config.core.session_key_namespace
+                else gid
+            )
         try:
             space = identity.get_or_create_space(
                 event.platform, event.platform_type or event.platform, gid
@@ -668,7 +698,12 @@ class AgentCore(AgentDeliveryMixin):
                 if count >= _MAX_GROUP_FAILURES:
                     # 确定性异常（坏画像、坏配置）每轮重试都是白烧 LLM，队列满时还会顶掉别人
                     self._group_failures.pop(key, None)
-                    logger.error("会话 %s 连续 %d 轮处理失败，丢弃本批 %d 条消息", key, count, len(events))
+                    logger.error(
+                        "会话 %s 连续 %d 轮处理失败，丢弃本批 %d 条消息",
+                        key,
+                        count,
+                        len(events),
+                    )
                     for event in events:
                         self._release_target(event)
                         self._mark_event(event, "failed")
@@ -831,7 +866,9 @@ class AgentCore(AgentDeliveryMixin):
         try:
             owner = self._owner_of(event)
             if owner:
-                self.profiles.remember_identity(owner, nickname=event.sender_name, avatar=event.avatar)
+                self.profiles.remember_identity(
+                    owner, nickname=event.sender_name, avatar=event.avatar
+                )
         except Exception:  # noqa: BLE001 — 身份写入失败只记原因，不记昵称 / 头像
             logger.warning("用户身份写入失败: reason=profile_write_error")
 
@@ -857,10 +894,14 @@ class AgentCore(AgentDeliveryMixin):
                 avatar = avatar or str(profile.get("avatar") or "")
             speakers.append((event.user_id, nickname, avatar))
         directives.extend(build_identity_lines(speakers))
-        chat_type = "group" if any(
-            event.chat_type == "group" or event.group_id for event in events
-        ) else "private"
-        scene = build_scene_directive(chat_type, persona.private_prompt, persona.group_prompt)
+        chat_type = (
+            "group"
+            if any(event.chat_type == "group" or event.group_id for event in events)
+            else "private"
+        )
+        scene = build_scene_directive(
+            chat_type, persona.private_prompt, persona.group_prompt
+        )
         if scene:
             directives.append(scene)
         return tuple(directives)
@@ -911,7 +952,9 @@ class AgentCore(AgentDeliveryMixin):
                 delivered = await self._dispatch_segments(event, decision.messages())
                 self._release_target(event)
                 if delivered:
-                    self.conversation_store.append_pair(key, event.content, decision.reply)
+                    self.conversation_store.append_pair(
+                        key, event.content, decision.reply
+                    )
                     await self._remember_user_message(event)
                     await self._remember_reply(event, decision.reply)
         for event in remaining:
@@ -974,13 +1017,21 @@ class AgentCore(AgentDeliveryMixin):
                     # 整条丢弃：不发送、不写历史，返回值也不能带原文（WebUI 会直接回显）
                     logger.info("脱敏层整条丢弃: reason=privacy_drop")
                     return replace(
-                        decision, action="silence", reply=None, segments=(), reason="脱敏丢弃"
+                        decision,
+                        action="silence",
+                        reply=None,
+                        segments=(),
+                        reason="脱敏丢弃",
                     )
                 if sanitized.strip():
                     cleaned.append(sanitized)
             if not cleaned:
                 return replace(
-                    decision, action="silence", reply=None, segments=(), reason="脱敏丢弃"
+                    decision,
+                    action="silence",
+                    reply=None,
+                    segments=(),
+                    reason="脱敏丢弃",
                 )
             segments = tuple(cleaned)
             reply = "\n".join(segments)
@@ -1003,7 +1054,9 @@ class AgentCore(AgentDeliveryMixin):
             self._schedule_scoring(events, reply, history, scored_users)
         return decision
 
-    def _disclosure_tier(self, key: SessionKey, events: list[MessageEvent]) -> RelationTier:
+    def _disclosure_tier(
+        self, key: SessionKey, events: list[MessageEvent]
+    ) -> RelationTier:
         """本轮披露尺度：共享群会话取所有发言者里最低的档位。
 
         否则挚友先发言就能让同批里的陌生人拿到 bestie 级指令。
@@ -1042,7 +1095,10 @@ class AgentCore(AgentDeliveryMixin):
         """
         first = events[0] if events else None
         requester = self._owner_of(first) if first is not None else ""
-        in_group = bool(first and (first.group_id or first.chat_type == "group")) or parse_session_key(key)[0] == "group"
+        in_group = (
+            bool(first and (first.group_id or first.chat_type == "group"))
+            or parse_session_key(key)[0] == "group"
+        )
         group_id = session_group_id(key)
         if in_group and not group_id:
             group_id = (first.group_id if first is not None else "") or ""
@@ -1050,13 +1106,17 @@ class AgentCore(AgentDeliveryMixin):
             # 群空间统一用内部空间键；解析失败（空串）时 requester 置空，策略侧失败关闭
             space_id = self._space_key_for(first, group_id) if first is not None else ""
             if not space_id:
-                logger.warning("群访问上下文空间不可确认，本轮拒绝记忆检索: reason=space_unresolved")
+                logger.warning(
+                    "群访问上下文空间不可确认，本轮拒绝记忆检索: reason=space_unresolved"
+                )
                 return AccessContext(
                     requester_principal_id="",
                     space_id="",
                     space_type="group",
                     audience_principal_ids=(),
-                    purpose=purpose, now=time.time(),
+                    purpose=purpose,
+                    now=time.time(),
+                    audience_complete=False,
                 )
             audience = tuple(
                 dict.fromkeys(
@@ -1070,13 +1130,16 @@ class AgentCore(AgentDeliveryMixin):
                 space_id=space_id,
                 space_type="group",
                 audience_principal_ids=audience,
-                purpose=purpose, now=time.time(),
+                purpose=purpose,
+                now=time.time(),
+                audience_complete=False,
             )
         return AccessContext(
             requester_principal_id=requester,
             space_id="",
             space_type="private",
-            purpose=purpose, now=time.time(),
+            purpose=purpose,
+            now=time.time(),
         )
 
     async def _recall_legacy(self, pending: list[MessageEvent]) -> list[str]:
@@ -1109,14 +1172,27 @@ class AgentCore(AgentDeliveryMixin):
                     space_id = self._space_key_for(first)
                     hits = same_group_hits(hits, space_id) if space_id else []
                 else:
-                    hits = [hit for hit in hits if hit.user_id == owner]
+                    hits = [
+                        hit
+                        for hit in hits
+                        if hit.scope_type == "shared" or hit.user_id == owner
+                    ]
+            if self.sharing is not None:
+                ctx = replace(
+                    ctx,
+                    authorized_shared_memory_ids=self.sharing.authorized_ids(hits, ctx),
+                )
             hits, _denied = default_policy.filter_context(hits, ctx)
+            if self.sharing is not None:
+                hits = self.sharing.filter_hits(hits, ctx)
         except Exception:
             logger.exception("长期记忆检索失败，本轮跳过记忆注入")
             return []
         return [hit.text for hit in hits]
 
-    async def _recall_grouped(self, events: list[MessageEvent], key: SessionKey) -> list[MemoryHit]:
+    async def _recall_grouped(
+        self, events: list[MessageEvent], key: SessionKey
+    ) -> list[MemoryHit]:
         if self.memory is None or not events:
             return []
         query = "\n".join(event.content for event in events)
@@ -1147,9 +1223,19 @@ class AgentCore(AgentDeliveryMixin):
                     hits = same_group_hits(hits, ctx.space_id) if ctx.space_id else []
                 else:
                     hits = [
-                        hit for hit in hits if hit.user_id == ctx.requester_principal_id
+                        hit
+                        for hit in hits
+                        if hit.scope_type == "shared"
+                        or hit.user_id == ctx.requester_principal_id
                     ]
+            if self.sharing is not None:
+                ctx = replace(
+                    ctx,
+                    authorized_shared_memory_ids=self.sharing.authorized_ids(hits, ctx),
+                )
             hits, _denied = default_policy.filter_context(hits, ctx)
+            if self.sharing is not None:
+                hits = self.sharing.filter_hits(hits, ctx)
         except Exception:
             logger.exception("全局记忆检索失败，本轮跳过记忆注入")
             return []
@@ -1169,7 +1255,9 @@ class AgentCore(AgentDeliveryMixin):
             return False
         return True
 
-    async def _dispatch_segments(self, event: MessageEvent, segments: Sequence[str]) -> bool:
+    async def _dispatch_segments(
+        self, event: MessageEvent, segments: Sequence[str]
+    ) -> bool:
         """分段回复：段与段之间按上一段字数停顿；单条走原路径，不引入等待。"""
         if not segments:
             return False
@@ -1287,7 +1375,9 @@ class AgentCore(AgentDeliveryMixin):
         if not delivered:
             return False
         if remember and self._config.conversation.enabled:
-            self.conversation_store.append_pair(self._key_for(event), event.content, reply)
+            self.conversation_store.append_pair(
+                self._key_for(event), event.content, reply
+            )
         return True
 
     # ---------- 兼容视图（出站与记忆写入见 AgentDeliveryMixin） ----------
@@ -1317,11 +1407,14 @@ class AgentCore(AgentDeliveryMixin):
         if self.reflection is not None:
             self.reflection.start()
             logger.info(
-                "反思任务已启动（间隔 %.1f 小时）", self._config.memory.reflect_interval_hours
+                "反思任务已启动（间隔 %.1f 小时）",
+                self._config.memory.reflect_interval_hours,
             )
         if self.proactive is not None:
             await self.proactive.start()
-        logger.info("忆梦大脑已启动（心跳间隔 %.1fs）", self._config.core.heartbeat_interval)
+        logger.info(
+            "忆梦大脑已启动（心跳间隔 %.1fs）", self._config.core.heartbeat_interval
+        )
 
     async def stop(self) -> None:
         self._running = False
@@ -1347,6 +1440,9 @@ class AgentCore(AgentDeliveryMixin):
                 logger.warning("关闭 TTS 连接失败")
             self._tts = None
             self._tts_config = None
+        if self.sharing is not None:
+            self.sharing.close()
+            self.sharing = None
         if self.event_store is not None:
             try:
                 self.event_store.close()

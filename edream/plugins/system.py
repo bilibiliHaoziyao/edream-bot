@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -19,7 +21,7 @@ from edream.plugins.registry import CommandEntry
 
 MANIFEST: dict[str, Any] = {
     "name": "system",
-    "version": "0.7.3.1",
+    "version": "0.7.5",
     "description": "系统指令：指令帮助、运行状态、管理员名单与运行维护",
     "author": "MuHan Studio",
     "api_version": 1,
@@ -229,6 +231,83 @@ def setup(ctx: Any) -> Any:
     async def _reset(_c: Any, event: Any, _args: str) -> str:
         ctx.agent.reset_conversation(ctx.agent._key_for(event))
         return "（当前会话的短期上下文已清空，长期记忆保留）"
+
+    async def _share(_c: Any, event: Any, args: str) -> str:
+        """本人私聊管理记忆分享授权；WebUI / 控制台 token 不能代替用户本人确认。"""
+        if getattr(event, "platform", "") == "console":
+            return "（分享授权请通过已接入的聊天平台私聊使用 /share）"
+        if getattr(event, "chat_type", "") != "private" or getattr(event, "group_id", ""):
+            return "（分享授权只能在私聊中使用，不能在群里操作）"
+        sharing = getattr(ctx.agent, "sharing", None)
+        memory = getattr(ctx.agent, "memory", None)
+        if sharing is None or memory is None:
+            return "（长期记忆未启用，无法管理分享授权）"
+        actor = ctx.agent._owner_of(event)
+        if not actor:
+            return "（无法确认你的用户主体，已拒绝操作）"
+        parts = (args or "").split()
+        action = parts[0].lower() if parts else "list"
+        usage = (
+            "用法：/share list | grant <记忆id> <接收人principal_id> "
+            "<reply|proactive> <有效期小时> | confirm <确认码> | revoke <授权id>"
+        )
+        if action == "list":
+            rows = sharing.list_for_grantor(actor)
+            if not rows:
+                return "（你还没有分享授权）"
+            lines = ["你的分享授权："]
+            for row in rows[:20]:
+                expires = time.strftime(
+                    "%Y-%m-%d %H:%M", time.localtime(float(row["expires_at"]))
+                )
+                lines.append(
+                    f"  {row['grant_id']} · 记忆 {row['memory_id']} → "
+                    f"{row['recipient_principal_id']} · {row['purpose']} · "
+                    f"{row['status']} · 到期 {expires}"
+                )
+            if len(rows) > 20:
+                lines.append(f"  ……另有 {len(rows) - 20} 条未列出")
+            return "\n".join(lines)
+        if action == "grant":
+            if len(parts) != 5:
+                return usage
+            _, memory_id, recipient, purpose, hours_text = parts
+            try:
+                hours = float(hours_text)
+                if not math.isfinite(hours) or hours <= 0:
+                    raise ValueError
+            except ValueError:
+                return "（有效期必须是大于 0 的小时数）"
+            try:
+                code = sharing.prepare(
+                    grantor_principal_id=actor,
+                    recipient_principal_id=recipient,
+                    memory_id=memory_id,
+                    purpose=purpose,
+                    expires_at=time.time() + hours * 3600,
+                )
+            except ValueError as exc:
+                return f"（无法准备分享授权：{exc}）"
+            return (
+                f"已生成一次性确认码：{code}（5 分钟内有效）\n"
+                f"确认请发送：/share confirm {code}"
+            )
+        if action == "confirm":
+            if len(parts) != 2:
+                return usage
+            try:
+                grant_id = sharing.confirm(parts[1], grantor_principal_id=actor)
+            except ValueError as exc:
+                return f"（分享授权确认失败：{exc}）"
+            return f"已创建分享授权：{grant_id}"
+        if action == "revoke":
+            if len(parts) != 2:
+                return usage
+            grant_id = parts[1]
+            if not sharing.revoke(grant_id, actor):
+                return "（没有找到可撤销的本人授权）"
+            return f"已撤销分享授权：{grant_id}"
+        return usage
 
     async def _observe(_c: Any, event: Any, args: str) -> str:
         """群被动观察开关：/observe off | on（0.7.3 先按观察白名单近似管理员）。"""
@@ -442,5 +521,15 @@ def setup(ctx: Any) -> Any:
         description="开启或关闭本群被动观察（观察不发言、不调模型）",
         usage="/observe off | on",
         aliases=("观察",),
+    )
+    command(
+        "share",
+        _share,
+        description="管理本人的记忆分享授权（仅私聊）",
+        usage=(
+            "/share list | grant <记忆id> <接收人principal_id> "
+            "<reply|proactive> <有效期小时> | confirm <确认码> | revoke <授权id>"
+        ),
+        aliases=("分享",),
     )
     return None

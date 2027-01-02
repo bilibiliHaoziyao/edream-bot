@@ -93,7 +93,11 @@ def _load_secret_fields() -> frozenset[str]:
     fields = schema.get("fields")
     if not isinstance(fields, dict):
         return _FALLBACK_SECRET_FIELDS
-    found = {path for path, spec in fields.items() if isinstance(spec, dict) and spec.get("type") == "secret"}
+    found = {
+        path
+        for path, spec in fields.items()
+        if isinstance(spec, dict) and spec.get("type") == "secret"
+    }
     return frozenset(found) or _FALLBACK_SECRET_FIELDS
 
 
@@ -130,7 +134,9 @@ def save_config_file(saved_config: dict[str, Any], path: Path) -> bool:
         return True
     except Exception:
         temp.unlink(missing_ok=True)
-        logging.getLogger("edream.webui").warning("配置落盘失败: %s", path, exc_info=True)
+        logging.getLogger("edream.webui").warning(
+            "配置落盘失败: %s", path, exc_info=True
+        )
         return False
 
 
@@ -188,19 +194,29 @@ def _mask_dynamic(data: dict[str, Any], registry: Any) -> None:
                 headers[key] = SECRET_MASK
 
 
-def _restore_dynamic(patch: dict[str, Any], current: dict[str, Any], registry: Any) -> None:
+def _restore_dynamic(
+    patch: dict[str, Any], current: dict[str, Any], registry: Any
+) -> None:
     """把补丁里仍是掩码的平台实例 / 模型服务密钥换回当前值（按 id 对应）。"""
-    old_instances = {item.get("id"): item for item in _items(current.get("adapters"), "instances")}
+    old_instances = {
+        item.get("id"): item for item in _items(current.get("adapters"), "instances")
+    }
     for instance in _items(patch.get("adapters"), "instances"):
         config = instance.get("config")
         if not isinstance(config, dict):
             continue
         old = old_instances.get(instance.get("id"))
-        old_config = old.get("config") if isinstance(old, dict) and isinstance(old.get("config"), dict) else {}
+        old_config = (
+            old.get("config")
+            if isinstance(old, dict) and isinstance(old.get("config"), dict)
+            else {}
+        )
         for name in _instance_secrets(registry, str(instance.get("type", "")), config):
             if config.get(name) == SECRET_MASK:
                 config[name] = old_config.get(name, "")
-    old_providers = {item.get("id"): item for item in _items(current.get("llm"), "providers")}
+    old_providers = {
+        item.get("id"): item for item in _items(current.get("llm"), "providers")
+    }
     for provider in _items(patch.get("llm"), "providers"):
         old = old_providers.get(provider.get("id"))
         old = old if isinstance(old, dict) else {}
@@ -244,7 +260,11 @@ def _mask_secrets(data: dict[str, Any], registry: Any | None = None) -> dict[str
             value = node.get(parts[-1])
             if isinstance(value, str) and value:
                 node[parts[-1]] = SECRET_MASK
-    servers = masked.get("mcp", {}).get("servers") if isinstance(masked.get("mcp"), dict) else None
+    servers = (
+        masked.get("mcp", {}).get("servers")
+        if isinstance(masked.get("mcp"), dict)
+        else None
+    )
     if isinstance(servers, list):
         for server in servers:
             env = server.get("env") if isinstance(server, dict) else None
@@ -270,13 +290,21 @@ def _restore_masked(
             base = base.get(part) if isinstance(base, dict) else None
             if not isinstance(node, dict) or not isinstance(base, dict):
                 break
-        if isinstance(node, dict) and node.get(parts[-1]) == SECRET_MASK and isinstance(base, dict):
+        if (
+            isinstance(node, dict)
+            and node.get(parts[-1]) == SECRET_MASK
+            and isinstance(base, dict)
+        ):
             node[parts[-1]] = base.get(parts[-1], "")
     patch_servers = (
-        restored.get("mcp", {}).get("servers") if isinstance(restored.get("mcp"), dict) else None
+        restored.get("mcp", {}).get("servers")
+        if isinstance(restored.get("mcp"), dict)
+        else None
     )
     current_servers = (
-        current.get("mcp", {}).get("servers") if isinstance(current.get("mcp"), dict) else None
+        current.get("mcp", {}).get("servers")
+        if isinstance(current.get("mcp"), dict)
+        else None
     )
     if isinstance(patch_servers, list):
         originals = {
@@ -297,7 +325,9 @@ def _restore_masked(
                 else:
                     # 新服务器里的掩码值没有原值可保留，当作用户没填
                     server["env"].pop(key, None)
-    _restore_dynamic(restored, current, registry if registry is not None else default_registry())
+    _restore_dynamic(
+        restored, current, registry if registry is not None else default_registry()
+    )
     return restored
 
 
@@ -339,7 +369,10 @@ def _same_origin(source: str, host_header: str) -> bool:
         parsed = urlparse(source)
     except ValueError:
         return False
-    return bool(parsed.netloc) and parsed.netloc.lower() == (host_header or "").strip().lower()
+    return (
+        bool(parsed.netloc)
+        and parsed.netloc.lower() == (host_header or "").strip().lower()
+    )
 
 
 class RingLogHandler(logging.Handler):
@@ -351,7 +384,11 @@ class RingLogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         self._buf.append(
-            {"ts": record.created, "level": record.levelname, "msg": record.getMessage()}
+            {
+                "ts": record.created,
+                "level": record.levelname,
+                "msg": record.getMessage(),
+            }
         )
 
     def tail(self, n: int) -> list[dict[str, Any]]:
@@ -539,7 +576,9 @@ def _decode_upload(body: PluginUploadIn) -> tuple[str, bytes]:
     try:
         data = base64.b64decode(body.content_b64, validate=True)
     except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail="content_b64 不是合法 base64") from exc
+        raise HTTPException(
+            status_code=400, detail="content_b64 不是合法 base64"
+        ) from exc
     return Path(body.filename).name, data
 
 
@@ -554,7 +593,9 @@ def _token_dependency(config: AppConfig):
         bearer = supplied[7:] if supplied.startswith("Bearer ") else ""
         # 按字节比：非 ASCII 的请求头会让 str 版的 compare_digest 抛 TypeError（500）
         expected = token.encode("utf-8")
-        if secrets.compare_digest(bearer.encode("utf-8"), expected) or secrets.compare_digest(
+        if secrets.compare_digest(
+            bearer.encode("utf-8"), expected
+        ) or secrets.compare_digest(
             request.headers.get("x-api-token", "").encode("utf-8"), expected
         ):
             return
@@ -588,11 +629,17 @@ def create_webui_app(
     plugins = list(plugins or [])
     # 保留调用方给的列表引用：平台接入热更后原地增删，拷贝会让状态页永远显示未连接
     live_adapters = adapters if adapters is not None else []
-    registry = adapter_supervisor.registry if adapter_supervisor is not None else default_registry()
+    registry = (
+        adapter_supervisor.registry
+        if adapter_supervisor is not None
+        else default_registry()
+    )
     # 所有写配置的端点共用一把锁：读列表 → 校验 → 落盘之间有 await，并发请求会互相覆盖
     config_lock = asyncio.Lock()
     started = time.monotonic()
-    app = FastAPI(title="EDream WebUI API", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="EDream WebUI API", docs_url=None, redoc_url=None, openapi_url=None
+    )
     auth = _token_dependency(config)
     log_handler = RingLogHandler()
     edream_logger = logging.getLogger("edream")
@@ -600,7 +647,9 @@ def create_webui_app(
     if not edream_logger.level or edream_logger.level > logging.INFO:
         edream_logger.setLevel(logging.INFO)
     emotion_history: deque[dict[str, Any]] = deque(maxlen=_EMOTION_HISTORY_SIZE)
-    agent.decision_engine.emotion_sink = lambda state: emotion_history.append(_emotion_record(state))
+    agent.decision_engine.emotion_sink = lambda state: emotion_history.append(
+        _emotion_record(state)
+    )
 
     # console 平台投递通道：按事件 id 收集本次 /api/chat 实际送达的回复
     console_waiters: dict[str, list[str]] = {}
@@ -645,7 +694,9 @@ def create_webui_app(
         if not config.webui.token and not _host_allowed(host, config.webui.host):
             return JSONResponse({"detail": "非法 Host 头"}, status_code=400)
         if request.method not in _SAFE_METHODS:
-            origin = request.headers.get("origin") or request.headers.get("referer") or ""
+            origin = (
+                request.headers.get("origin") or request.headers.get("referer") or ""
+            )
             if origin and not _same_origin(origin, host):
                 return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
             length = request.headers.get("content-length")
@@ -653,18 +704,27 @@ def create_webui_app(
                 try:
                     if int(length) > MAX_BODY_BYTES:
                         return JSONResponse(
-                            {"detail": f"请求体超过 {MAX_BODY_BYTES // 1024 // 1024}MB 上限"},
+                            {
+                                "detail": f"请求体超过 {MAX_BODY_BYTES // 1024 // 1024}MB 上限"
+                            },
                             status_code=413,
                         )
                 except ValueError:
-                    return JSONResponse({"detail": "Content-Length 非法"}, status_code=400)
+                    return JSONResponse(
+                        {"detail": "Content-Length 非法"}, status_code=400
+                    )
         return await call_next(request)
 
     def adapter_states() -> list[dict[str, Any]]:
         if adapter_supervisor is None:
             return [
-                {"id": type(a).__name__, "type": "", "name": type(a).__name__,
-                 "enabled": True, "connected": bool(getattr(a, "running", False))}
+                {
+                    "id": type(a).__name__,
+                    "type": "",
+                    "name": type(a).__name__,
+                    "enabled": True,
+                    "connected": bool(getattr(a, "running", False)),
+                }
                 for a in live_adapters
             ]
         return [
@@ -701,7 +761,9 @@ def create_webui_app(
             "recent_emotions": list(emotion_history),
             "memory": {
                 "total_count": memory.count() if memory is not None else 0,
-                "recent_count": memory.recent_count(seconds=86400) if memory is not None else 0,
+                "recent_count": memory.recent_count(seconds=86400)
+                if memory is not None
+                else 0,
             },
             "persona_prompt": agent.persona_prompt,
         }
@@ -739,7 +801,9 @@ def create_webui_app(
                 candidate = preset_section.get("mode")
                 if isinstance(candidate, str) and candidate != current_mode:
                     if candidate not in PRESET_KEYS:
-                        raise HTTPException(status_code=400, detail=f"未知预设 {candidate!r}")
+                        raise HTTPException(
+                            status_code=400, detail=f"未知预设 {candidate!r}"
+                        )
                     requested_mode = candidate
             try:
                 result = config.apply_runtime_patch(patch)
@@ -751,7 +815,9 @@ def create_webui_app(
                 raise HTTPException(status_code=400, detail=f"配置校验失败: {exc}")
             if result.reloaded:
                 agent.sync_runtime_config(result.reloaded)
-            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+            saved = save_config_file(
+                result.saved_config, resolve_config_path(config_path)
+            )
         response: dict[str, Any] = {
             "saved": saved,
             "reloaded": result.reloaded,
@@ -771,11 +837,15 @@ def create_webui_app(
         client = TtsClient(config.tts)
         try:
             try:
-                audio, fmt = await client.synthesize("你好，我是忆梦，这是一段试听语音。")
+                audio, fmt = await client.synthesize(
+                    "你好，我是忆梦，这是一段试听语音。"
+                )
             except TtsError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
             except Exception as exc:  # noqa: BLE001 — 合成失败返回 400 给面板提示
-                raise HTTPException(status_code=400, detail=f"语音合成失败（{type(exc).__name__}）")
+                raise HTTPException(
+                    status_code=400, detail=f"语音合成失败（{type(exc).__name__}）"
+                )
         finally:
             await client.close()
         return {
@@ -790,12 +860,16 @@ def create_webui_app(
         """恢复出厂默认人设：热更 + 落盘 + 同步人格库（否则重启会被旧进化记录覆盖）。"""
         async with config_lock:
             try:
-                result = config.apply_runtime_patch({"persona": {"prompt": DEFAULT_PERSONA_PROMPT}})
+                result = config.apply_runtime_patch(
+                    {"persona": {"prompt": DEFAULT_PERSONA_PROMPT}}
+                )
             except (ValueError, TypeError, AttributeError) as exc:
                 raise HTTPException(status_code=400, detail=f"恢复默认人设失败: {exc}")
             if result.reloaded:
                 agent.sync_runtime_config(result.reloaded)
-            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+            saved = save_config_file(
+                result.saved_config, resolve_config_path(config_path)
+            )
         return {
             "saved": saved,
             "reloaded": result.reloaded,
@@ -828,7 +902,9 @@ def create_webui_app(
                         {"persona": {"prompt": result.persona_prompt}}
                     )
                 except (ValueError, TypeError, AttributeError) as exc:
-                    raise HTTPException(status_code=400, detail=f"应用人设微调失败: {exc}")
+                    raise HTTPException(
+                        status_code=400, detail=f"应用人设微调失败: {exc}"
+                    )
                 if patch.reloaded:
                     agent.sync_runtime_config(patch.reloaded)
                 response["saved"] = save_config_file(
@@ -852,7 +928,9 @@ def create_webui_app(
                 raise HTTPException(status_code=400, detail=f"预设切换失败: {exc}")
             if result.reloaded:
                 agent.sync_runtime_config(result.reloaded)
-            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+            saved = save_config_file(
+                result.saved_config, resolve_config_path(config_path)
+            )
         return {
             "mode": body.mode,
             "saved": saved,
@@ -878,8 +956,12 @@ def create_webui_app(
             try:
                 result = config.apply_runtime_patch({"admin": {"users": users}})
             except (ValueError, TypeError, AttributeError) as exc:
-                raise HTTPException(status_code=400, detail=f"管理员名单校验失败: {exc}")
-            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+                raise HTTPException(
+                    status_code=400, detail=f"管理员名单校验失败: {exc}"
+                )
+            saved = save_config_file(
+                result.saved_config, resolve_config_path(config_path)
+            )
         return {"users": list(config.admin.users), "saved": saved}
 
     # ---------- 下线提醒（0.5.0）：平台掉线时给管理员发邮件 ----------
@@ -906,26 +988,37 @@ def create_webui_app(
             try:
                 result = config.apply_runtime_patch({"alerts": patch})
             except (ValueError, TypeError, AttributeError) as exc:
-                raise HTTPException(status_code=400, detail=f"下线提醒配置校验失败: {exc}")
-            saved = save_config_file(result.saved_config, resolve_config_path(config_path))
+                raise HTTPException(
+                    status_code=400, detail=f"下线提醒配置校验失败: {exc}"
+                )
+            saved = save_config_file(
+                result.saved_config, resolve_config_path(config_path)
+            )
         return {"saved": saved, "alerts": _alerts_view()}
 
     @app.post("/api/alerts/test", dependencies=[Depends(auth)])
     async def alerts_test() -> dict[str, Any]:
         """按已保存的配置发一封测试邮件；连通与否都返回 200，看 ok 字段。"""
         if not config.alerts.enabled:
-            raise HTTPException(status_code=400, detail="请先启用下线提醒并保存发信配置")
+            raise HTTPException(
+                status_code=400, detail="请先启用下线提醒并保存发信配置"
+            )
         try:
             await send_mail_async(config.alerts, build_test_email(config.alerts))
         except MailError as exc:
             return {"ok": False, "detail": str(exc)}
-        return {"ok": True, "detail": f"测试邮件已发送到 {len(config.alerts.emails)} 个邮箱"}
+        return {
+            "ok": True,
+            "detail": f"测试邮件已发送到 {len(config.alerts.emails)} 个邮箱",
+        }
 
     # ---------- 平台接入（0.4.6）：添加式实例，增删改即时生效 ----------
 
     def _supervisor() -> Any:
         if adapter_supervisor is None:
-            raise HTTPException(status_code=404, detail="平台接入未托管（仅 edream start 服务模式可用）")
+            raise HTTPException(
+                status_code=404, detail="平台接入未托管（仅 edream start 服务模式可用）"
+            )
         return adapter_supervisor
 
     def _adapter_view(state: Any) -> dict[str, Any]:
@@ -948,7 +1041,9 @@ def create_webui_app(
         raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
 
     def _save_instances(instances: list[AdapterInstanceConfig]) -> bool:
-        patch = {"adapters": {"instances": [dataclasses.asdict(item) for item in instances]}}
+        patch = {
+            "adapters": {"instances": [dataclasses.asdict(item) for item in instances]}
+        }
         try:
             result = config.apply_runtime_patch(patch)
         except (ValueError, TypeError, AttributeError) as exc:
@@ -958,7 +1053,9 @@ def create_webui_app(
     @app.get("/api/adapters", dependencies=[Depends(auth)])
     async def adapters_get() -> dict[str, Any]:
         """可添加的平台类型 + 全部实例的运行状态（密钥回掩码）。"""
-        instances = adapter_supervisor.states() if adapter_supervisor is not None else []
+        instances = (
+            adapter_supervisor.states() if adapter_supervisor is not None else []
+        )
         return {
             "types": [spec.to_dict() for spec in registry.types()],
             "instances": [_adapter_view(state) for state in instances],
@@ -978,7 +1075,9 @@ def create_webui_app(
         taken = {item.id for item in config.adapters.instances}
         instance_id = body.id.strip() or _unique_id(body.type, taken)
         if instance_id in taken:
-            raise HTTPException(status_code=400, detail=f"平台实例 id {instance_id} 已存在")
+            raise HTTPException(
+                status_code=400, detail=f"平台实例 id {instance_id} 已存在"
+            )
         instance = AdapterInstanceConfig(
             id=instance_id,
             type=body.type,
@@ -997,10 +1096,14 @@ def create_webui_app(
         supervisor = _supervisor()
         existing = config.adapters.find(instance_id)
         if existing is None:
-            raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
+            raise HTTPException(
+                status_code=404, detail=f"平台实例 {instance_id} 不存在"
+            )
         spec = registry.get(existing.type)
         if spec is None:
-            raise HTTPException(status_code=400, detail=f"平台类型 {existing.type} 不可用，无法编辑")
+            raise HTTPException(
+                status_code=400, detail=f"平台类型 {existing.type} 不可用，无法编辑"
+            )
         raw = dict(body.config)
         for name in spec.secret_fields():
             if raw.get(name) == SECRET_MASK:
@@ -1018,7 +1121,10 @@ def create_webui_app(
         )
         async with config_lock:
             saved = _save_instances(
-                [updated if item.id == instance_id else item for item in config.adapters.instances]
+                [
+                    updated if item.id == instance_id else item
+                    for item in config.adapters.instances
+                ]
             )
             await supervisor.apply()
         return {"saved": saved, "instance": _instance_view(supervisor, instance_id)}
@@ -1027,7 +1133,9 @@ def create_webui_app(
     async def adapters_delete(instance_id: str) -> dict[str, Any]:
         supervisor = _supervisor()
         if config.adapters.find(instance_id) is None:
-            raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
+            raise HTTPException(
+                status_code=404, detail=f"平台实例 {instance_id} 不存在"
+            )
         async with config_lock:
             saved = _save_instances(
                 [item for item in config.adapters.instances if item.id != instance_id]
@@ -1040,7 +1148,9 @@ def create_webui_app(
         """手动重试 / 重启：即使配置没变也重建一次。"""
         supervisor = _supervisor()
         if config.adapters.find(instance_id) is None:
-            raise HTTPException(status_code=404, detail=f"平台实例 {instance_id} 不存在")
+            raise HTTPException(
+                status_code=404, detail=f"平台实例 {instance_id} 不存在"
+            )
         await supervisor.apply(force={instance_id})
         return {"instance": _instance_view(supervisor, instance_id)}
 
@@ -1072,7 +1182,9 @@ def create_webui_app(
             "types": ["openai_compat", "mock"],
             "active": current.id,
             "legacy": not config.llm.providers,
-            "providers": [_provider_view(item, current.id) for item in config.llm.providers],
+            "providers": [
+                _provider_view(item, current.id) for item in config.llm.providers
+            ],
             "params": {
                 "temperature": config.llm.temperature,
                 "max_tokens": config.llm.max_tokens,
@@ -1085,7 +1197,10 @@ def create_webui_app(
     async def _check_provider(provider: ProviderConfig) -> None:
         """校验服务配置并试构建一次；只为校验而建的连接立刻关掉。"""
         if provider.type == "openai_compat" and not provider.model.strip():
-            raise HTTPException(status_code=400, detail="模型服务配置不合法: OpenAI 兼容服务必须填写模型名称")
+            raise HTTPException(
+                status_code=400,
+                detail="模型服务配置不合法: OpenAI 兼容服务必须填写模型名称",
+            )
         try:
             provider.validate()
             built = build_provider(config.llm, provider)
@@ -1094,14 +1209,18 @@ def create_webui_app(
         try:
             await built.close()
         except Exception:
-            logging.getLogger("edream.webui").warning("关闭校验用的模型服务连接失败", exc_info=True)
+            logging.getLogger("edream.webui").warning(
+                "关闭校验用的模型服务连接失败", exc_info=True
+            )
 
     async def _reload_llm() -> str:
         """热切换到当前服务；失败时配置已落盘，返回一句警告给界面（路由器保持原服务不动）。"""
         try:
             await agent.reload_llm()
         except Exception as exc:
-            logging.getLogger("edream.webui").warning("模型服务热切换失败", exc_info=True)
+            logging.getLogger("edream.webui").warning(
+                "模型服务热切换失败", exc_info=True
+            )
             return f"模型服务已保存，但切换失败：{exc}"
         return ""
 
@@ -1109,7 +1228,9 @@ def create_webui_app(
     def _probe_base_url(raw: str) -> str:
         url = raw.strip()
         if not url.lower().startswith(("http://", "https://")):
-            raise HTTPException(status_code=400, detail="接口地址必须以 http:// 或 https:// 开头")
+            raise HTTPException(
+                status_code=400, detail="接口地址必须以 http:// 或 https:// 开头"
+            )
         return url
 
     def _resolve_form(
@@ -1149,7 +1270,9 @@ def create_webui_app(
             ]
             ids.add(LEGACY_PROVIDER_ID)
         if not active or active not in ids:
-            active = LEGACY_PROVIDER_ID if LEGACY_PROVIDER_ID in ids else providers[0].id
+            active = (
+                LEGACY_PROVIDER_ID if LEGACY_PROVIDER_ID in ids else providers[0].id
+            )
         patch = {
             "llm": {
                 "providers": [dataclasses.asdict(item) for item in providers],
@@ -1166,7 +1289,9 @@ def create_webui_app(
         """表单里的密钥还是掩码（编辑已保存的服务）时，用保存的密钥。"""
         if body.api_key != SECRET_MASK:
             return body.api_key
-        provider = next((item for item in config.llm.providers if item.id == body.id), None)
+        provider = next(
+            (item for item in config.llm.providers if item.id == body.id), None
+        )
         return provider.api_key if provider is not None else ""
 
     @app.get("/api/providers/deepseek-status", dependencies=[Depends(auth)])
@@ -1190,12 +1315,18 @@ def create_webui_app(
         }
         if result["is_deepseek"] and current.api_key:
             try:
-                result["balance"] = await fetch_balance(current.base_url, current.api_key)
+                result["balance"] = await fetch_balance(
+                    current.base_url, current.api_key
+                )
             except ValueError as exc:
                 result["error"] = str(exc)
             except Exception as exc:  # noqa: BLE001 — 查询失败不让接口 500
-                logging.getLogger("edream.webui").warning("DeepSeek 余额查询失败: %s", type(exc).__name__)
-                result["error"] = str(exc) if str(exc).startswith("余额查询失败") else "余额查询失败"
+                logging.getLogger("edream.webui").warning(
+                    "DeepSeek 余额查询失败: %s", type(exc).__name__
+                )
+                result["error"] = (
+                    str(exc) if str(exc).startswith("余额查询失败") else "余额查询失败"
+                )
         return result
 
     @app.get("/api/providers", dependencies=[Depends(auth)])
@@ -1208,7 +1339,9 @@ def create_webui_app(
         """按表单里填的地址与密钥拉取模型列表（不必先保存）。"""
         base_url = _probe_base_url(body.base_url)
         try:
-            models = await fetch_models(base_url, _probe_key(body), headers=body.headers)
+            models = await fetch_models(
+                base_url, _probe_key(body), headers=body.headers
+            )
         except ProbeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"models": models}
@@ -1232,10 +1365,16 @@ def create_webui_app(
                 headers.pop(key)  # 新服务没有原值可保留：掩码当作用户没填
         async with config_lock:
             taken = {item.id for item in config.llm.providers}
-            base_id = body.id.strip() or body.preset.strip() or ("mock" if provider_type == "mock" else "llm")
+            base_id = (
+                body.id.strip()
+                or body.preset.strip()
+                or ("mock" if provider_type == "mock" else "llm")
+            )
             provider_id = base_id if base_id not in taken else ""
             if not provider_id:
-                raise HTTPException(status_code=400, detail=f"模型服务 id {base_id} 已存在")
+                raise HTTPException(
+                    status_code=400, detail=f"模型服务 id {base_id} 已存在"
+                )
             provider = ProviderConfig(
                 id=provider_id,
                 type=provider_type,
@@ -1253,15 +1392,25 @@ def create_webui_app(
             providers = [*config.llm.providers, provider]
             # 不勾「立即使用」时保持原当前服务；还没有服务列表时由 _save_providers 决定
             # （旧配置有凭据就先把旧配置留作当前服务）
-            saved = _save_providers(providers, provider.id if body.activate else config.llm.active)
+            saved = _save_providers(
+                providers, provider.id if body.activate else config.llm.active
+            )
             warning = await _reload_llm() if config.llm.active == provider.id else ""
-        return {"saved": saved, **({"warning": warning} if warning else {}), **_providers_payload()}
+        return {
+            "saved": saved,
+            **({"warning": warning} if warning else {}),
+            **_providers_payload(),
+        }
 
     @app.put("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def providers_update(provider_id: str, body: ProviderIn) -> dict[str, Any]:
-        existing = next((item for item in config.llm.providers if item.id == provider_id), None)
+        existing = next(
+            (item for item in config.llm.providers if item.id == provider_id), None
+        )
         if existing is None:
-            raise HTTPException(status_code=404, detail=f"模型服务 {provider_id} 不存在")
+            raise HTTPException(
+                status_code=404, detail=f"模型服务 {provider_id} 不存在"
+            )
         api_key = existing.api_key if body.api_key == SECRET_MASK else body.api_key
         provider_type, base_url, headers = _resolve_form(body, existing)
         for key in _secret_header_keys(headers):
@@ -1274,26 +1423,37 @@ def create_webui_app(
             base_url=base_url,
             api_key=api_key,
             model=body.model.strip(),
-            models=[item.strip() for item in body.models if item.strip()] or list(existing.models),
+            models=[item.strip() for item in body.models if item.strip()]
+            or list(existing.models),
             headers=headers,
             native_search=body.native_search,
             thinking_effort=body.thinking_effort.strip(),
         )
         async with config_lock:
             await _check_provider(updated)
-            providers = [updated if item.id == provider_id else item for item in config.llm.providers]
+            providers = [
+                updated if item.id == provider_id else item
+                for item in config.llm.providers
+            ]
             active = provider_id if body.activate else config.llm.active
             saved = _save_providers(providers, active)
             warning = await _reload_llm() if config.llm.active == provider_id else ""
-        return {"saved": saved, **({"warning": warning} if warning else {}), **_providers_payload()}
+        return {
+            "saved": saved,
+            **({"warning": warning} if warning else {}),
+            **_providers_payload(),
+        }
 
     @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def providers_delete(provider_id: str) -> dict[str, Any]:
         if not any(item.id == provider_id for item in config.llm.providers):
-            raise HTTPException(status_code=404, detail=f"模型服务 {provider_id} 不存在")
+            raise HTTPException(
+                status_code=404, detail=f"模型服务 {provider_id} 不存在"
+            )
         if config.llm.active == provider_id:
             raise HTTPException(
-                status_code=400, detail="当前正在使用的模型服务不能删除，请先切换到其它服务"
+                status_code=400,
+                detail="当前正在使用的模型服务不能删除，请先切换到其它服务",
             )
         async with config_lock:
             saved = _save_providers(
@@ -1305,17 +1465,25 @@ def create_webui_app(
     @app.post("/api/providers/active", dependencies=[Depends(auth)])
     async def providers_activate(body: ProviderActiveIn) -> dict[str, Any]:
         """切换当前模型服务：即时生效，不用重启。"""
-        provider = next((item for item in config.llm.providers if item.id == body.id), None)
+        provider = next(
+            (item for item in config.llm.providers if item.id == body.id), None
+        )
         if provider is None:
             raise HTTPException(status_code=404, detail=f"模型服务 {body.id} 不存在")
         async with config_lock:
             await _check_provider(provider)
             saved = _save_providers(list(config.llm.providers), provider.id)
             warning = await _reload_llm()
-        return {"saved": saved, **({"warning": warning} if warning else {}), **_providers_payload()}
+        return {
+            "saved": saved,
+            **({"warning": warning} if warning else {}),
+            **_providers_payload(),
+        }
 
     @app.get("/api/logs", dependencies=[Depends(auth)])
-    async def logs(tail: int = Query(200, ge=1, le=_LOG_BUFFER_SIZE)) -> list[dict[str, Any]]:
+    async def logs(
+        tail: int = Query(200, ge=1, le=_LOG_BUFFER_SIZE),
+    ) -> list[dict[str, Any]]:
         return log_handler.tail(tail)
 
     def _owner_key(user_id: str) -> str:
@@ -1342,12 +1510,17 @@ def create_webui_app(
 
     @app.get("/api/conversations", dependencies=[Depends(auth)])
     async def conversations(
-        user_id: str = Query("", description="按用户过滤（短期会话与长期记忆都只给这个用户）；留空返回全部"),
+        user_id: str = Query(
+            "",
+            description="按用户过滤（短期会话与长期记忆都只给这个用户）；留空返回全部",
+        ),
         limit: int = Query(20, ge=1, le=200),
     ) -> dict[str, Any]:
         store = agent.conversation_store
         if user_id:
-            key = agent._key_for(MessageEvent(platform="console", user_id=user_id, content=""))
+            key = agent._key_for(
+                MessageEvent(platform="console", user_id=user_id, content="")
+            )
             recent = store.get_history(key)[-limit:]
         else:
             recent = agent.history[-limit:]
@@ -1376,7 +1549,9 @@ def create_webui_app(
         return {
             "key": key,
             "window": store.window_for(key),
-            "short_term": [{"role": m["role"], "content": m["content"]} for m in history],
+            "short_term": [
+                {"role": m["role"], "content": m["content"]} for m in history
+            ],
         }
 
     # ---------- 长期记忆管理（阶段五） ----------
@@ -1446,7 +1621,9 @@ def create_webui_app(
             raise HTTPException(status_code=400, detail="user_id 不能为空")
         if len(text) > _MAX_CHAT_CHARS * 2:
             raise HTTPException(status_code=400, detail="记忆文本过长")
-        chat_type = body.chat_type if body.chat_type in ("private", "group") else "private"
+        chat_type = (
+            body.chat_type if body.chat_type in ("private", "group") else "private"
+        )
         group_id = body.group_id.strip() if chat_type == "group" else ""
         owner = _owner_key(user_id)
         if chat_type == "group" and group_id:
@@ -1519,7 +1696,9 @@ def create_webui_app(
         from edream.memory.social import SocialStore
 
         if not config.webui.token:
-            raise HTTPException(status_code=403, detail="查看和撤销记录需要配置 webui.token")
+            raise HTTPException(
+                status_code=403, detail="查看和撤销记录需要配置 webui.token"
+            )
         if agent.memory is None:
             raise HTTPException(status_code=400, detail="长期记忆未启用")
         return SocialStore(config.memory.db_path)
@@ -1535,7 +1714,10 @@ def create_webui_app(
                     "SELECT space_id FROM shared_experiences) ORDER BY adapter_instance_id"
                 )
                 return {"spaces": [dict(row) for row in rows]}
-            return {"relations": store.list(space_id), "experiences": store.list_experiences(space_id)}
+            return {
+                "relations": store.list(space_id),
+                "experiences": store.list_experiences(space_id),
+            }
         finally:
             store.close()
 
@@ -1543,12 +1725,37 @@ def create_webui_app(
     async def revoke_social(space_id: str, record_id: str) -> dict[str, bool]:
         store = social_store()
         try:
-            revoke = store.revoke_experience if record_id.startswith("exp_") else store.revoke
+            revoke = (
+                store.revoke_experience
+                if record_id.startswith("exp_")
+                else store.revoke
+            )
             if not revoke(space_id, record_id):
                 raise HTTPException(status_code=404, detail="记录不存在或已撤销")
             return {"revoked": True}
         finally:
             store.close()
+
+    @app.get("/api/sharing", dependencies=[Depends(auth)])
+    async def sharing_list() -> dict[str, Any]:
+        raise HTTPException(
+            status_code=403,
+            detail="分享授权请在私聊中使用 /share 指令管理；管理员令牌不能代表用户本人",
+        )
+
+    @app.post("/api/sharing", dependencies=[Depends(auth)])
+    async def sharing_create() -> dict[str, Any]:
+        raise HTTPException(
+            status_code=403,
+            detail="分享授权请在私聊中使用 /share 指令管理；管理员令牌不能代表用户本人",
+        )
+
+    @app.delete("/api/sharing/{grant_id}", dependencies=[Depends(auth)])
+    async def sharing_revoke(grant_id: str) -> dict[str, bool]:
+        raise HTTPException(
+            status_code=403,
+            detail="分享授权请在私聊中使用 /share 指令管理；管理员令牌不能代表用户本人",
+        )
 
     @app.get("/api/relations", dependencies=[Depends(auth)])
     async def relations(limit: int = 20) -> dict[str, Any]:
@@ -1577,7 +1784,9 @@ def create_webui_app(
     async def proactive_state(limit: int = 100) -> dict[str, Any]:
         if not 1 <= limit <= 100:
             raise HTTPException(status_code=400, detail="limit 越界")
-        states = agent.proactive.all_states(limit) if agent.proactive is not None else []
+        states = (
+            agent.proactive.all_states(limit) if agent.proactive is not None else []
+        )
         sessions: list[dict[str, Any]] = []
         for state in states:
             item = dataclasses.asdict(state)
@@ -1624,7 +1833,8 @@ def create_webui_app(
         """身份查看/绑定用：身份存储未构建时按需打开（与记忆库共用同一文件）。"""
         if agent.identity is None:
             raise HTTPException(
-                status_code=400, detail="身份系统未启用（需开启 core.session_key_namespace）"
+                status_code=400,
+                detail="身份系统未启用（需开启 core.session_key_namespace）",
             )
         return agent.identity
 
@@ -1728,7 +1938,9 @@ def create_webui_app(
         if not message:
             raise HTTPException(status_code=400, detail="message 不能为空")
         if len(message) > _MAX_CHAT_CHARS:
-            raise HTTPException(status_code=400, detail=f"消息超过 {_MAX_CHAT_CHARS} 字上限")
+            raise HTTPException(
+                status_code=400, detail=f"消息超过 {_MAX_CHAT_CHARS} 字上限"
+            )
         event = MessageEvent(platform="console", user_id=user_id, content=message)
         delivered: list[str] = []
         console_waiters[event.event_id] = delivered
@@ -1736,7 +1948,9 @@ def create_webui_app(
             decision = await agent.run_for_event(event)
         finally:
             console_waiters.pop(event.event_id, None)
-        messages = [text for text in delivered if isinstance(text, str) and text.strip()]
+        messages = [
+            text for text in delivered if isinstance(text, str) and text.strip()
+        ]
         if not messages and decision.action == "reply" and decision.reply:
             # 出站通道被别的处理器接走时，至少把本轮决策的回复回显出来
             messages = [text for text in decision.messages() if text and text.strip()]
@@ -1767,7 +1981,9 @@ def create_webui_app(
     async def feed_trigger(body: FeedTriggerIn) -> dict[str, Any]:
         if not body.user_id.strip():
             raise HTTPException(status_code=400, detail="user_id 不能为空")
-        plugin = next((p for p in _live_plugins() if getattr(p, "name", "") == "feed_video"), None)
+        plugin = next(
+            (p for p in _live_plugins() if getattr(p, "name", "") == "feed_video"), None
+        )
         if plugin is None:
             raise HTTPException(status_code=404, detail="插件 feed_video 未启用")
         pushed = await plugin.feed(body.user_id, force=True)  # type: ignore[attr-defined]
@@ -1819,7 +2035,9 @@ def create_webui_app(
         try:
             if body.url.strip():
                 url = body.url.strip()
-                cached = _take_preview(body.install_token) if body.install_token else None
+                cached = (
+                    _take_preview(body.install_token) if body.install_token else None
+                )
                 if cached is None:
                     # 没有有效预览令牌（过期 / 被挤出缓存 / 根本没预览过）：一律重新预览。
                     # 「确认安装」必须针对用户看到的那份权限声明，不能拿远端现在给的东西直接装。
@@ -1838,7 +2056,9 @@ def create_webui_app(
                     }
                 return {
                     "status": "installed",
-                    "plugin": await manager.install_bytes(filename, data, source_url=url),
+                    "plugin": await manager.install_bytes(
+                        filename, data, source_url=url
+                    ),
                 }
             filename, data = _decode_upload(body)
             if not body.confirm:
@@ -1847,7 +2067,10 @@ def create_webui_app(
                     "manifest": manager.inspect_bytes(filename, data),
                     "install_token": _cache_preview(data, filename),
                 }
-            return {"status": "installed", "plugin": await manager.install_bytes(filename, data)}
+            return {
+                "status": "installed",
+                "plugin": await manager.install_bytes(filename, data),
+            }
         except PluginError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1869,15 +2092,28 @@ def create_webui_app(
         from edream.stickers import StickerStore
 
         filename = Path(body.filename or "").name
-        if not filename or Path(filename).suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
-            raise HTTPException(status_code=400, detail="表情图片只支持 png / jpg / jpeg / gif / webp")
+        if not filename or Path(filename).suffix.lower() not in (
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".gif",
+            ".webp",
+        ):
+            raise HTTPException(
+                status_code=400, detail="表情图片只支持 png / jpg / jpeg / gif / webp"
+            )
         try:
             data = base64.b64decode(body.content_b64, validate=True)
         except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=400, detail="content_b64 不是合法 base64") from exc
+            raise HTTPException(
+                status_code=400, detail="content_b64 不是合法 base64"
+            ) from exc
         limit = max(1, int(config.stickers.max_size_kb)) * 1024
         if not data or len(data) > limit:
-            raise HTTPException(status_code=400, detail=f"表情图片大小必须在 1 字节到 {config.stickers.max_size_kb}KB 之间")
+            raise HTTPException(
+                status_code=400,
+                detail=f"表情图片大小必须在 1 字节到 {config.stickers.max_size_kb}KB 之间",
+            )
         store = StickerStore(config.stickers)
         store.directory.mkdir(parents=True, exist_ok=True)
         target = store.directory / filename
@@ -1920,7 +2156,9 @@ def create_webui_app(
         try:
             await manager.reload(name)
         except Exception:
-            logging.getLogger("edream.webui").warning("插件 %s 配置已保存但重载失败", name, exc_info=True)
+            logging.getLogger("edream.webui").warning(
+                "插件 %s 配置已保存但重载失败", name, exc_info=True
+            )
         return {"saved": True, "config": manager.config_schema(name)}
 
     @app.post("/api/plugins/{name}/{action}", dependencies=[Depends(auth)])
@@ -1954,6 +2192,8 @@ def create_webui_app(
 
     # 静态目录：前端同事的 edream/webui/，目录不存在时优雅跳过
     if WEBUI_DIR.is_dir():
-        app.mount("/webui", StaticFiles(directory=str(WEBUI_DIR), html=True), name="webui")
+        app.mount(
+            "/webui", StaticFiles(directory=str(WEBUI_DIR), html=True), name="webui"
+        )
 
     return app

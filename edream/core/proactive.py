@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from edream.async_utils import run_with_timeout
@@ -20,6 +20,7 @@ from edream.memory.store import LongTermMemory, MemoryHit, same_group_hits
 
 if TYPE_CHECKING:  # 避免 core 内部循环导入
     from edream.core.agent import AgentCore
+    from edream.memory.sharing import SharingGrantStore
 
 logger = logging.getLogger("edream.core")
 
@@ -89,11 +90,13 @@ class ProactiveEngine:
         agent: AgentCore,
         relation: RelationEngine,
         memory: LongTermMemory | None,
+        sharing: SharingGrantStore | None = None,
     ) -> None:
         self._config = config
         self._agent = agent
         self._relation = relation
         self._memory = memory
+        self._sharing = sharing
         self._records: dict[SessionKey, _Record] = {}
         self._sanitizer = PrivacySanitizer(agent._llm)
         self._task: asyncio.Task[None] | None = None
@@ -302,7 +305,14 @@ class ProactiveEngine:
                         window_days=memory_cfg.recall_window_days,
                         top_k_scan=memory_cfg.max_recall_rows,
                     )
+                    if self._sharing is not None:
+                        ctx = replace(
+                            ctx,
+                            authorized_shared_memory_ids=self._sharing.authorized_ids(hits, ctx),
+                        )
                     hits, _denied = default_policy.filter_context(hits, ctx)
+                    if self._sharing is not None:
+                        hits = self._sharing.filter_hits(hits, ctx)
                 else:
                     hits = await self._memory.search_global(
                         query,
@@ -315,7 +325,17 @@ class ProactiveEngine:
                         hits = same_group_hits(hits, session.chat_id)
                     else:
                         # 关闭预过滤也只放开打分前的过滤：私聊跨用户召回仍禁止
-                        hits = [hit for hit in hits if hit.user_id == owner]
+                        hits = [
+                            hit
+                            for hit in hits
+                            if hit.user_id == owner or hit.scope_type == "shared"
+                        ]
+                    if self._sharing is not None:
+                        ctx = replace(
+                            ctx,
+                            authorized_shared_memory_ids=self._sharing.authorized_ids(hits, ctx),
+                        )
+                        hits = self._sharing.filter_hits(hits, ctx)
             except Exception:  # noqa: BLE001 — 召回失败不阻塞主动生成
                 logger.warning("主动召回失败: reason=recall_error")
                 hits = []
