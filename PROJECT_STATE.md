@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**核心 0.7.5 已通过全量测试，待发布**：已建立 v9 SharingGrant 数据层与检索拒绝边界，授权管理改为本人私聊 `/share` 指令（一次性确认码）；WebUI 分享管理入口返回 403 关闭提示，管理员 token 不能代替主体本人；群聊无法获取完整成员名单时 shared 记忆仍一律拒绝。
+**核心 0.7.5 已正式发布**：PR #20 已 squash 合入 main，tag `v0.7.5`，GitHub Release 标题为 `0.7.5`；wheel、sdist、`edream-core-win64.zip` + `.sha256` 已上传。PR CI、main CI 与 v0.7.5 的 CI Release / Launcher Build 均通过；本地 pytest 1209 通过、1 跳过。日常开发在 `develop`。
 
 ## 本轮补充（核心 0.7.5 受控分享授权，2027-01-02）
 
@@ -13,6 +13,7 @@
 - **主动消息路径**：`ProactiveEngine` 接入 `SharingGrantStore`，`purpose=proactive` 的授权在 `prefilter` 开 / 关两条路径都按授权过滤，撤销后下一次主动召回立即拒绝。
 - **WebUI**：`/api/sharing` 列表、创建、撤销保持关闭，由 501 占位改为 403，明确提示使用私聊 `/share` 管理，管理员 token 不代表主体同意。
 - **版本与测试**：`pyproject.toml` / `edream/__init__.py` / `launcher/__init__.py::PINNED_CORE_VERSION` / `edream/plugins/system.py::MANIFEST` 升 0.7.5；全量 pytest **1209 passed, 1 skipped**；改动文件 ruff 无新增告警（`proactive.py` 仅保留 HEAD 已有 `UP041`）。
+- **已发布**：PR #20 合入 main（`c7e3f5e`），tag `v0.7.5`；GitHub Release `v0.7.5` 标题 `0.7.5`，资产 `edream-0.7.5-py3-none-any.whl` / `edream-0.7.5.tar.gz` / `edream-core-win64.zip` + `.sha256`；CI 与 Launcher Build 均成功。
 
 **核心 0.7.4 已正式发布**：PR #19 已 squash 合入 main，tag `v0.7.4`，GitHub Release 标题为 `0.7.4`；wheel 与 sdist 已上传。PR CI 与 main CI 通过；本地 pytest 1202 通过、1 跳过。
 
