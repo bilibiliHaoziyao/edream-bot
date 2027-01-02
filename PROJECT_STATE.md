@@ -4,7 +4,17 @@
 
 ## 当前阶段
 
-**核心 0.7.4 本地已完成，尚未发布**：身份与群空间隔离、观察关闭保护、反思筛选、v7 单向关系、v8 共同经历和管理端查询/撤销已实现。仅接受内部显式确认的记录，不接入聊天或主动消息。2027-01-02 本地 pytest 1202 通过、1 跳过、4 警告；本版变更文件 Ruff 检查通过，WebUI 已通过本地空间切换和撤销交互验收；全库 Ruff 仍有 286 项历史诊断。`edream-0.7.4` wheel 与 sdist 已构建到工作区外的 `/tmp/edream074dist/`，尚未提交、推送、打 tag 或发布。
+**核心 0.7.5 已通过全量测试，待发布**：已建立 v9 SharingGrant 数据层与检索拒绝边界，授权管理改为本人私聊 `/share` 指令（一次性确认码）；WebUI 分享管理入口返回 403 关闭提示，管理员 token 不能代替主体本人；群聊无法获取完整成员名单时 shared 记忆仍一律拒绝。
+
+## 本轮补充（核心 0.7.5 受控分享授权，2027-01-02）
+
+- **授权管理入口**：`edream/plugins/system.py` 新增 `/share`（别名 `/分享`），仅真实聊天平台的私聊可用；群聊、console / WebUI 管理员 token 均拒绝。`/share grant <记忆id> <接收人principal_id> <reply|proactive> <有效期小时>` 生成 5 分钟一次性确认码，`/share confirm <确认码>` 必须由同一授权人确认后才写库；同时支持 `/share list` 与 `/share revoke <授权id>`。
+- **SharingGrantStore**：修复授权人分享后在私聊召回被 `sharing_grant_required` 拒绝的问题；`prepare` / `confirm` 一次性确认码；`create` 校验 `memory_subjects` 仅含授权人本人、重复有效授权幂等复用；`expire` 写 `expired` 审计并恢复无其他有效授权的记忆为 `principal`。
+- **主动消息路径**：`ProactiveEngine` 接入 `SharingGrantStore`，`purpose=proactive` 的授权在 `prefilter` 开 / 关两条路径都按授权过滤，撤销后下一次主动召回立即拒绝。
+- **WebUI**：`/api/sharing` 列表、创建、撤销保持关闭，由 501 占位改为 403，明确提示使用私聊 `/share` 管理，管理员 token 不代表主体同意。
+- **版本与测试**：`pyproject.toml` / `edream/__init__.py` / `launcher/__init__.py::PINNED_CORE_VERSION` / `edream/plugins/system.py::MANIFEST` 升 0.7.5；全量 pytest **1209 passed, 1 skipped**；改动文件 ruff 无新增告警（`proactive.py` 仅保留 HEAD 已有 `UP041`）。
+
+**核心 0.7.4 已正式发布**：PR #19 已 squash 合入 main，tag `v0.7.4`，GitHub Release 标题为 `0.7.4`；wheel 与 sdist 已上传。PR CI 与 main CI 通过；本地 pytest 1202 通过、1 跳过。
 
 **核心 0.7.3.1 已发布**：`main` = 8593f34（PR #18 squash 合并），tag `v0.7.3.1` 已推，Release 已上传 `edream-0.7.3.1-py3-none-any.whl` / `edream-0.7.3.1.tar.gz` / `edream-core-win64.zip` + `.sha256`；CI 与 Launcher Build 均成功。启动器仍为 1.1.0.0 不变。日常开发在 `develop`（已合并 main 回 develop，`d50046e`）。
 

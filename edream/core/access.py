@@ -30,6 +30,8 @@ class AccessContext:
     audience_principal_ids: tuple[str, ...] = field(default_factory=tuple)
     purpose: str = "reply"
     now: float = 0.0
+    audience_complete: bool = False
+    authorized_shared_memory_ids: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,9 @@ class PolicyService:
     - 第三方主体：非 ``space`` 记录的主体含他人时拒绝（``space`` 豁免）。
     """
 
-    def check_memory(self, record: MemoryRecordView, ctx: AccessContext) -> PolicyDecision:
+    def check_memory(
+        self, record: MemoryRecordView, ctx: AccessContext
+    ) -> PolicyDecision:
         if record.status != "active":
             return _deny(f"status_{record.status}")
 
@@ -93,10 +97,12 @@ class PolicyService:
         elif scope == "space":
             if not ctx.space_id or ctx.space_id != record.scope_id:
                 return _deny("scope_space")
+        elif scope == "shared":
+            if record.memory_id not in ctx.authorized_shared_memory_ids:
+                return _deny("sharing_grant_required")
         elif scope == "global":
             pass
         else:
-            # shared 等需要 SharingGrant 的作用域在 0.7.5 之前一律拒绝
             return _deny(f"scope_{scope}")
 
         # 受众校验：还有别的听众时，个人作用域和私密级记忆都不能带出来
@@ -112,12 +118,14 @@ class PolicyService:
             and ctx.space_type == "private"
         ):
             return _deny("sensitive")
-        if record.sensitivity == "private" and not (
-            owner and ctx.space_type == "private" and ctx.purpose in ("reply", "proactive")
+        if record.sensitivity == "private" and scope != "shared" and not (
+            owner
+            and ctx.space_type == "private"
+            and ctx.purpose in ("reply", "proactive")
         ):
             return _deny("private")
 
-        if scope != "space" and any(
+        if scope not in ("space", "shared") and any(
             subject and subject != requester for subject in record.subject_ids
         ):
             return _deny("subject_third_party")

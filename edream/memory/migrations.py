@@ -149,7 +149,9 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, column_ddl: str) -> None:
+def _add_column_if_missing(
+    conn: sqlite3.Connection, table: str, column: str, column_ddl: str
+) -> None:
     """幂等加列：旧库可能只有部分表，缺表时直接跳过。"""
     if not _table_exists(conn, table):
         return
@@ -187,7 +189,9 @@ def _legacy_binding_id(user_id: str) -> str:
 def _legacy_nickname(conn: sqlite3.Connection, user_id: str) -> str:
     if not _table_exists(conn, "user_profiles"):
         return ""
-    row = conn.execute("SELECT profile FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
+    row = conn.execute(
+        "SELECT profile FROM user_profiles WHERE user_id = ?", (user_id,)
+    ).fetchone()
     if not row or not row[0]:
         return ""
     try:
@@ -423,7 +427,8 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=7,
         name="social_relations",
         backup_tag="0.7.4",
-        steps=("""
+        steps=(
+            """
 CREATE TABLE relations (
     relation_id TEXT PRIMARY KEY,
     source_principal_id TEXT NOT NULL REFERENCES principals(principal_id),
@@ -444,13 +449,15 @@ CREATE TABLE relation_evidence (
     evidence_id TEXT NOT NULL,
     PRIMARY KEY (relation_id, evidence_id)
 );
-""",),
+""",
+        ),
     ),
     Migration(
         version=8,
         name="shared_experiences",
         backup_tag="0.7.4-v8",
-        steps=("""
+        steps=(
+            """
 CREATE TABLE shared_experiences (
     experience_id TEXT PRIMARY KEY,
     space_id TEXT NOT NULL REFERENCES chat_spaces(space_id),
@@ -472,7 +479,40 @@ CREATE TABLE experience_evidence (
     PRIMARY KEY (experience_id, principal_id),
     FOREIGN KEY (experience_id, principal_id) REFERENCES experience_participants(experience_id, principal_id)
 );
-""",),
+""",
+        ),
+    ),
+    Migration(
+        version=9,
+        name="sharing_grants",
+        backup_tag="0.7.5",
+        steps=(
+            """
+CREATE TABLE sharing_grants (
+    grant_id TEXT PRIMARY KEY,
+    grantor_principal_id TEXT NOT NULL,
+    recipient_principal_id TEXT NOT NULL,
+    memory_id TEXT NOT NULL REFERENCES memory_records(memory_id),
+    category TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK(purpose IN ('reply','proactive')),
+    granted_at REAL NOT NULL,
+    expires_at REAL NOT NULL CHECK(expires_at > granted_at),
+    revoked_at REAL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked')),
+    CHECK(grantor_principal_id <> recipient_principal_id)
+);
+CREATE INDEX sharing_grants_lookup ON sharing_grants
+    (grantor_principal_id, recipient_principal_id, memory_id, purpose, status, expires_at);
+CREATE TABLE sharing_audit (
+    audit_id TEXT PRIMARY KEY,
+    grant_id TEXT NOT NULL,
+    actor_principal_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('granted','revoked','denied')),
+    reason TEXT NOT NULL,
+    occurred_at REAL NOT NULL
+);
+""",
+        ),
     ),
 )
 
@@ -581,7 +621,11 @@ def run_migrations(
 
     幂等：已登记的版本不会重复执行；失败时该版本整体回滚且不写版本号。
     """
-    target = max((m.version for m in migrations), default=0) if target is None else int(target)
+    target = (
+        max((m.version for m in migrations), default=0)
+        if target is None
+        else int(target)
+    )
     has_existing_data = _has_business_tables(conn)
     conn.execute(_MIGRATIONS_TABLE_SQL)
     conn.commit()

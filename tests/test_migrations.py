@@ -141,6 +141,7 @@ def test_old_db_upgrades_to_latest(tmp_path):
         (6, "observe_state"),
         (7, "social_relations"),
         (8, "shared_experiences"),
+        (9, "sharing_grants"),
     ]
     assert _counts(conn) == before
     assert _table_names(conn) == {
@@ -168,6 +169,8 @@ def test_old_db_upgrades_to_latest(tmp_path):
         "shared_experiences",
         "experience_participants",
         "experience_evidence",
+        "sharing_grants",
+        "sharing_audit",
         "schema_migrations",
     }
     conn.close()
@@ -205,6 +208,8 @@ def test_fresh_db_created_at_latest(tmp_path):
         "shared_experiences",
         "experience_participants",
         "experience_evidence",
+        "sharing_grants",
+        "sharing_audit",
         "schema_migrations",
     }
     conn.close()
@@ -251,7 +256,7 @@ def test_migration_failure_rolls_back(tmp_path):
     versions = [
         row[0] for row in conn.execute("SELECT version FROM schema_migrations")
     ]
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9]
     conn.close()
 
 

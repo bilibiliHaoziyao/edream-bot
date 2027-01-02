@@ -103,7 +103,9 @@ class MemoryHit:
         return str(self.id or "")
 
 
-def build_memory_metadata(event: MessageEvent, memory_type: str = "user_message") -> dict:
+def build_memory_metadata(
+    event: MessageEvent, memory_type: str = "user_message"
+) -> dict:
     """从事件生成完整来源 metadata；memory_type 只能是三种既定类型。"""
     if memory_type not in ("user_message", "assistant_reply", "proactive"):
         raise ValueError(f"非法的记忆类型: {memory_type!r}")
@@ -133,7 +135,12 @@ def _prepare_metadata(metadata: dict | None, user_id: str) -> dict:
     if not new_style:
         legacy = dict(metadata)
         legacy.update(
-            {"sender_name": "", "chat_type": "private", "group_id": "", "schema_version": 0}
+            {
+                "sender_name": "",
+                "chat_type": "private",
+                "group_id": "",
+                "schema_version": 0,
+            }
         )
         return legacy
     for name in ("user_id", *_METADATA_FIELDS):
@@ -161,7 +168,10 @@ def _read_metadata(raw: str) -> dict:
         return {}
     normalized = dict(data)
     for name, default in (
-        ("sender_name", ""), ("chat_type", "private"), ("group_id", ""), ("schema_version", 0)
+        ("sender_name", ""),
+        ("chat_type", "private"),
+        ("group_id", ""),
+        ("schema_version", 0),
     ):
         normalized.setdefault(name, default)
     return normalized
@@ -255,7 +265,9 @@ class LongTermMemory:
             self._mark_dim_mismatch(stored, int(vector.shape[0]))
             raise MemoryDimensionError("记忆库向量维度与当前嵌入器不一致，写入已停用")
 
-        in_group = prepared.get("chat_type") == "group" and bool(prepared.get("group_id"))
+        in_group = prepared.get("chat_type") == "group" and bool(
+            prepared.get("group_id")
+        )
         resolved_scope_type = scope_type or ("space" if in_group else "principal")
         resolved_scope_id = (
             scope_id
@@ -264,17 +276,23 @@ class LongTermMemory:
         )
         resolved_sensitivity = sensitivity or ("normal" if in_group else "private")
         resolved_subjects = [
-            str(item) for item in (subject_ids if subject_ids is not None else [user_id]) if item
+            str(item)
+            for item in (subject_ids if subject_ids is not None else [user_id])
+            if item
         ]
         memory_type = str(prepared.get("type") or "")
-        source_type = "user_message" if memory_type in ("", "user_message") else memory_type
+        source_type = (
+            "user_message" if memory_type in ("", "user_message") else memory_type
+        )
         resolved_epistemic = epistemic_status or (
             "SELF_REPORTED" if source_type == "user_message" else "INFERRED"
         )
         resolved_confidence = 0.5 if confidence is None else float(confidence)
         now = time.time()
         memory_id = f"mr_{uuid.uuid4().hex}"
-        clean_evidence = [str(item) for item in dict.fromkeys(evidence_event_ids or []) if item]
+        clean_evidence = [
+            str(item) for item in dict.fromkeys(evidence_event_ids or []) if item
+        ]
         self._conn.execute(
             "INSERT INTO memory_records "
             "(memory_id, memory_type, content, source_principal_id, subject_ids, "
@@ -286,7 +304,9 @@ class LongTermMemory:
             ":valid_until, :expires_at, 'active', :now, :now, :vector, :dim, :model, :metadata)",
             {
                 "memory_id": memory_id,
-                "memory_type": "fact" if source_type == "user_message" else "experience",
+                "memory_type": "fact"
+                if source_type == "user_message"
+                else "experience",
                 "content": text,
                 "source": user_id,
                 "subjects": json.dumps(resolved_subjects, ensure_ascii=False),
@@ -562,7 +582,9 @@ class LongTermMemory:
         for index, row in enumerate(normalized):
             blob = row[3]
             if not isinstance(blob, (bytes, bytearray)) or len(blob) % 4 != 0:
-                raise ValueError(f"第 {index} 条记忆的向量数据损坏（长度不是 float32 的整数倍）")
+                raise ValueError(
+                    f"第 {index} 条记忆的向量数据损坏（长度不是 float32 的整数倍）"
+                )
         vectors = [np.frombuffer(row[3], dtype=np.float32) for row in normalized]
         dim = len(vectors[0])
         if dim == 0 or any(len(vec) != dim for vec in vectors):
@@ -580,7 +602,9 @@ class LongTermMemory:
         norms = np.linalg.norm(matrix, axis=1)
         q_norm = float(np.linalg.norm(query_vec))
         denom = norms * q_norm
-        scores = (matrix @ np.asarray(query_vec, dtype=np.float32)) / np.where(denom > 0, denom, 1.0)
+        scores = (matrix @ np.asarray(query_vec, dtype=np.float32)) / np.where(
+            denom > 0, denom, 1.0
+        )
         scores = np.where(denom > 0, scores, 0.0)
         hits: list[MemoryHit] = []
         for row, score in zip(normalized, scores):
@@ -647,24 +671,43 @@ class LongTermMemory:
         # 私聊只能看自己的个人记忆。global 作用域两边都可见（0.7.2 尚无写入方）。
         is_private_space = ctx.space_type == "private" or not ctx.space_id
         if is_private_space:
-            scope_sql = "(scope_type = 'principal' AND scope_id = ?)"
+            scope_sql = "((scope_type = 'principal' AND scope_id = ?) OR scope_type = 'shared')"
             scope_params: list = [requester]
         else:
             scope_sql = "(scope_type = 'space' AND scope_id = ?)"
             scope_params = [str(ctx.space_id)]
-        scope_sql = f"({scope_sql} OR scope_type = 'global')"
+        scope_sql = f"({scope_sql} OR scope_type = 'global' OR scope_type = 'shared')"
         clauses.append(scope_sql)
         params.extend(scope_params)
+        if is_private_space:
+            clauses.append(
+                "(scope_type <> 'shared' OR source_principal_id=? OR EXISTS (SELECT 1 FROM sharing_grants g "
+                "WHERE g.memory_id=memory_records.memory_id AND g.grantor_principal_id=memory_records.source_principal_id "
+                "AND g.recipient_principal_id=? AND g.category='self_reported_fact' "
+                "AND g.purpose=? AND g.status='active' AND g.granted_at<=? AND g.expires_at>?))"
+            )
+            params.extend([requester, requester, ctx.purpose, now, now])
+        else:
+            clauses.append("scope_type <> 'shared'")
         # 敏感度（与 access.PolicyService 规则表一致）：
         # - 私聊：normal 全取；private 仅本人记录；sensitive 仅本人在 reply 场景；
         # - 群 / 共享空间：只取 normal（空间里的 private / sensitive 记忆不得带出）。
         if is_private_space:
-            allowed_levels = "sensitivity = 'normal' OR (sensitivity = 'private' AND source_principal_id = ?)"
+            allowed_levels = (
+                "sensitivity = 'normal' OR "
+                "(sensitivity = 'private' AND (source_principal_id = ? OR "
+                "(scope_type = 'shared' AND EXISTS (SELECT 1 FROM sharing_grants g "
+                "WHERE g.memory_id=memory_records.memory_id AND g.grantor_principal_id=memory_records.source_principal_id "
+                "AND g.recipient_principal_id=? AND g.category='self_reported_fact' "
+                "AND g.purpose=? AND g.status='active' AND g.granted_at<=? AND g.expires_at>?))))"
+            )
             if ctx.purpose == "reply":
-                allowed_levels += " OR (sensitivity = 'sensitive' AND source_principal_id = ?)"
-                params.extend([requester, requester])
+                allowed_levels += (
+                    " OR (sensitivity = 'sensitive' AND source_principal_id = ?)"
+                )
+                params.extend([requester, requester, ctx.purpose, now, now, requester])
             else:
-                params.append(requester)
+                params.extend([requester, requester, ctx.purpose, now, now])
         else:
             allowed_levels = "sensitivity = 'normal'"
         clauses.append(f"({allowed_levels})")
@@ -673,7 +716,7 @@ class LongTermMemory:
             clauses.append("scope_type != 'principal'")
         # 第三方主体：space 记忆豁免（群内空间记忆不因主体含他人被拒），其余一律拒绝含他人的主体
         clauses.append(
-            "(scope_type = 'space' OR NOT EXISTS ("
+            "(scope_type IN ('space', 'shared') OR NOT EXISTS ("
             "SELECT 1 FROM memory_subjects ms "
             "WHERE ms.memory_id = memory_records.memory_id AND ms.principal_id <> ?))"
         )
@@ -709,7 +752,9 @@ class LongTermMemory:
         )
         columns = f"SELECT {_RECORD_COLUMNS} FROM memory_records"
         if total > top_k_scan:
-            days = window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
+            days = (
+                window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
+            )
             threshold = now - days * 86400
             rows = self._conn.execute(
                 columns + f" WHERE {where} AND created_at >= ? "
@@ -719,7 +764,8 @@ class LongTermMemory:
             self._log_global_truncation(total, len(rows))
         else:
             rows = self._conn.execute(
-                columns + f" WHERE {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                columns
+                + f" WHERE {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 [*params, top_k_scan],
             ).fetchall()
             if total > WARN_GLOBAL_SCAN_ROWS:
@@ -772,7 +818,9 @@ class LongTermMemory:
         )
         columns = f"SELECT {_RECORD_COLUMNS} FROM memory_records"
         if total > max_rows:
-            days = window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
+            days = (
+                window_days if window_days is not None else DEFAULT_RECALL_WINDOW_DAYS
+            )
             threshold = time.time() - days * 86400
             rows = self._conn.execute(
                 columns + " WHERE status = 'active' AND created_at >= ? "
@@ -782,7 +830,8 @@ class LongTermMemory:
             self._log_global_truncation(total, len(rows))
         else:
             rows = self._conn.execute(
-                columns + " WHERE status = 'active' ORDER BY created_at DESC, rowid DESC"
+                columns
+                + " WHERE status = 'active' ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
             if total > WARN_GLOBAL_SCAN_ROWS:
                 self._log_global_scan(total)
@@ -895,7 +944,8 @@ class LongTermMemory:
         threshold = time.time() - seconds
         if user_id is None:
             row = self._conn.execute(
-                "SELECT COUNT(*) FROM memory_records WHERE created_at >= ?", (threshold,)
+                "SELECT COUNT(*) FROM memory_records WHERE created_at >= ?",
+                (threshold,),
             ).fetchone()
         else:
             row = self._conn.execute(
