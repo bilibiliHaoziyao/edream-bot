@@ -174,11 +174,13 @@ async def test_duplicate_inbound_decides_and_writes_memory_once(tmp_path):
     decision = await agent.run_once()
     assert decision is not None and decision.action == "reply"
     assert len(calls) == 1
-    assert memory.count(user_id="u1") == 2  # 用户消息 + 回复各一条
+    owner = agent._owner_of(_event())
+    assert owner.startswith("pr_")
+    assert memory.count(user_id=owner) == 2  # 用户消息 + 回复各一条
 
     # 第二轮队列为空：重复事件已被去重，不会再触发决策
     assert await agent.run_once() is None
-    assert memory.count(user_id="u1") == 2
+    assert memory.count(user_id=owner) == 2
 
 
 async def test_memory_evidence_links_memory_to_source_event(tmp_path):
@@ -198,7 +200,7 @@ async def test_memory_evidence_links_memory_to_source_event(tmp_path):
 
     store = agent.event_store
     assert store is not None
-    memories = memory.list(user_id="u1")
+    memories = memory.list(user_id=agent._owner_of(_event()))
     assert len(memories) == 2
     for item in memories:
         evidence = store.evidence_for(item.id)

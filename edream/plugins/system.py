@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Callable, Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 from edream import __version__
 from edream.core.admin import admin_ids, is_admin
-from edream.core.conversation import session_key_of
 from edream.plugins.manifest import PluginError
 from edream.plugins.registry import CommandEntry
 
@@ -53,7 +53,7 @@ def _command_line(entry: CommandEntry) -> str:
     return f"  {head} — {entry.description or '（无说明）'}"
 
 
-def _log_reload_result(task: "asyncio.Task[Any]") -> None:
+def _log_reload_result(task: asyncio.Task[Any]) -> None:
     """后台重载（指令超时后）跑完时把异常取走并记一行，不留「never retrieved」。"""
     if task.cancelled():
         return
@@ -227,7 +227,7 @@ def setup(ctx: Any) -> Any:
         return f"已切换到 {PRESETS[mode].label}（改动 {len(changed)} 项{restart}）{note}"
 
     async def _reset(_c: Any, event: Any, _args: str) -> str:
-        ctx.agent.reset_conversation(session_key_of(event, ctx.config.conversation))
+        ctx.agent.reset_conversation(ctx.agent._key_for(event))
         return "（当前会话的短期上下文已清空，长期记忆保留）"
 
     async def _observe(_c: Any, event: Any, args: str) -> str:
@@ -241,7 +241,13 @@ def setup(ctx: Any) -> Any:
         if action not in ("on", "off"):
             return "用法：/observe off 或 /observe on"
         owner = ctx.agent._owner_of(event)
-        if not ctx.agent.set_group_observe(event.group_id, owner, action == "on"):
+        if not ctx.agent.set_group_observe(
+            event.group_id,
+            owner,
+            action == "on",
+            platform=event.platform,
+            platform_type=event.platform_type,
+        ):
             return "（只有观察白名单里的管理员能开关观察）"
         return "（本群被动观察已关闭）" if action == "off" else "（本群被动观察已开启）"
 
@@ -298,7 +304,7 @@ def setup(ctx: Any) -> Any:
 
     async def _new(_c: Any, event: Any, _args: str) -> str:
         """开启新对话：清空当前会话的短期上下文（任何用户可用，长期记忆保留）。"""
-        ctx.agent.reset_conversation(session_key_of(event, ctx.config.conversation))
+        ctx.agent.reset_conversation(ctx.agent._key_for(event))
         return "（好，开个新话题吧；上一段对话的短期上下文已清空）"
 
     async def _model(_c: Any, _event: Any, args: str) -> str:

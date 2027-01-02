@@ -63,6 +63,8 @@ async def test_new_command_clears_session_and_is_available_to_everyone(tmp_path)
 
     await ask(agent, "/new", user_id="u1", platform="qq_onebot")
     assert "新话题" in replies[-1]
+    assert any("你好呀" in item["content"] for item in agent.history_for("private:u1"))
+    await ask(agent, "/new", user_id="u1")
     assert all("你好呀" not in item["content"] for item in agent.history_for("private:u1"))
 
 
@@ -131,7 +133,7 @@ async def test_relations_command_lists_all_users_sorted(tmp_path):
     assert "u2" in text and "u1" in text
     assert "小明（u1）" in text
     assert text.index("u2") < text.index("小明（u1）")  # 综合分高的排前面
-    assert "/好感" in text or "是好感" in text or True
+    assert "综合分" in text and "好感" in text and "信任" in text
 
     await ask(agent, "/relations 1")
     assert "全服好感度（共 1 位用户" in replies[-1]
@@ -271,7 +273,7 @@ def test_local_core_install_rejects_core_requiring_newer_launcher(tmp_path):
     import zipfile
 
     from launcher.core import paths as launcher_paths
-    from launcher.core.bootstrap import BootstrapError, CoreManager, CoreTooNewError
+    from launcher.core.bootstrap import CoreManager, CoreTooNewError
 
     exe = "edream.exe" if launcher_paths.sys.platform == "win32" else "edream"
     package = tmp_path / "too-new.zip"

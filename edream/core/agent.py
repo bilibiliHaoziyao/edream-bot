@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any
 
 from edream.config import AppConfig
 from edream.config.persona_default import migrate_persona_prompt
@@ -70,7 +72,7 @@ _MAX_GROUP_FAILURES = 3
 _MAX_EVENT_ID_CACHE = 4096
 
 
-def _log_spawned_error(task: "asyncio.Task[None]") -> None:
+def _log_spawned_error(task: asyncio.Task[None]) -> None:
     """热更挂出去的后台任务：异常没人取会变成「never retrieved」，这里统一记一行。"""
     if task.cancelled():
         return
@@ -90,7 +92,7 @@ def _build_memory(config: AppConfig) -> LongTermMemory | None:
         else:
             embedder = HashingEmbedder()
         return LongTermMemory(db_path=config.memory.db_path, embedder=embedder)
-    except Exception:  # noqa: BLE001 — 记忆初始化失败降级为无记忆
+    except Exception:
         logger.exception("长期记忆初始化失败，本次运行将以无长期记忆模式运行")
         return None
 
@@ -99,7 +101,7 @@ def _build_identity(config: AppConfig) -> IdentityStore | None:
     """按配置构建身份存储（与记忆库共用 SQLite 文件）；失败降级为 None 不阻塞启动。"""
     try:
         return IdentityStore(db_path=config.memory.db_path)
-    except Exception:  # noqa: BLE001 — 身份库初始化失败退回原始 user_id 归属
+    except Exception:
         logger.exception("身份存储初始化失败，本次运行将退回原始 user_id 归属")
         return None
 
@@ -186,13 +188,19 @@ class AgentCore(AgentDeliveryMixin):
         self.memory = memory if memory is not None else _build_memory(config)
         self.profiles = profiles
         self.persona_store = persona_store
-        # 身份库只在开启平台命名空间时自动构建：默认关闭时不额外打开记忆库文件
+        # 身份库默认启用（不再跟随会话键开关）：归属键与群空间键统一由身份库解析，
+        # 只有记忆关闭且未开命名空间的降级场景才不打开数据库文件
         self.identity = (
             identity
             if identity is not None
-            else (_build_identity(config) if config.core.session_key_namespace else None)
+            else (
+                _build_identity(config)
+                if (config.memory.enabled or config.core.session_key_namespace)
+                else None
+            )
         )
         self._principal_cache: dict[tuple[str, str, str], str] = {}
+        self._session_origins: dict[str, tuple[str, str]] = {}
         self.event_store = _build_event_store(config)
         self._event_ids: OrderedDict[str, str] = OrderedDict()
         self._observer: PassiveObserver | None = _build_observer(config, self.identity)
@@ -220,7 +228,7 @@ class AgentCore(AgentDeliveryMixin):
                 if migrated and migrated != restored:
                     try:
                         persona_store.save(migrated)
-                    except Exception:  # noqa: BLE001 — 迁移落库失败不影响本次运行
+                    except Exception:
                         logger.exception("旧版默认人格迁移落库失败")
         self.reflection: ReflectionTask | None = None
         if (
@@ -311,7 +319,7 @@ class AgentCore(AgentDeliveryMixin):
                 # 用户在面板里改的人格要落进人格库，否则重启会被旧的进化记录覆盖回去
                 try:
                     self.persona_store.save(self._config.persona.prompt)
-                except Exception:  # noqa: BLE001 — 落库失败不影响本次运行
+                except Exception:
                     logger.exception("人格落库失败，重启后可能恢复为旧人格")
         if any(key.startswith("reply.") for key in keys):
             self.decision_engine.set_reply_options(
@@ -331,6 +339,8 @@ class AgentCore(AgentDeliveryMixin):
             ):
                 # 开关热更打开时补建身份库（原先关闭时未打开记忆库文件）
                 self.identity = _build_identity(self._config)
+                if self._observer is not None:
+                    self._observer.set_identity(self.identity)
         if any(key.startswith("conversation.") for key in keys):
             # 已有会话的窗口在首次写入时固定，热更要按新窗口重建
             self.conversation_store.rebind(self._config.conversation)
@@ -477,16 +487,29 @@ class AgentCore(AgentDeliveryMixin):
         return mask_identifiers(text)
 
     def _key_for(self, event: MessageEvent) -> SessionKey:
-        if self._config.core.session_key_namespace:
-            return session_key_v2(event, self._config.conversation)
-        return session_key_of(event, self._config.conversation)
+        cfg = self._config.conversation
+        kind = event.platform_type or event.platform
+        origin = (kind, event.platform)
+        key = session_key_of(event, cfg)
+        # 旧格式只归首个来源使用，同号的其他平台或实例另开会话。
+        if (
+            not self._config.core.session_key_namespace or key == LEGACY_KEY
+        ) and self._session_origins.setdefault(key, origin) == origin:
+            return key
+        if key == LEGACY_KEY:
+            return f"legacy:{kind}:{event.platform}"
+        from dataclasses import replace
+
+        return session_key_v2(replace(event, platform_type=kind), cfg)
 
     def _principal_of(self, event: MessageEvent, *, platform_type: str = "") -> str:
         """事件对应的 principal：先查缓存，未命中按 (平台类型, 实例, 账号) 建 binding。
 
-        解析失败退回原始 user_id（只记原因，不带身份），不阻断入站。
+        有身份库但解析失败时返回空串（失败关闭），不再退回原始 user_id 混用。
         """
         if self.identity is None:
+            if self._config.memory.enabled or self._config.core.session_key_namespace:
+                return ""
             return event.user_id
         kind_hint = event.platform_type or platform_type
         kind = (kind_hint or event.platform or "").strip()
@@ -498,17 +521,32 @@ class AgentCore(AgentDeliveryMixin):
             binding = self.identity.get_or_create_binding(
                 event.platform, kind_hint, event.user_id
             )
-        except Exception:  # noqa: BLE001 — 身份解析失败退回原始 user_id，不阻断入站
-            logger.warning("身份解析失败，本轮退回原始 user_id 归属: reason=identity_error")
-            return event.user_id
+        except Exception:  # noqa: BLE001 — 身份解析失败关闭相关路径，不退回原始 user_id
+            logger.warning("身份解析失败，相关路径已关闭: reason=identity_error")
+            return ""
         self._principal_cache[cache_key] = binding.principal_id
         return binding.principal_id
 
     def _owner_of(self, event: MessageEvent, *, platform_type: str = "") -> str:
-        """画像 / 关系 / 记忆的归属键：开启命名空间时按 principal，否则保持原始 user_id。"""
-        if not self._config.core.session_key_namespace:
-            return event.user_id
+        """画像 / 关系 / 记忆的归属键：始终走身份库（无身份库的降级场景才用原始 user_id）。"""
         return self._principal_of(event, platform_type=platform_type)
+
+    def _space_key_for(self, event: MessageEvent, group_id: str = "") -> str:
+        """群事件的内部空间键；身份库解析失败 / 空间不可确认时返回空串（失败关闭）。"""
+        gid = str(group_id or event.group_id or "").strip()
+        if not gid:
+            return ""
+        identity = self.identity
+        if identity is None:
+            return "" if self._config.memory.enabled or self._config.core.session_key_namespace else gid
+        try:
+            space = identity.get_or_create_space(
+                event.platform, event.platform_type or event.platform, gid
+            )
+        except Exception:  # noqa: BLE001 — 空间无法确认时关闭相关路径
+            logger.warning("群空间解析失败，相关路径已关闭: reason=space_error")
+            return ""
+        return str(space.space_id or "")
 
     # ---------- 入站 ----------
 
@@ -517,11 +555,22 @@ class AgentCore(AgentDeliveryMixin):
         store = self.event_store
         if store is None:
             return True
+        owner = self._owner_of(event)
+        if not owner:
+            # 身份解析失败：不写入带原始 user_id 的事件，避免跨平台混用
+            logger.warning("事件记录跳过: reason=owner_unresolved")
+            return True
+        space_id = ""
+        if event.chat_type == "group" or event.group_id:
+            space_id = self._space_key_for(event)
+            if not space_id:
+                logger.warning("事件记录跳过: reason=space_unresolved")
+                return True
         try:
             event_id = store.record(
                 event,
-                principal_id=self._owner_of(event),
-                space_id=event.group_id,
+                principal_id=owner,
+                space_id=space_id,
             )
         except Exception:  # noqa: BLE001 — 事件记录失败不阻断入站
             logger.warning("事件记录失败: reason=event_store_error")
@@ -571,7 +620,7 @@ class AgentCore(AgentDeliveryMixin):
         key = self._key_for(event)
         owner = self._owner_of(event)
         self._remember_identity(event)
-        if self.proactive is not None:
+        if self.proactive is not None and owner:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
                 ProactiveSession(
@@ -614,7 +663,7 @@ class AgentCore(AgentDeliveryMixin):
         for key, events in groups.items():
             try:
                 decision = await self._run_group(key, events, scored_users)
-            except Exception:  # noqa: BLE001 — 单个会话失败不影响其余会话
+            except Exception:
                 count = self._group_failures.get(key, 0) + 1
                 if count >= _MAX_GROUP_FAILURES:
                     # 确定性异常（坏画像、坏配置）每轮重试都是白烧 LLM，队列满时还会顶掉别人
@@ -646,7 +695,7 @@ class AgentCore(AgentDeliveryMixin):
             return Decision(action="silence", reason="重复事件")
         owner = self._owner_of(event)
         self._remember_identity(event)
-        if self.proactive is not None:
+        if self.proactive is not None and owner:
             chat_type = event.chat_type or ("group" if event.group_id else "private")
             self.proactive.register_session(
                 ProactiveSession(
@@ -720,9 +769,12 @@ class AgentCore(AgentDeliveryMixin):
         if observer is None:
             return
         try:
+            owner = self._owner_of(event)
+            if not owner:
+                return
             observation = observer.observe(
                 event,
-                principal_id=self._owner_of(event),
+                principal_id=owner,
                 event_id=self._persisted_event_id(event) or "",
             )
             if observation is not None:
@@ -730,14 +782,26 @@ class AgentCore(AgentDeliveryMixin):
         except Exception:  # noqa: BLE001 — 观察失败只记原因，不阻断主流程
             logger.warning("群观察记录失败: reason=observe_error")
 
-    def set_group_observe(self, group_id: str, principal_id: str, enabled: bool) -> bool:
+    def set_group_observe(
+        self,
+        group_id: str,
+        principal_id: str,
+        enabled: bool,
+        *,
+        platform: str = "",
+        platform_type: str = "",
+    ) -> bool:
         """群成员 /observe on|off：0.7.3 先按观察白名单近似管理员，无权限返回 False。"""
         observer = self._observer
         if observer is None or not group_id:
             return False
         if enabled:
-            return observer.set_group_on(group_id, principal_id)
-        return observer.set_group_off(group_id, principal_id)
+            return observer.set_group_on(
+                group_id, principal_id, platform=platform, platform_type=platform_type
+            )
+        return observer.set_group_off(
+            group_id, principal_id, platform=platform, platform_type=platform_type
+        )
 
     async def drain_observations(self) -> dict[str, int]:
         """审核待处理记忆候选：通过 0.7.2 访问策略的才写长期记忆。"""
@@ -765,9 +829,9 @@ class AgentCore(AgentDeliveryMixin):
         if not event.sender_name and not event.avatar:
             return
         try:
-            self.profiles.remember_identity(
-                self._owner_of(event), nickname=event.sender_name, avatar=event.avatar
-            )
+            owner = self._owner_of(event)
+            if owner:
+                self.profiles.remember_identity(owner, nickname=event.sender_name, avatar=event.avatar)
         except Exception:  # noqa: BLE001 — 身份写入失败只记原因，不记昵称 / 头像
             logger.warning("用户身份写入失败: reason=profile_write_error")
 
@@ -803,7 +867,6 @@ class AgentCore(AgentDeliveryMixin):
 
     async def _run_legacy(self) -> Decision | None:
         """conversation.enabled=False：旧行为原样保留，本分支不跑关系与主动。"""
-        history = self.conversation_store.get_history(LEGACY_KEY)
         batch_size = self._config.core.decision_batch_size
         pending = self.queue.drain(limit=batch_size)
         if not pending:
@@ -820,6 +883,18 @@ class AgentCore(AgentDeliveryMixin):
         remaining = self._drop_stray_commands(remaining)
         if not remaining:
             return Decision(action="silence", reason="只有没登记的指令，本轮不处理")
+        groups: dict[str, list[MessageEvent]] = {}
+        for event in remaining:
+            groups.setdefault(self._key_for(event), []).append(event)
+        decision = None
+        for key, batch in groups.items():
+            decision = await self._legacy_batch(key, batch, batch_size)
+        return decision
+
+    async def _legacy_batch(
+        self, key: str, remaining: list[MessageEvent], batch_size: int
+    ) -> Decision | None:
+        history = self.conversation_store.get_history(key)
         memory_context = await self._recall_legacy(remaining)
         staged = AttentionQueue(maxsize=max(1, len(remaining)))
         for event in remaining:
@@ -836,7 +911,7 @@ class AgentCore(AgentDeliveryMixin):
                 delivered = await self._dispatch_segments(event, decision.messages())
                 self._release_target(event)
                 if delivered:
-                    self.conversation_store.append_pair(LEGACY_KEY, event.content, decision.reply)
+                    self.conversation_store.append_pair(key, event.content, decision.reply)
                     await self._remember_user_message(event)
                     await self._remember_reply(event, decision.reply)
         for event in remaining:
@@ -849,10 +924,8 @@ class AgentCore(AgentDeliveryMixin):
         events: list[MessageEvent],
         scored_users: set[str] | None = None,
     ) -> Decision:
-        try:
-            decision = await self._decide_group(key, events, scored_users)
-        except Exception:
-            raise  # 消息会被放回队列重试：出站目标先留着，重试时还要用
+        # 决策异常时保留出站目标，供队列重试。
+        decision = await self._decide_group(key, events, scored_users)
         # 无论走哪条出口（沉默、脱敏丢弃、未送达）都要清掉这一轮全部事件的出站目标，
         # 否则官方平台的 msg_id 会一直滞留到目标表上限
         for event in events:
@@ -963,17 +1036,28 @@ class AgentCore(AgentDeliveryMixin):
     ) -> AccessContext:
         """构造本轮记忆访问上下文：谁在问、在哪个空间、面向谁、为什么。
 
-        归属键统一用运行时 ``_owner_of``（默认原始 user_id，开启命名空间时为 principal）。
-        群 / 共享群：space_id 取会话群号，space_type 为 group，受众是群友（无法精确枚举时留空）。
+        归属与空间按身份库解析，与会话键格式无关。
+        群受众仅列本轮其他发言人，不代表完整成员名单。
         私聊：space_type 为 private、space_id 为空，只允许访问自己的个人记忆。
         """
         first = events[0] if events else None
         requester = self._owner_of(first) if first is not None else ""
-        in_group = parse_session_key(key)[0] == "group"
+        in_group = bool(first and (first.group_id or first.chat_type == "group")) or parse_session_key(key)[0] == "group"
         group_id = session_group_id(key)
         if in_group and not group_id:
             group_id = (first.group_id if first is not None else "") or ""
         if in_group:
+            # 群空间统一用内部空间键；解析失败（空串）时 requester 置空，策略侧失败关闭
+            space_id = self._space_key_for(first, group_id) if first is not None else ""
+            if not space_id:
+                logger.warning("群访问上下文空间不可确认，本轮拒绝记忆检索: reason=space_unresolved")
+                return AccessContext(
+                    requester_principal_id="",
+                    space_id="",
+                    space_type="group",
+                    audience_principal_ids=(),
+                    purpose=purpose, now=time.time(),
+                )
             audience = tuple(
                 dict.fromkeys(
                     owner
@@ -983,16 +1067,16 @@ class AgentCore(AgentDeliveryMixin):
             )
             return AccessContext(
                 requester_principal_id=requester,
-                space_id=group_id,
+                space_id=space_id,
                 space_type="group",
                 audience_principal_ids=audience,
-                purpose=purpose,
+                purpose=purpose, now=time.time(),
             )
         return AccessContext(
             requester_principal_id=requester,
             space_id="",
             space_type="private",
-            purpose=purpose,
+            purpose=purpose, now=time.time(),
         )
 
     async def _recall_legacy(self, pending: list[MessageEvent]) -> list[str]:
@@ -1004,6 +1088,8 @@ class AgentCore(AgentDeliveryMixin):
         in_group = first.chat_type == "group" and bool(first.group_id)
         key = self._key_for(first)
         ctx = self._access_context_for(pending, key, purpose="reply")
+        if not ctx.requester_principal_id:
+            return []
         try:
             if self._config.memory.prefilter:
                 hits = await self.memory.search_scoped(
@@ -1013,18 +1099,19 @@ class AgentCore(AgentDeliveryMixin):
                     window_days=self._config.memory.recall_window_days,
                     top_k_scan=self._config.memory.max_recall_rows,
                 )
-                hits, _denied = default_policy.filter_context(hits, ctx)
             else:
                 hits = await self.memory.search(
                     query, user_id=owner, top_k=self._config.memory.top_k
                 )
                 # prefilter=False 只放开打分前的过滤，跨用户召回永远不允许：
-                # 私聊只看 requester 自己的记忆，群里只看本群产生的记忆
+                # 私聊只看 requester 自己的记忆，群里只看本群产生的记忆（内部空间键）
                 if in_group:
-                    hits = same_group_hits(hits, first.group_id)
+                    space_id = self._space_key_for(first)
+                    hits = same_group_hits(hits, space_id) if space_id else []
                 else:
                     hits = [hit for hit in hits if hit.user_id == owner]
-        except Exception:  # noqa: BLE001 — 检索失败不阻塞决策
+            hits, _denied = default_policy.filter_context(hits, ctx)
+        except Exception:
             logger.exception("长期记忆检索失败，本轮跳过记忆注入")
             return []
         return [hit.text for hit in hits]
@@ -1036,6 +1123,8 @@ class AgentCore(AgentDeliveryMixin):
         limit = min(self._config.memory.top_k, 10)
         in_group = parse_session_key(key)[0] == "group"
         ctx = self._access_context_for(events, key, purpose="reply")
+        if not ctx.requester_principal_id:
+            return []
         try:
             if self._config.memory.prefilter:
                 hits = await self.memory.search_scoped(
@@ -1045,7 +1134,6 @@ class AgentCore(AgentDeliveryMixin):
                     window_days=self._config.memory.recall_window_days,
                     top_k_scan=self._config.memory.max_recall_rows,
                 )
-                hits, _denied = default_policy.filter_context(hits, ctx)
             else:
                 # 回退旧路径：完整扫描 + 应用层筛，但跨用户 / 跨群泄露的口子不再放开
                 hits = await self.memory.search_global(
@@ -1054,10 +1142,15 @@ class AgentCore(AgentDeliveryMixin):
                     max_rows=self._config.memory.max_recall_rows,
                     window_days=self._config.memory.recall_window_days,
                 )
-                hits = same_group_hits(hits, session_group_id(key)) if in_group else [
-                    hit for hit in hits if hit.user_id == ctx.requester_principal_id
-                ]
-        except Exception:  # noqa: BLE001 — 全局召回失败不阻塞决策
+                if in_group:
+                    # 群过滤统一用内部空间键；空间不可确认时不返回任何群记忆
+                    hits = same_group_hits(hits, ctx.space_id) if ctx.space_id else []
+                else:
+                    hits = [
+                        hit for hit in hits if hit.user_id == ctx.requester_principal_id
+                    ]
+            hits, _denied = default_policy.filter_context(hits, ctx)
+        except Exception:
             logger.exception("全局记忆检索失败，本轮跳过记忆注入")
             return []
         return hits[:limit]
@@ -1071,7 +1164,7 @@ class AgentCore(AgentDeliveryMixin):
             return False
         try:
             await handler(event, reply)
-        except Exception:  # noqa: BLE001 — 出站失败只影响这一条，不掀掉整批消息
+        except Exception:
             logger.exception("平台 %s 出站失败，回复未送达", event.platform)
             return False
         return True
@@ -1273,7 +1366,7 @@ class AgentCore(AgentDeliveryMixin):
         while self._running:
             try:
                 await self.run_once()
-            except Exception:  # noqa: BLE001 — 心跳永不中断
+            except Exception:
                 logger.exception("心跳轮次异常，将在下一轮恢复")
             # 观察候选审核：独立于回复路径，没开观察时是空操作
             try:

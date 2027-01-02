@@ -140,7 +140,7 @@ def _prepare_metadata(metadata: dict | None, user_id: str) -> dict:
         if name not in metadata:
             raise ValueError(f"memory.metadata 缺少: {name}")
         if not isinstance(metadata[name], str):
-            raise ValueError(f"memory.metadata.{name} 必须是 str")
+            raise ValueError(f"memory.metadata.{name} 必须是 str")  # noqa: TRY004 — 保持元数据校验统一抛出 ValueError
     if metadata["user_id"] != user_id:
         raise ValueError("memory.metadata.user_id 与归属 user_id 不一致")
     if metadata["chat_type"] not in ("private", "group"):
@@ -827,31 +827,64 @@ class LongTermMemory:
         return int(row[0]) if row else 0
 
     def recent_users(self, limit: int = 50) -> list[str]:
-        """近期有记忆的用户（按最近活跃倒序），只返回归属 id、不读任何正文。"""
+        """近期有可用自述记忆的用户（按最近活跃倒序），只返回归属 id、不读任何正文。
+
+        只统计「可用于画像的本人自述」：active、未过期、私聊本人作用域、来源为本人消息。
+        """
         if limit <= 0:
             return []
+        now = time.time()
         rows = self._conn.execute(
-            "SELECT source_principal_id, MAX(created_at) AS last_at FROM memory_records "
-            "WHERE source_principal_id != '' GROUP BY source_principal_id "
+            "SELECT source_principal_id, MAX(created_at) AS last_at FROM memory_records r "
+            "WHERE source_principal_id != '' "
+            "AND status = 'active' "
+            "AND (expires_at IS NULL OR expires_at > ?) "
+            "AND (valid_until IS NULL OR valid_until > ?) "
+            "AND scope_type = 'principal' "
+            "AND memory_type = 'fact' AND epistemic_status = 'SELF_REPORTED' "
+            "AND scope_id = source_principal_id AND sensitivity IN ('private', 'normal') "
+            "AND json_extract(metadata, '$.chat_type') = 'private' "
+            "AND NOT EXISTS (SELECT 1 FROM memory_subjects s "
+            "  WHERE s.memory_id = r.memory_id AND s.principal_id != r.source_principal_id) "
+            "GROUP BY source_principal_id "
             "ORDER BY last_at DESC, source_principal_id ASC LIMIT ?",
-            (limit,),
+            (now, now, limit),
         ).fetchall()
         return [str(row[0]) for row in rows]
 
     def recent(self, limit: int = 50, user_id: str | None = None) -> list[MemoryHit]:
-        """按时间倒序取近期记忆（反思任务与会话历史用），最多 limit 条。"""
+        """按时间倒序取近期记忆，最多 limit 条。
+
+        用于反思时只取「可用于画像的本人自述」：active、未过期、私聊本人作用域、
+        来源为本人消息且主体只有本人；其它记录（已撤销/过期/群空间/他人主体/机器人回复）
+        一律不取。
+        """
         if limit <= 0:
             return []
+        now = time.time()
+        filters = (
+            "status = 'active' "
+            "AND (expires_at IS NULL OR expires_at > ?) "
+            "AND (valid_until IS NULL OR valid_until > ?) "
+            "AND scope_type = 'principal' "
+            "AND memory_type = 'fact' AND epistemic_status = 'SELF_REPORTED' "
+            "AND scope_id = source_principal_id AND sensitivity IN ('private', 'normal') "
+            "AND json_extract(metadata, '$.chat_type') = 'private' "
+            "AND NOT EXISTS (SELECT 1 FROM memory_subjects s "
+            "  WHERE s.memory_id = memory_records.memory_id "
+            "  AND s.principal_id != memory_records.source_principal_id)"
+        )
         base = f"SELECT {_ADMIN_COLUMNS} FROM memory_records"
         if user_id is None:
             rows = self._conn.execute(
-                base + " ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
+                base + f" WHERE {filters} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (now, now, limit),
             ).fetchall()
         else:
             rows = self._conn.execute(
-                base + " WHERE source_principal_id = ? "
+                base + f" WHERE source_principal_id = ? AND {filters} "
                 "ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                (user_id, limit),
+                (user_id, now, now, limit),
             ).fetchall()
         return [self._admin_hit(row) for row in rows]
 

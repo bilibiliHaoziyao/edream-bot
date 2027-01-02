@@ -306,15 +306,17 @@ async def test_prefilter_off_still_blocks_cross_user_private_recall(tmp_path):
     from edream.llm import MockProvider
 
     store = LongTermMemory(tmp_path / "mem.db")
-    await store.add("alice 的秘密", user_id="alice", metadata=_meta("alice", "甲"))
-    await store.add("bob 的秘密", user_id="bob", metadata=_meta("bob", "乙"))
     agent = AgentCore(
         config=AppConfig(memory=MemoryConfig(db_path=str(tmp_path / "mem.db"), prefilter=False)),
         llm=MockProvider(),
         memory=store,
     )
+    alice_owner = agent._owner_of(MessageEvent("qq", "alice", "x"))
+    bob_owner = agent._owner_of(MessageEvent("qq", "bob", "x"))
+    await store.add("alice 的秘密", user_id=alice_owner, metadata=_meta(alice_owner, "甲"))
+    await store.add("bob 的秘密", user_id=bob_owner, metadata=_meta(bob_owner, "乙"))
     private_hits = await agent._recall_grouped([MessageEvent("qq", "alice", "秘密")], "private:alice")
-    assert [hit.user_id for hit in private_hits] == ["alice"]
+    assert [hit.user_id for hit in private_hits] == [alice_owner]
     assert all("bob" not in hit.text for hit in private_hits)
     store.close()
 
@@ -325,14 +327,18 @@ async def test_prefilter_off_group_recall_stays_in_group(tmp_path):
     from edream.llm import MockProvider
 
     store = LongTermMemory(tmp_path / "mem.db")
-    await store.add("私聊秘密", user_id="u1", metadata=_meta("u1", "小寒"))
-    await store.add("G1 群聊记忆", user_id="u1", metadata=_meta("u1", "小寒", group_id="G1"))
-    await store.add("G2 群聊记忆", user_id="u2", metadata=_meta("u2", "小明", group_id="G2"))
     agent = AgentCore(
         config=AppConfig(memory=MemoryConfig(db_path=str(tmp_path / "mem.db"), prefilter=False)),
         llm=MockProvider(),
         memory=store,
     )
+    u1 = agent._owner_of(MessageEvent("qq", "u1", "x"))
+    u2 = agent._owner_of(MessageEvent("qq", "u2", "x"))
+    g1 = agent._space_key_for(MessageEvent("qq", "u1", "x", group_id="G1", chat_type="group"))
+    g2 = agent._space_key_for(MessageEvent("qq", "u2", "x", group_id="G2", chat_type="group"))
+    await store.add("私聊秘密", user_id=u1, metadata=_meta(u1, "小寒"))
+    await store.add("G1 群聊记忆", user_id=u1, metadata=_meta(u1, "小寒", group_id=g1))
+    await store.add("G2 群聊记忆", user_id=u2, metadata=_meta(u2, "小明", group_id=g2))
     hits = await agent._recall_grouped(
         [MessageEvent("qq", "u1", "秘密 群聊记忆", group_id="G1", chat_type="group")], "group:G1"
     )
